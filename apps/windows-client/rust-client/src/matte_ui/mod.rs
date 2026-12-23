@@ -15,6 +15,7 @@ mod settings_host_tabs;
 mod state;
 mod types;
 mod v66_css;
+mod vv_remote;
 mod window;
 
 #[cfg(test)]

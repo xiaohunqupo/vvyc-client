@@ -157,8 +157,8 @@ pub(super) fn HomeContent(mut state: Signal<MatteUiState>) -> Element {
             div { class: "{shell_class}",
                 div { class: "v6-title-row",
                     h1 { "我的设备" }
+                    div { class: "v6-title-actions",
                     if active.is_some() {
-                        div { class: "v6-title-actions",
                             button {
                                 r#type: "button",
                                 class: "p-btn p-secondary v6-sm",
@@ -186,7 +186,7 @@ pub(super) fn HomeContent(mut state: Signal<MatteUiState>) -> Element {
                                 Icon { kind: IconKind::Plus, size: 15 }
                                 span { "新建连接" }
                             }
-                        }
+                    }
                     }
                 }
                 div { class: "p-home-top",

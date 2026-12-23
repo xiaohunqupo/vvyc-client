@@ -37,7 +37,7 @@ pub(super) static FULL_MATTE_CSS: std::sync::LazyLock<String> = std::sync::LazyL
     css
 });
 
-pub(super) const EMBEDDED_ICO: &[u8] = include_bytes!("../../../../../assets/brand/exports/windows/piulink-host.ico");
+pub(super) const EMBEDDED_ICO: &[u8] = include_bytes!("../../../../../assets/brand/exports/windows/vv-remote.ico");
 
 pub(super) const URL_GITHUB_REPO: &str = "https://github.com/ATIpiu/PiuLink-Community";
 pub(super) const URL_OFFICIAL_DOWNLOAD: &str = "https://blog.atipiu.org/piulink/";
@@ -361,6 +361,7 @@ pub(super) enum UiEvent {
     DiagnosticsPreviewReady(String, Result<String, String>),
     DiagnosticsUploaded(Result<String, String>),
     SkillExported(Result<Option<String>, String>),
+    Vv(super::vv_remote::VvRemoteEvent),
     TransferFilesPicked {
         target: String,
         paths: Result<Vec<PathBuf>, String>,

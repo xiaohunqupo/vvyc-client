@@ -1,0 +1,1059 @@
+use dioxus::prelude::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use crate::commands::{Action, Backend, Reply};
+
+use super::state::{save_product_mode, ProductMode};
+use super::super::actions::{announce, spawn_load_devices, start_stream};
+use super::super::state::MatteUiState;
+use super::super::types::UiEvent;
+
+#[derive(Clone)]
+pub(crate) enum VvRemoteEvent {
+    AccountFinished {
+        status: String,
+        email: String,
+        logged_in: bool,
+        hosts: Vec<crate::vvyc::CloudHost>,
+        error: Option<String>,
+        reload_devices: bool,
+    },
+    ConnectPrepared {
+        target: String,
+        error: Option<String>,
+        intent: super::state::VvIntent,
+    },
+    AutostartFinished {
+        auto_start: bool,
+        error: Option<String>,
+    },
+    PiuSaved {
+        device: Option<crate::commands::Device>,
+        error: Option<String>,
+        connect: bool,
+    },
+    PiuDiscovered {
+        devices: Vec<crate::commands::Device>,
+        error: Option<String>,
+    },
+    PasswordRevealed {
+        password: Option<String>,
+        error: Option<String>,
+    },
+    HostNotice {
+        status: String,
+    },
+}
+
+pub(crate) fn switch_product_mode(mut state: Signal<MatteUiState>, mode: ProductMode) {
+    {
+        let mut st = state.write();
+        if st.vv.product_mode == mode {
+            return;
+        }
+        st.vv.product_mode = mode;
+        st.menu_open = false;
+        st.settings_menu_open = false;
+        st.navigate_back_home();
+    }
+    save_product_mode(mode);
+    if mode == ProductMode::VvRemote && crate::vvyc::load_session().is_some() {
+        spawn_account_sync(state);
+    }
+}
+
+pub(crate) fn spawn_account_auth(mut state: Signal<MatteUiState>, register: bool) {
+    if state.read().vv.busy {
+        return;
+    }
+    spawn(async move {
+        let (server, email, password) = read_account_form(state).await;
+        let (server, email, password, tx) = {
+            let mut st = state.write();
+            if st.vv.busy {
+                return;
+            }
+            st.vv.server = server.clone();
+            st.vv.email = email.clone();
+            st.vv.password = password.clone();
+            if email.trim().is_empty() || password.is_empty() {
+                st.vv.status = "请填写邮箱和密码。".into();
+                return;
+            }
+            st.vv.busy = true;
+            st.vv.status = if register {
+                "正在注册…".into()
+            } else {
+                "正在登录…".into()
+            };
+            (
+                server.trim().trim_end_matches('/').to_string(),
+                email.trim().to_string(),
+                password,
+                st.tx.clone(),
+            )
+        };
+        std::thread::spawn(move || {
+            let result = crate::vvyc::authenticate(&server, &email, &password, register).and_then(|session| {
+                let saved = crate::vvyc::sync_hosts(&session).unwrap_or(0);
+                let hosts = crate::vvyc::list_hosts(&session).unwrap_or_default();
+                Ok((session, saved, hosts))
+            });
+            let event = match result {
+                Ok((session, saved, hosts)) => VvRemoteEvent::AccountFinished {
+                    status: format!("已登录 {}，同步了 {saved} 台设备。", session.email),
+                    email: session.email,
+                    logged_in: true,
+                    hosts,
+                    error: None,
+                    reload_devices: true,
+                },
+                Err(err) => VvRemoteEvent::AccountFinished {
+                    status: err.clone(),
+                    email,
+                    logged_in: false,
+                    hosts: Vec::new(),
+                    error: Some(err),
+                    reload_devices: false,
+                },
+            };
+            let _ = tx.send(UiEvent::Vv(event));
+        });
+    });
+}
+
+pub(crate) async fn read_dom_field(id: &str, fallback: String) -> String {
+    let id_json = serde_json::to_string(id).unwrap_or_else(|_| "\"\"".into());
+    let script = format!(
+        r#"
+        const el = document.getElementById({id_json});
+        dioxus.send({{ ok: Boolean(el), value: el ? el.value : "" }});
+        "#
+    );
+    let mut eval = dioxus::document::eval(&script);
+    match eval.recv::<serde_json::Value>().await {
+        Ok(value) if value.get("ok").and_then(|v| v.as_bool()) == Some(true) => value
+            .get("value")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&fallback)
+            .to_string(),
+        _ => fallback,
+    }
+}
+
+async fn read_account_form(state: Signal<MatteUiState>) -> (String, String, String) {
+    let fallback = {
+        let st = state.read();
+        (
+            st.vv.server.clone(),
+            st.vv.email.clone(),
+            st.vv.password.clone(),
+        )
+    };
+    let mut eval = dioxus::document::eval(
+        r#"
+        const server = document.getElementById("vvyc-account-server");
+        const email = document.getElementById("vvyc-account-email");
+        const password = document.getElementById("vvyc-account-password");
+        dioxus.send({
+            ok: Boolean(server && email),
+            server: server ? server.value : "",
+            email: email ? email.value : "",
+            password: password ? password.value : ""
+        });
+        "#,
+    );
+    match eval.recv::<serde_json::Value>().await {
+        Ok(value) if value.get("ok").and_then(|v| v.as_bool()) == Some(true) => (
+            value
+                .get("server")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&fallback.0)
+                .to_string(),
+            value
+                .get("email")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&fallback.1)
+                .to_string(),
+            value
+                .get("password")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&fallback.2)
+                .to_string(),
+        ),
+        _ => fallback,
+    }
+}
+
+pub(crate) fn spawn_account_sync(mut state: Signal<MatteUiState>) {
+    let tx = {
+        let mut st = state.write();
+        if st.vv.busy {
+            return;
+        }
+        st.vv.busy = true;
+        st.vv.status = "正在同步账号设备…".into();
+        st.tx.clone()
+    };
+    std::thread::spawn(move || {
+        let result = crate::vvyc::load_session()
+            .ok_or_else(|| "请先登录。".to_string())
+            .and_then(|session| {
+                let saved = crate::vvyc::sync_hosts(&session)?;
+                let hosts = crate::vvyc::list_hosts(&session)?;
+                Ok((session.email, saved, hosts))
+            });
+        let event = match result {
+            Ok((email, saved, hosts)) => VvRemoteEvent::AccountFinished {
+                status: format!("已同步 {saved} 台设备。"),
+                email,
+                logged_in: true,
+                hosts,
+                error: None,
+                reload_devices: true,
+            },
+            Err(err) => VvRemoteEvent::AccountFinished {
+                status: err.clone(),
+                email: String::new(),
+                logged_in: crate::vvyc::load_session().is_some(),
+                hosts: Vec::new(),
+                error: Some(err),
+                reload_devices: false,
+            },
+        };
+        let _ = tx.send(UiEvent::Vv(event));
+    });
+}
+
+pub(crate) fn spawn_vv_connect(state: Signal<MatteUiState>, host: crate::vvyc::CloudHost) {
+    spawn_vv_action(state, host, super::state::VvIntent::Control);
+}
+
+pub(crate) fn spawn_vv_action(
+    mut state: Signal<MatteUiState>,
+    host: crate::vvyc::CloudHost,
+    intent: super::state::VvIntent,
+) {
+    let tx = {
+        let mut st = state.write();
+        if st.vv.busy || st.busy || st.connecting {
+            return;
+        }
+        st.vv.busy = true;
+        st.vv.status = match intent {
+            super::state::VvIntent::Files => format!("正在准备 {} 的文件传输…", host.name),
+            super::state::VvIntent::Terminal => format!("正在准备 {} 的终端…", host.name),
+            super::state::VvIntent::View => format!("正在打开 {} 的观看模式…", host.name),
+            super::state::VvIntent::Control => format!("正在连接 {}…", host.name),
+        };
+        st.tx.clone()
+    };
+    std::thread::spawn(move || {
+        let result = crate::vvyc::load_session()
+            .ok_or_else(|| "请先登录。".to_string())
+            .and_then(|session| crate::vvyc::prepare_cloud_host(&session, &host))
+            .and_then(|input| find_saved_target(&host.name, &input));
+        let event = match result {
+            Ok(target) => VvRemoteEvent::ConnectPrepared {
+                target,
+                error: None,
+                intent,
+            },
+            Err(err) => VvRemoteEvent::ConnectPrepared {
+                target: String::new(),
+                error: Some(err),
+                intent,
+            },
+        };
+        let _ = tx.send(UiEvent::Vv(event));
+    });
+}
+
+pub(crate) fn open_settings(mut state: Signal<MatteUiState>) {
+    let mut st = state.write();
+    st.vv.pane = super::state::VvPane::Settings;
+    st.vv.client_lock_enabled = super::state::client_lock_enabled();
+    st.vv.settings_unlocked = !st.vv.client_lock_enabled;
+    st.vv.lock_current.clear();
+    st.vv.revealed_password.clear();
+    st.draft_settings = crate::devices::load_default_stream_settings();
+    st.custom_port_enabled = crate::devices::custom_port().is_some();
+    st.custom_port_input = crate::devices::configured_default_port().to_string();
+    st.custom_port_error.clear();
+    st.rendezvous_servers_input = crate::devices::load_rendezvous_servers().join("\n");
+    st.rendezvous_servers_error.clear();
+    st.rendezvous_servers_feedback.clear();
+    let engine = crate::settings::load_host_engine_config();
+    st.host_engine_fec_input = engine.fec_percentage.to_string();
+    st.host_engine_ping_input = engine.ping_timeout.to_string();
+    st.host_engine_cfg = engine;
+    st.host_engine_error.clear();
+    if !st.host_port_dirty {
+        let port = if st.local_host.host_port == 0 {
+            crate::devices::DEFAULT_PORT
+        } else {
+            st.local_host.host_port
+        };
+        st.host_port_input = port.to_string();
+        st.host_port_custom_enabled = port != crate::devices::DEFAULT_PORT;
+        st.host_port_error.clear();
+    }
+    if !st.host_file_inbox_dirty {
+        st.host_file_inbox_input = if !st.local_host.file_inbox.trim().is_empty() {
+            st.local_host.file_inbox.clone()
+        } else {
+            crate::settings::load_shared_file_inbox()
+        };
+    }
+}
+
+pub(crate) fn persist_shared_stream_flag(
+    mut state: Signal<MatteUiState>,
+    update: impl FnOnce(&mut crate::commands::StreamSettings),
+) -> Result<(), String> {
+    let settings = {
+        let mut st = state.write();
+        update(&mut st.draft_settings);
+        st.draft_settings.clone()
+    };
+    crate::devices::save_default_stream_settings(&settings)
+}
+
+pub(crate) fn spawn_shared_autostart(mut state: Signal<MatteUiState>, enabled: bool) {
+    let (exe, tx) = {
+        let mut st = state.write();
+        if st.local_host_busy {
+            return;
+        }
+        st.local_host_busy = true;
+        (st.exe_path.clone(), st.tx.clone())
+    };
+    std::thread::spawn(move || {
+        let event = match crate::settings::set_shared_autostart(&exe, enabled) {
+            Ok(auto_start) => VvRemoteEvent::AutostartFinished {
+                auto_start,
+                error: None,
+            },
+            Err(err) => VvRemoteEvent::AutostartFinished {
+                auto_start: crate::settings::client_autostart_enabled(),
+                error: Some(err),
+            },
+        };
+        let _ = tx.send(UiEvent::Vv(event));
+    });
+}
+
+pub(crate) fn select_piu_device(mut state: Signal<MatteUiState>, target: String) {
+    let mut st = state.write();
+    st.selected_id = target.clone();
+    st.sync_draft_from_selected();
+    st.vv.select_device(super::state::piu_device_id(&target));
+}
+
+pub(crate) fn open_piu_files(mut state: Signal<MatteUiState>, target: String) {
+    select_piu_device(state, target.clone());
+    let mut st = state.write();
+    st.navigate_to_modal(super::super::types::ModalKind::Transfer);
+    st.vv.status = "已打开文件传输。".into();
+}
+
+pub(crate) fn open_piu_terminal(mut state: Signal<MatteUiState>, target: String) {
+    select_piu_device(state, target.clone());
+    let host = crate::devices::Endpoint::parse_persisted(&target)
+        .map(|endpoint| endpoint.host)
+        .unwrap_or_default();
+    let mut st = state.write();
+    if st.open_ssh_device(&target) {
+        st.ssh_host = host;
+        st.ssh_port = "22".into();
+        st.ssh_user = std::env::var("USERNAME").unwrap_or_default();
+    }
+    st.vv.status = "已打开终端。".into();
+}
+
+pub(crate) fn spawn_piu_save(
+    mut state: Signal<MatteUiState>,
+    name: String,
+    input: String,
+    connect: bool,
+) {
+    let input = input.trim().to_string();
+    if input.is_empty() || input.contains(['\r', '\n']) {
+        state.write().vv.status = "请输入有效的邀请链接或地址。".into();
+        return;
+    }
+    let name = if name.trim().is_empty() {
+        if input.contains("://") {
+            "协助设备".into()
+        } else {
+            input.split(':').next().unwrap_or("PiuLink 设备").to_string()
+        }
+    } else {
+        name.trim().to_string()
+    };
+    let (tx, cancel, serial) = {
+        let mut st = state.write();
+        if st.vv.busy || st.busy || st.connecting {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        st.active_cancel = Some(cancel.clone());
+        st.busy = true;
+        st.vv.busy = true;
+        st.error.clear();
+        st.connect_serial = st.connect_serial.wrapping_add(1);
+        st.connection_text = "正在保存 PiuLink 设备…".into();
+        st.vv.status = if connect {
+            "正在添加并连接设备…".into()
+        } else {
+            "正在添加设备…".into()
+        };
+        (st.tx.clone(), cancel, st.connect_serial)
+    };
+    std::thread::spawn(move || {
+        let prompt_tx = tx.clone();
+        let result = Backend::call(Action::Save(name, input), &cancel, move |prompt, answer| {
+            let _ = prompt_tx.send(super::super::types::UiEvent::Prompt(serial, prompt, answer));
+        });
+        let event = match result {
+            Ok(Reply::Saved(device)) => VvRemoteEvent::PiuSaved {
+                device: Some(device),
+                error: None,
+                connect,
+            },
+            Ok(Reply::Cancelled) | Err(_) if cancel.load(Ordering::Acquire) => VvRemoteEvent::PiuSaved {
+                device: None,
+                error: Some("已取消。".into()),
+                connect,
+            },
+            Ok(_) => VvRemoteEvent::PiuSaved {
+                device: None,
+                error: Some("设备保存失败。".into()),
+                connect,
+            },
+            Err(err) => VvRemoteEvent::PiuSaved {
+                device: None,
+                error: Some(err),
+                connect,
+            },
+        };
+        let _ = tx.send(super::super::types::UiEvent::Vv(event));
+    });
+}
+
+pub(crate) fn spawn_piu_discover(mut state: Signal<MatteUiState>) {
+    let (tx, cancel) = {
+        let mut st = state.write();
+        if st.vv.busy || st.busy {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        st.active_cancel = Some(cancel.clone());
+        st.busy = true;
+        st.vv.busy = true;
+        st.vv.status = "正在搜索局域网里的 PiuLink 设备…".into();
+        (st.tx.clone(), cancel)
+    };
+    std::thread::spawn(move || {
+        let event = match Backend::call(Action::Discover, &cancel, |_, _| {}) {
+            Ok(Reply::Discovered(devices)) => VvRemoteEvent::PiuDiscovered {
+                devices,
+                error: None,
+            },
+            Ok(_) => VvRemoteEvent::PiuDiscovered {
+                devices: Vec::new(),
+                error: Some("局域网搜索失败。".into()),
+            },
+            Err(err) => VvRemoteEvent::PiuDiscovered {
+                devices: Vec::new(),
+                error: Some(err),
+            },
+        };
+        let _ = tx.send(super::super::types::UiEvent::Vv(event));
+    });
+}
+
+pub(crate) fn spawn_enable_assist_invite(mut state: Signal<MatteUiState>) {
+    let (exe, tx) = {
+        let mut st = state.write();
+        if st.local_host_busy {
+            return;
+        }
+        if !st.local_host.installed {
+            st.vv.status = "本机接收组件未就绪，无法生成协助链接。".into();
+            return;
+        }
+        st.local_host_busy = true;
+        st.local_host_error.clear();
+        st.vv.status = "正在生成本机协助链接…".into();
+        (st.exe_path.clone(), st.tx.clone())
+    };
+    std::thread::spawn(move || {
+        let stop = AtomicBool::new(false);
+        let result = crate::settings::enable_local_invite(&exe, &stop);
+        let _ = tx.send(super::super::types::UiEvent::LocalInviteUpdated {
+            result,
+            notice: "已生成本机协助链接",
+        });
+    });
+}
+
+pub(crate) fn spawn_set_assist_access(mut state: Signal<MatteUiState>, enabled: bool) {
+    let (exe, tx) = {
+        let mut st = state.write();
+        if st.local_host_busy {
+            return;
+        }
+        if !st.local_host.installed {
+            st.vv.status = "本机接收组件未就绪，无法更改远程协助。".into();
+            return;
+        }
+        st.local_host_busy = true;
+        st.vv.status = if enabled {
+            "正在允许他人远程协助…".into()
+        } else {
+            "正在关闭他人远程协助…".into()
+        };
+        (st.exe_path.clone(), st.tx.clone())
+    };
+    std::thread::spawn(move || {
+        let stop = AtomicBool::new(false);
+        let result = if enabled {
+            crate::settings::enable_local_invite(&exe, &stop)
+        } else {
+            crate::settings::disable_local_invite(&exe, &stop)
+        };
+        let status = match &result {
+            Ok(_) if enabled => "已允许他人远程协助。".to_string(),
+            Ok(_) => "已关闭他人远程协助。".to_string(),
+            Err(err) => err.clone(),
+        };
+        let _ = tx.send(super::super::types::UiEvent::LocalInviteUpdated {
+            result,
+            notice: if enabled {
+                "已允许他人远程协助"
+            } else {
+                "已关闭他人远程协助"
+            },
+        });
+        let _ = tx.send(super::super::types::UiEvent::Vv(VvRemoteEvent::HostNotice { status }));
+    });
+}
+
+pub(crate) fn spawn_set_public_access(mut state: Signal<MatteUiState>, enabled: bool) {
+    let (exe, tx) = {
+        let mut st = state.write();
+        if st.local_host_busy {
+            return;
+        }
+        if !st.local_host.installed {
+            st.vv.status = "本机接收组件未就绪，无法更改公网直连。".into();
+            return;
+        }
+        st.local_host_busy = true;
+        (st.exe_path.clone(), st.tx.clone())
+    };
+    std::thread::spawn(move || {
+        let stop = AtomicBool::new(false);
+        let result = crate::settings::set_local_public(&exe, enabled, None, &stop);
+        let status = match &result {
+            Ok(_) if enabled => "已允许公网直连。".to_string(),
+            Ok(_) => "已关闭公网直连。".to_string(),
+            Err(err) => err.clone(),
+        };
+        let _ = tx.send(super::super::types::UiEvent::LocalInviteUpdated {
+            result,
+            notice: if enabled {
+                "已允许公网直连"
+            } else {
+                "已关闭公网直连"
+            },
+        });
+        let _ = tx.send(super::super::types::UiEvent::Vv(VvRemoteEvent::HostNotice { status }));
+    });
+}
+
+pub(crate) fn spawn_reveal_host_password(mut state: Signal<MatteUiState>) {
+    let (exe, tx) = {
+        let mut st = state.write();
+        if st.local_host_busy {
+            return;
+        }
+        if !st.local_host.installed {
+            st.vv.status = "本机接收组件未就绪，无法读取连接密码。".into();
+            return;
+        }
+        st.local_host_busy = true;
+        (st.exe_path.clone(), st.tx.clone())
+    };
+    std::thread::spawn(move || {
+        let stop = AtomicBool::new(false);
+        let event = match crate::settings::reveal_local_password(&exe, &stop) {
+            Ok(password) => VvRemoteEvent::PasswordRevealed {
+                password: Some(password.to_string()),
+                error: None,
+            },
+            Err(err) => VvRemoteEvent::PasswordRevealed {
+                password: None,
+                error: Some(err),
+            },
+        };
+        let _ = tx.send(super::super::types::UiEvent::Vv(event));
+    });
+}
+
+pub(crate) fn spawn_set_host_password(mut state: Signal<MatteUiState>) {
+    spawn(async move {
+        let current_fallback = state.read().vv.host_password_current.clone();
+        let next_fallback = state.read().vv.host_password_new.clone();
+        let current = read_dom_field("vv-host-password-current", current_fallback).await;
+        let next = read_dom_field("vv-host-password-new", next_fallback)
+            .await
+            .trim()
+            .to_string();
+        let (exe, tx) = {
+            let mut st = state.write();
+            if st.local_host_busy {
+                return;
+            }
+            if next.is_empty() {
+                st.vv.status = "请填写新的连接密码。".into();
+                return;
+            }
+            if !st.local_host.installed {
+                st.vv.status = "本机接收组件未就绪，无法修改连接密码。".into();
+                return;
+            }
+            st.local_host_busy = true;
+            st.vv.host_password_current = current.clone();
+            st.vv.host_password_new.clear();
+            (st.exe_path.clone(), st.tx.clone())
+        };
+        std::thread::spawn(move || {
+            let stop = AtomicBool::new(false);
+            let current = if current.trim().is_empty() {
+                None
+            } else {
+                Some(current.as_str())
+            };
+            let result = crate::settings::set_local_password(&exe, current, &next, &stop);
+            let status = match &result {
+                Ok(_) => "已更新本机连接密码。".to_string(),
+                Err(err) => err.clone(),
+            };
+            let _ = tx.send(super::super::types::UiEvent::LocalInviteUpdated {
+                result,
+                notice: "已更新本机连接密码",
+            });
+            let _ = tx.send(super::super::types::UiEvent::Vv(VvRemoteEvent::HostNotice { status }));
+        });
+    });
+}
+
+pub(crate) fn logout(mut state: Signal<MatteUiState>) {
+    crate::vvyc::logout();
+    let mut st = state.write();
+    st.vv.logged_in = false;
+    st.vv.password.clear();
+    st.vv.cloud_hosts.clear();
+    st.vv.selected_id = "local".into();
+    st.vv.pane = super::state::VvPane::Device;
+    st.vv.status = "已退出登录。".into();
+}
+
+pub(crate) fn handle_event(mut state: Signal<MatteUiState>, event: VvRemoteEvent) {
+    match event {
+        VvRemoteEvent::AccountFinished {
+            status,
+            email,
+            logged_in,
+            hosts,
+            error,
+            reload_devices,
+        } => {
+            {
+                let mut s = state.write();
+                s.vv.busy = false;
+                s.vv.logged_in = logged_in;
+                if !email.is_empty() {
+                    s.vv.email = email;
+                }
+                if logged_in {
+                    s.vv.password.clear();
+                }
+                if !hosts.is_empty() || logged_in {
+                    s.vv.cloud_hosts = hosts;
+                    s.vv.sync_selection();
+                }
+                s.vv.status = status.clone();
+                if let Some(err) = error {
+                    s.error = err;
+                }
+            }
+            announce(state, status);
+            if reload_devices {
+                spawn_load_devices(state);
+            }
+        }
+        VvRemoteEvent::ConnectPrepared {
+            target,
+            error,
+            intent,
+        } => {
+            state.write().vv.busy = false;
+            if let Some(err) = error {
+                state.write().vv.status = err.clone();
+                announce(state, err);
+            } else if !target.is_empty() {
+                spawn_load_devices(state);
+                match intent {
+                    super::state::VvIntent::Control | super::state::VvIntent::View => {
+                        start_stream(state, target, "Desktop".to_string(), None, None);
+                    }
+                    super::state::VvIntent::Files => {
+                        let mut st = state.write();
+                        st.selected_id = target;
+                        st.sync_draft_from_selected();
+                        st.navigate_to_modal(super::super::types::ModalKind::Transfer);
+                        st.vv.status = "已打开文件传输。".into();
+                    }
+                    super::state::VvIntent::Terminal => {
+                        let host = crate::devices::Endpoint::parse_persisted(&target)
+                            .map(|endpoint| endpoint.host)
+                            .unwrap_or_default();
+                        let mut st = state.write();
+                        st.selected_id = target.clone();
+                        if st.open_ssh_device(&target) {
+                            st.ssh_host = host;
+                            st.ssh_port = "22".into();
+                            st.ssh_user = std::env::var("USERNAME").unwrap_or_default();
+                        }
+                        st.vv.status = "已打开终端。".into();
+                    }
+                }
+            }
+        }
+        VvRemoteEvent::AutostartFinished { auto_start, error } => {
+            let mut st = state.write();
+            st.local_host_busy = false;
+            st.local_host.auto_start = auto_start;
+            if let Some(err) = error {
+                st.vv.status = err.clone();
+                st.error = err;
+            } else {
+                st.vv.status = "已更新开机自启设置。".into();
+            }
+        }
+        VvRemoteEvent::PiuSaved {
+            device,
+            error,
+            connect,
+        } => {
+            let mut target = String::new();
+            {
+                let mut st = state.write();
+                st.busy = false;
+                st.vv.busy = false;
+                st.active_cancel = None;
+                st.connection_text.clear();
+                if let Some(err) = error {
+                    st.vv.status = err.clone();
+                    st.error = err;
+                } else if let Some(device) = device {
+                    target = device.target().to_owned();
+                    if let Some(entry) = st.devices.iter_mut().find(|item| item.id == device.id) {
+                        *entry = device;
+                    } else {
+                        st.devices.push(device);
+                    }
+                    st.selected_id = target.clone();
+                    st.sync_draft_from_selected();
+                    st.vv.select_device(super::state::piu_device_id(&target));
+                    st.vv.assist_input.clear();
+                    st.vv.status = "设备已保存。".into();
+                    st.error.clear();
+                }
+            }
+            if connect && !target.is_empty() {
+                start_stream(state, target, "Desktop".to_string(), None, None);
+            } else {
+                spawn_load_devices(state);
+            }
+        }
+        VvRemoteEvent::HostNotice { status } => {
+            state.write().vv.status = status;
+        }
+        VvRemoteEvent::PasswordRevealed { password, error } => {
+            let mut st = state.write();
+            st.local_host_busy = false;
+            if let Some(err) = error {
+                st.vv.status = err.clone();
+                st.error = err;
+            } else if let Some(password) = password {
+                st.vv.revealed_password = password;
+                st.vv.status = "已显示本机连接密码。".into();
+            }
+        }
+        VvRemoteEvent::PiuDiscovered { devices, error } => {
+            let mut st = state.write();
+            st.busy = false;
+            st.vv.busy = false;
+            st.active_cancel = None;
+            if let Some(err) = error {
+                st.vv.status = err.clone();
+                st.error = err;
+            } else {
+                let count = devices.len();
+                st.discovered = devices;
+                st.vv.status = format!("已找到 {count} 台局域网设备。");
+                st.error.clear();
+            }
+        }
+    }
+}
+
+pub(crate) fn spawn_refresh_network(mut state: Signal<MatteUiState>) {
+    let (exe, tx) = {
+        let mut st = state.write();
+        if st.local_host_busy {
+            return;
+        }
+        st.local_host_busy = true;
+        (st.exe_path.clone(), st.tx.clone())
+    };
+    std::thread::spawn(move || {
+        let stop = AtomicBool::new(false);
+        let result = crate::settings::run_local_host_action(&exe, "refreshStatus", None, &stop);
+        let notice = if result.is_ok() {
+            "已刷新本机网络状态"
+        } else {
+            "刷新本机网络状态失败"
+        };
+        let status = match &result {
+            Ok(_) => "已刷新本机网络状态。".to_string(),
+            Err(err) => err.clone(),
+        };
+        let _ = tx.send(UiEvent::LocalHostSettingsUpdated {
+            kind: super::super::types::HostUpdateKind::General,
+            result,
+            notice,
+            clear_passwords: false,
+        });
+        let _ = tx.send(UiEvent::Vv(VvRemoteEvent::HostNotice { status }));
+    });
+}
+
+pub(crate) fn spawn_save_host_port(mut state: Signal<MatteUiState>, port: Option<u16>) {
+    let (exe, tx) = {
+        let mut st = state.write();
+        if st.local_host_busy {
+            return;
+        }
+        if !st.local_host.ready {
+            st.vv.status = "本机接收组件未就绪，无法更改被控端口。".into();
+            st.host_port_error = st.vv.status.clone();
+            return;
+        }
+        st.local_host_busy = true;
+        st.host_port_error.clear();
+        (st.exe_path.clone(), st.tx.clone())
+    };
+    std::thread::spawn(move || {
+        let stop = AtomicBool::new(false);
+        let result = crate::settings::set_local_host_port(&exe, port, None, &stop);
+        let status = match &result {
+            Ok(_) if port.is_some() => "被控端口已保存，正在重启串流服务。".to_string(),
+            Ok(_) => "已恢复默认被控端口，正在重启串流服务。".to_string(),
+            Err(err) => err.clone(),
+        };
+        let _ = tx.send(UiEvent::LocalHostSettingsUpdated {
+            kind: super::super::types::HostUpdateKind::Port,
+            result,
+            notice: if port.is_some() {
+                "被控端口已保存，正在重启串流服务"
+            } else {
+                "已恢复默认被控端口，正在重启串流服务"
+            },
+            clear_passwords: false,
+        });
+        let _ = tx.send(UiEvent::Vv(VvRemoteEvent::HostNotice { status }));
+    });
+}
+
+pub(crate) fn spawn_save_client_port(mut state: Signal<MatteUiState>, port: Option<u16>) {
+    match crate::devices::set_custom_port(port) {
+        Ok(()) => {
+            let mut st = state.write();
+            st.custom_port_enabled = port.is_some();
+            st.custom_port_input = port
+                .unwrap_or(crate::devices::DEFAULT_PORT)
+                .to_string();
+            st.custom_port_error.clear();
+            st.vv.status = match port {
+                Some(port) => format!("已保存自定义连接与扫描端口 {port}。"),
+                None => format!("已恢复默认连接端口 {}。", crate::devices::DEFAULT_PORT),
+            };
+        }
+        Err(err) => {
+            let mut st = state.write();
+            st.custom_port_error = err.clone();
+            st.vv.status = err;
+        }
+    }
+}
+
+pub(crate) fn spawn_save_rendezvous(mut state: Signal<MatteUiState>, raw: String, reset: bool) {
+    let parsed = if reset {
+        Ok(piulink_host_core::access_authority::default_rendezvous_servers())
+    } else {
+        parse_rendezvous_servers(&raw)
+    };
+    let parsed = match parsed {
+        Ok(list) => list,
+        Err(err) => {
+            let mut st = state.write();
+            st.rendezvous_servers_feedback.clear();
+            st.rendezvous_servers_error = err.clone();
+            st.vv.status = err;
+            return;
+        }
+    };
+    match crate::devices::save_rendezvous_servers(&parsed) {
+        Ok(saved) => {
+            let (exe, tx, installed) = {
+                let mut st = state.write();
+                st.rendezvous_servers_input = saved.join("\n");
+                st.rendezvous_servers_error.clear();
+                st.rendezvous_servers_feedback = if reset {
+                    format!("已恢复默认打洞服务器，共 {} 个。", saved.len())
+                } else {
+                    format!("已保存 {} 个打洞服务器。", saved.len())
+                };
+                st.vv.status = st.rendezvous_servers_feedback.clone();
+                (
+                    st.exe_path.clone(),
+                    st.tx.clone(),
+                    st.local_host.installed,
+                )
+            };
+            if installed {
+                std::thread::spawn(move || {
+                    let stop = AtomicBool::new(false);
+                    let result = crate::settings::set_local_rendezvous_servers(&exe, saved, &stop);
+                    let _ = tx.send(UiEvent::LocalHostSettingsUpdated {
+                        kind: super::super::types::HostUpdateKind::General,
+                        result,
+                        notice: "打洞服务器列表已同步到本机被控服务",
+                        clear_passwords: false,
+                    });
+                });
+            }
+        }
+        Err(err) => {
+            let mut st = state.write();
+            st.rendezvous_servers_feedback.clear();
+            st.rendezvous_servers_error = err.clone();
+            st.vv.status = err;
+        }
+    }
+}
+
+pub(crate) fn spawn_save_engine_network(
+    mut state: Signal<MatteUiState>,
+    upnp: Option<bool>,
+    fec_raw: String,
+    ping_raw: String,
+) {
+    let Ok(fec) = fec_raw.trim().parse::<u32>() else {
+        let mut st = state.write();
+        st.host_engine_error = "FEC 冗余比例须为 1 到 255 之间的整数。".into();
+        st.vv.status = st.host_engine_error.clone();
+        return;
+    };
+    if !(1..=255).contains(&fec) {
+        let mut st = state.write();
+        st.host_engine_error = "FEC 冗余比例须在 1 到 255 之间。".into();
+        st.vv.status = st.host_engine_error.clone();
+        return;
+    }
+    let Ok(ping) = ping_raw.trim().parse::<i32>() else {
+        let mut st = state.write();
+        st.host_engine_error = "心跳超时须为 -1（默认 20 秒）或正整数毫秒。".into();
+        st.vv.status = st.host_engine_error.clone();
+        return;
+    };
+    if ping < -1 || ping == 0 {
+        let mut st = state.write();
+        st.host_engine_error = "心跳超时须为 -1（默认 20 秒）或正整数毫秒，不可为 0。".into();
+        st.vv.status = st.host_engine_error.clone();
+        return;
+    }
+    let cfg = {
+        let mut st = state.write();
+        if let Some(upnp) = upnp {
+            st.host_engine_cfg.upnp = upnp;
+        }
+        st.host_engine_cfg.fec_percentage = fec;
+        st.host_engine_cfg.ping_timeout = ping;
+        st.host_engine_fec_input = fec.to_string();
+        st.host_engine_ping_input = ping.to_string();
+        st.host_engine_error.clear();
+        st.host_engine_cfg.clone()
+    };
+    match crate::settings::save_host_engine_config(&cfg) {
+        Ok(()) => state.write().vv.status = "已保存传输调优。".into(),
+        Err(err) => {
+            let mut st = state.write();
+            st.host_engine_error = err.clone();
+            st.vv.status = err;
+        }
+    }
+}
+
+fn parse_rendezvous_servers(raw: &str) -> Result<Vec<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("official")
+        || trimmed.eq_ignore_ascii_case("default")
+    {
+        return Ok(piulink_host_core::access_authority::default_rendezvous_servers());
+    }
+    let mut valid = Vec::new();
+    for part in raw.split(['\n', '\r', ',', ';']) {
+        if let Some(normalized) =
+            piulink_host_core::access_authority::normalize_rendezvous_server(part)
+        {
+            if !valid.contains(&normalized) {
+                valid.push(normalized);
+            }
+        }
+    }
+    if valid.is_empty() {
+        Err("未识别到有效的打洞服务器地址，请每行输入一个以 https:// 开头的地址。".into())
+    } else {
+        Ok(valid)
+    }
+}
+
+pub(crate) fn valid_host_port(port: u16) -> bool {
+    if !(crate::devices::MIN_CUSTOM_PORT..=crate::devices::MAX_CUSTOM_PORT).contains(&port) {
+        return false;
+    }
+    let p = i32::from(port);
+    let derived = [p, p - 5, p + 1, p + 9, p + 10, p + 11, p + 21];
+    !derived.iter().any(|&d| (48011..=48013).contains(&d))
+}
+
+fn find_saved_target(name: &str, input: &str) -> Result<String, String> {
+    let cancel = AtomicBool::new(false);
+    let devices = Backend::call(Action::LoadDevices, &cancel, |_, _| {})?;
+    let Reply::Devices(devices) = devices else {
+        return Err("无法读取已保存的设备。".into());
+    };
+    devices
+        .into_iter()
+        .find(|device| device.name == name || device.address == input || input.contains(&device.address))
+        .map(|device| device.target().to_string())
+        .ok_or_else(|| "设备已准备，但还没有出现在本机列表中。".to_string())
+}

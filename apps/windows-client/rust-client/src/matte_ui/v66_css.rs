@@ -176,7 +176,7 @@ pub(super) const V66_DESIGN_CSS: &str = r#"
     border-bottom: 1px solid var(--v6-line) !important;
     backdrop-filter: none !important;
     display: flex;
-    align-items: stretch;
+    align-items: center;
     position: relative;
     z-index: 20;
 }

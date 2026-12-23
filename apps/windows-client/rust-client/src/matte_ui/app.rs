@@ -11,7 +11,7 @@ use std::time::Duration;
 use windows_sys::Win32::Foundation::HWND;
 use tokio::sync::mpsc as tokio_mpsc;
 
-use crate::matte_icons::{Icon, IconKind, PiuLinkMark};
+use crate::matte_icons::{Icon, IconKind, PiuLinkMark, VvRemoteMark};
 use crate::matte_theme::NavDirection;
 use crate::settings::{self};
 
@@ -28,6 +28,7 @@ use super::window::*;
 
 use super::app_events;
 use super::home::*;
+use super::vv_remote::{self, ModeSwitch, VvRemoteHome, VV_REMOTE_CSS};
 
 fn start_window_resize(e: MouseEvent, direction: ResizeDirection) {
     e.stop_propagation();
@@ -65,6 +66,9 @@ pub(super) fn App() -> Element {
         }
         install_activation_handler(current_hwnd(), tx_hook.clone());
         spawn_load_devices(state);
+        if crate::vvyc::load_session().is_some() {
+            vv_remote::spawn_account_sync(state);
+        }
         if open_host_on_start {
             spawn_load_authorized_devices(state);
             spawn_load_host_languages(state);
@@ -74,12 +78,16 @@ pub(super) fn App() -> Element {
         let tx_poll = tx_hook.clone();
         let gen_atomic = state.read().local_host_gen_atomic.clone();
         std::thread::spawn(settings::ensure_client_autostart_on_launch);
+        settings::apply_prevent_sleep(settings::load_general_prefs().prevent_sleep);
         {
             let tx_notices = tx_hook.clone();
             let exe_notices = exe_path_hook.clone();
             std::thread::spawn(move || {
                 if let Ok(items) = piulink_tunnel::updates::fetch_announcements("zh-CN") {
                     let _ = tx_notices.send(UiEvent::AnnouncementsLoaded(items));
+                }
+                if !settings::load_general_prefs().auto_update {
+                    return;
                 }
                 let cancel = AtomicBool::new(false);
                 if let Ok(Some(rel)) = settings::check_for_update(&exe_notices, &cancel) {
@@ -126,14 +134,19 @@ pub(super) fn App() -> Element {
         NavDirection::Forward => "forward",
         NavDirection::Back => "back",
     };
-    let data_piu_theme = match s.matte_theme {
-        settings::MatteTheme::Light => "light",
-        settings::MatteTheme::Dark => "dark",
-        settings::MatteTheme::System => {
-            if settings::system_prefers_dark() {
-                "dark"
-            } else {
-                "light"
+    let vv_mode = s.vv.is_vv_remote();
+    let data_piu_theme = if vv_mode {
+        "light"
+    } else {
+        match s.matte_theme {
+            settings::MatteTheme::Light => "light",
+            settings::MatteTheme::Dark => "dark",
+            settings::MatteTheme::System => {
+                if settings::system_prefers_dark() {
+                    "dark"
+                } else {
+                    "light"
+                }
             }
         }
     };
@@ -155,13 +168,22 @@ pub(super) fn App() -> Element {
     let approval_pending = s.local_host.approval_id.is_some();
     let needs_check_attention =
         !s.error.is_empty() || (s.local_host.installed && !s.local_host.ready);
+    let vv_modal = vv_mode
+        && matches!(
+            s.modal,
+            ModalKind::Ssh
+                | ModalKind::AuthPrompt
+                | ModalKind::HostPassword
+                | ModalKind::UnlockCredential
+        );
     drop(s);
 
     rsx! {
         style { "{*FULL_MATTE_CSS}" }
+        style { "{VV_REMOTE_CSS}" }
         div {
             id: "piulink-demo",
-            class: "{root_classes}",
+            class: if vv_mode { "{root_classes} is-vv-mode" } else { "{root_classes}" },
             "data-piu-theme": "{data_piu_theme}",
             tabindex: "-1",
             onclick: move |_| {
@@ -218,7 +240,7 @@ pub(super) fn App() -> Element {
                     div { class: "p-wallpaper-fold p-fold-light" }
                     div { class: "p-wallpaper-fold p-fold-warm" }
                 }
-                section { id: "p-window", class: "{win_classes}", "aria-label": "PiuLink",
+                section { id: "p-window", class: "{win_classes}", "aria-label": "VV远程",
                     header {
                         id: "p-titlebar",
                         class: "v6-top",
@@ -229,16 +251,20 @@ pub(super) fn App() -> Element {
                             let win = window();
                             win.set_maximized(!win.is_maximized());
                         },
+                        ModeSwitch { state }
                         div { class: "v6-topinner",
                             div { class: "p-brand-wrap",
                                 button {
                                     r#type: "button",
                                     class: "v6-brand-btn",
-                                    "aria-label": "PiuLink 首页与关于",
+                                    "aria-label": if vv_mode { "VV远程" } else { "PiuLink 首页与关于" },
                                     onmousedown: move |e| e.stop_propagation(),
                                     ondoubleclick: move |e| e.stop_propagation(),
                                     onclick: move |e| {
                                         e.stop_propagation();
+                                        if vv_mode {
+                                            return;
+                                        }
                                         let was_settings = state.read().modal == ModalKind::Settings;
                                         let at_home = state.read().modal == ModalKind::None;
                                         if at_home {
@@ -258,14 +284,19 @@ pub(super) fn App() -> Element {
                                         }
                                     },
                                     span { class: "v6-brand-mark",
-                                        PiuLinkMark { size: 17 }
+                                        if vv_mode {
+                                            VvRemoteMark { size: 17 }
+                                        } else {
+                                            PiuLinkMark { size: 17 }
+                                        }
                                     }
-                                    span { "PiuLink" }
+                                    span { if vv_mode { "VV远程" } else { "PiuLink" } }
                                 }
                                 if approval_pending {
                                     span { class: "p-badge p-badge-warn", "有待批准的本机连接" }
                                 }
                             }
+                            if !vv_mode {
                             nav {
                                 class: "v6-mainnav",
                                 "aria-label": "主导航",
@@ -333,6 +364,8 @@ pub(super) fn App() -> Element {
                                     span { "设置" }
                                 }
                             }
+                            }
+                            if !vv_mode {
                             div {
                                 class: "v6-topacts",
                                 onmousedown: move |e| e.stop_propagation(),
@@ -370,6 +403,7 @@ pub(super) fn App() -> Element {
                                     span { "设备自查" }
                                 }
                             }
+                            }
                         }
                         div {
                             class: "v6-win-controls",
@@ -401,7 +435,8 @@ pub(super) fn App() -> Element {
                                 "aria-label": "关闭",
                                 onclick: move |_| {
                                     let hide_to_tray = std::env::var_os("PIULINK_MATTE_SMOKE").is_none()
-                                        && !crate::tray::exit_requested();
+                                        && !crate::tray::exit_requested()
+                                        && settings::load_general_prefs().close_to_tray;
                                     if hide_to_tray {
                                         unsafe {
                                             ShowWindow(
@@ -425,13 +460,30 @@ pub(super) fn App() -> Element {
                         id: "p-home",
                         class: "{home_class}",
                         "data-nav-dir": "{nav_dir_attr}",
-                        if in_settings_cockpit {
+                        if vv_mode {
+                            if in_files_view {
+                                div { class: "vv-subpage",
+                                    button {
+                                        r#type: "button",
+                                        class: "vv-back",
+                                        onclick: move |_| {
+                                            state.write().navigate_back_home();
+                                        },
+                                        "返回设备"
+                                    }
+                                    FileTransferPage { state }
+                                }
+                            } else {
+                                VvRemoteHome { state }
+                            }
+                        } else if in_settings_cockpit {
                             InWindowSettingsCockpit { state }
                         } else if in_files_view {
                             FileTransferPage { state }
                         } else {
                             HomeContent { state }
                         }
+                        if !vv_mode {
                         HomeFooterBar { state }
                         div { class: "p-home-skill-hint",
                             span { "遇到问题了？直接打开内置 AI 排障（优先复用本机 Codex / Claude / CC-Switch / 本地模型）或导出诊断 Skill" }
@@ -450,9 +502,10 @@ pub(super) fn App() -> Element {
                                 "导出诊断 Skill"
                             }
                         }
+                        }
                     }
 
-                    if modal_open {
+                    if (modal_open && !vv_mode) || vv_modal {
                         ModalOverlay { state }
                     }
 

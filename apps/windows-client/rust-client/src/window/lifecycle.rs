@@ -8,8 +8,8 @@ pub fn run() {
         };
         let local_access = std::env::args_os().any(|arg| arg == "--local-access");
         let instance = GetModuleHandleW(null());
-        let class_name = wide("PiuLinkRustClient");
-        let mutex_name = wide("Local\\ATIPiuLabs.PiuLink.NativeController");
+        let class_name = wide("VvycRustClient");
+        let mutex_name = wide("Local\\VVYC.NativeController");
         let mutex = CreateMutexW(null(), 0, mutex_name.as_ptr());
         if !mutex.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
             CloseHandle(mutex);
@@ -53,7 +53,7 @@ pub fn run() {
         if RegisterClassW(&class) == 0 {
             return;
         }
-        let title = wide("PiuLink");
+        let title = wide("VV远程");
         let dpi = GetDpiForSystem().max(96) as i32;
         let mut desktop = windows_sys::Win32::Foundation::RECT::default();
         let (mut width, mut height) = (1140 * dpi / 96, 780 * dpi / 96);

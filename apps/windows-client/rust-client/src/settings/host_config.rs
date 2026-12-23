@@ -454,6 +454,40 @@ pub(crate) fn load_local_file_inbox() -> String {
         .unwrap_or_default()
 }
 
+pub(crate) fn load_shared_file_inbox() -> String {
+    let local = load_local_file_inbox();
+    if !local.is_empty() {
+        return local;
+    }
+    if let Some(path) = std::env::var_os("LOCALAPPDATA").map(|dir| {
+        PathBuf::from(dir)
+            .join("PiuLink")
+            .join("RustHost")
+            .join("host-prefs.json")
+    }) {
+        if let Ok(raw) = std::fs::read_to_string(path) {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(inbox) = value.get("fileInbox").and_then(|v| v.as_str()) {
+                    let inbox = inbox.trim();
+                    if !inbox.is_empty() {
+                        return inbox.to_owned();
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        if !profile.is_empty() {
+            return PathBuf::from(profile)
+                .join("Downloads")
+                .join("PiuLink")
+                .to_string_lossy()
+                .to_string();
+        }
+    }
+    String::new()
+}
+
 pub(crate) fn save_local_file_inbox(inbox_path: &str) -> Result<String, String> {
     let trimmed = inbox_path.trim();
     if trimmed.is_empty() {
@@ -470,6 +504,30 @@ pub(crate) fn save_local_file_inbox(inbox_path: &str) -> Result<String, String> 
             .map_err(|e| format!("无法创建配置目录：{e}"))?;
     }
     crate::devices::write_text_atomic(&cfg_path, &trimmed).map_err(|e| format!("无法保存收件目录配置：{e}"))?;
+    if let Some(prefs_path) = std::env::var_os("LOCALAPPDATA").map(|dir| {
+        PathBuf::from(dir)
+            .join("PiuLink")
+            .join("RustHost")
+            .join("host-prefs.json")
+    }) {
+        let mut value = std::fs::read_to_string(&prefs_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert(
+                "fileInbox".into(),
+                serde_json::Value::String(trimmed.to_owned()),
+            );
+            if let Some(parent) = prefs_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let body = serde_json::to_string_pretty(&value)
+                .map_err(|e| format!("无法序列化本机收件目录：{e}"))?;
+            crate::devices::write_text_atomic(&prefs_path, &body)
+                .map_err(|e| format!("无法同步本机收件目录：{e}"))?;
+        }
+    }
     Ok(trimmed.to_owned())
 }
 

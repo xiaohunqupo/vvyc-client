@@ -980,6 +980,9 @@ pub(super) fn handle_ui_event(
                                 Err(err) => announce(state, err),
                             }
                         }
+                        UiEvent::Vv(event) => {
+                            super::vv_remote::handle_event(state, event);
+                        }
                         UiEvent::TransferFilesPicked { target, paths } => {
                             state.write().file_picker_busy = false;
                             match paths {

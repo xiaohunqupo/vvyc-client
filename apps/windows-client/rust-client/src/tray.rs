@@ -137,7 +137,7 @@ fn close_main_window() {
 fn run_tray_loop() {
     unsafe {
         let hinstance = GetModuleHandleW(null());
-        let class_name = to_wide("PiuLinkRustClientTray");
+        let class_name = to_wide("VvycRustClientTray");
         let wc = WNDCLASSW {
             style: 0,
             lpfnWndProc: Some(tray_wnd_proc),
@@ -292,7 +292,7 @@ struct MenuItemSpec {
 const MENU_ITEMS: &[MenuItemSpec] = &[
     MenuItemSpec {
         cmd: CMD_OPEN,
-        label: "打开 PiuLink",
+        label: "打开 VV远程",
         danger: false,
         separator_before: false,
     },
@@ -848,7 +848,7 @@ unsafe fn build_notify_data(hwnd: HWND, icon: HICON) -> NOTIFYICONDATAW {
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = WM_TRAY_ICON;
     nid.hIcon = icon;
-    let tip = to_wide("PiuLink");
+    let tip = to_wide("VV远程");
     let copy_len = tip.len().min(nid.szTip.len());
     nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
     nid
@@ -856,7 +856,14 @@ unsafe fn build_notify_data(hwnd: HWND, icon: HICON) -> NOTIFYICONDATAW {
 
 unsafe fn load_tray_icon() -> (HICON, bool) {
     if let Ok(exe) = std::env::current_exe() {
-        let ico = exe.with_file_name("PiuLink.ico");
+        let ico = {
+            let preferred = exe.with_file_name("vv-remote.ico");
+            if preferred.is_file() {
+                preferred
+            } else {
+                exe.with_file_name("PiuLink.ico")
+            }
+        };
         if ico.is_file() {
             let wide: Vec<u16> = ico.as_os_str().encode_wide().chain(Some(0)).collect();
             let loaded = LoadImageW(
@@ -892,7 +899,7 @@ unsafe extern "system" fn find_main_window(hwnd: HWND, lparam: LPARAM) -> i32 {
         buf.as_mut_ptr(),
         buf.len() as i32,
     );
-    if has_marker || (len > 0 && String::from_utf16_lossy(&buf[..len as usize]) == "PiuLink") {
+    if has_marker || (len > 0 && String::from_utf16_lossy(&buf[..len as usize]) == "VV远程") {
         let out = lparam as *mut HWND;
         if !out.is_null() {
             *out = hwnd;

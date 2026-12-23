@@ -178,11 +178,11 @@ pub fn run_matte_window() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-    let mutex_name = wide("Local\\ATIPiuLabs.PiuLink.NativeController");
+    let mutex_name = wide("Local\\VVYC.NativeController");
     let mutex = unsafe { CreateMutexW(null(), 0, mutex_name.as_ptr()) };
     if !mutex.is_null() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         unsafe { CloseHandle(mutex) };
-        let classic_name = wide("PiuLinkRustClient");
+        let classic_name = wide("VvycRustClient");
         let open_host = std::env::args_os().any(|arg| arg == "--local-access" || arg == "--host");
         for _ in 0..60 {
             let mut existing = unsafe { FindWindowW(classic_name.as_ptr(), null()) };
@@ -211,6 +211,12 @@ pub fn run_matte_window() {
     if !crate::webview2_runtime::ensure_ready(silent) {
         return;
     }
+    if let Ok(exe) = std::env::current_exe() {
+        let icon_path = exe.with_file_name("vv-remote.ico");
+        if !icon_path.is_file() {
+            let _ = std::fs::write(icon_path, EMBEDDED_ICO);
+        }
+    }
     crate::tray::start();
     std::thread::spawn(|| settings::record_event("app.start"));
 
@@ -227,7 +233,7 @@ pub fn run_matte_window() {
         }
     };
     let mut wb = WindowBuilder::new()
-        .with_title("PiuLink")
+        .with_title("VV远程")
         .with_decorations(false)
         .with_visible(!silent)
         .with_inner_size(LogicalSize::new(1120.0, 700.0))
@@ -263,7 +269,11 @@ pub fn run_matte_window() {
 pub(super) fn load_window_icon() -> Option<TaoIcon> {
     let exe_ico = std::env::current_exe()
         .ok()
-        .and_then(|p| std::fs::read(p.with_file_name("PiuLink.ico")).ok());
+        .and_then(|p| {
+            std::fs::read(p.with_file_name("vv-remote.ico"))
+                .or_else(|_| std::fs::read(p.with_file_name("PiuLink.ico")))
+                .ok()
+        });
     let ico_bytes = exe_ico.as_deref().unwrap_or(EMBEDDED_ICO);
     let png_slice = extract_best_png_from_ico(ico_bytes)?;
     let (w, h, rgba) = decode_png_rgba(png_slice)?;

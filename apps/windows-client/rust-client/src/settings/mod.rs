@@ -41,11 +41,15 @@ pub(crate) use host_bridge::HostLanguageOption;
 pub(crate) use host_config::{
     check_for_update, clear_logs, diagnostic_env_summary, diagnostic_events_json,
     installed_version_label, load_host_engine_config,
-    load_local_file_inbox, load_logs, log_directory, prepare_update, preview_diagnostics_json, record_event,
+    load_local_file_inbox, load_shared_file_inbox, load_logs, log_directory, prepare_update, preview_diagnostics_json, record_event,
     record_event_detail, save_host_engine_config,
     save_local_file_inbox, upload_diagnostics, HostEngineConfig, PreparedUpdate, UpdateRelease,
 };
-pub(crate) use local_direct::ensure_client_autostart_on_launch;
+pub(crate) use local_direct::{
+    apply_prevent_sleep, client_autostart_enabled, ensure_client_autostart_on_launch,
+    load_general_prefs, save_auto_update, save_close_to_tray, save_prevent_sleep,
+    set_shared_autostart, GeneralPrefs,
+};
 pub(crate) use profile::edit_profile;
 pub(crate) use routes::edit_routes;
 pub(crate) use skill_export::{export_skill_zip, pick_skill_save_path};

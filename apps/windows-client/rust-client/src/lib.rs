@@ -17,6 +17,8 @@ mod settings;
 pub mod ssh;
 mod stream;
 mod tray;
+mod vvyc;
+mod vvyc_relay;
 mod webview2_runtime;
 mod window;
 mod window_style;

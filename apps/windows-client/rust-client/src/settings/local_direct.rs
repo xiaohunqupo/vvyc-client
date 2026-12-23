@@ -24,6 +24,12 @@ struct TrayPrefs {
     silent_start: bool,
     #[serde(default = "default_language")]
     language: String,
+    #[serde(default)]
+    prevent_sleep: bool,
+    #[serde(default = "default_true")]
+    auto_update: bool,
+    #[serde(default = "default_true")]
+    close_to_tray: bool,
 }
 
 impl Default for TrayPrefs {
@@ -31,8 +37,18 @@ impl Default for TrayPrefs {
         Self {
             silent_start: true,
             language: default_language(),
+            prevent_sleep: false,
+            auto_update: true,
+            close_to_tray: true,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GeneralPrefs {
+    pub prevent_sleep: bool,
+    pub auto_update: bool,
+    pub close_to_tray: bool,
 }
 
 fn default_true() -> bool {
@@ -743,6 +759,63 @@ pub(super) fn current_client_silent_pref() -> bool {
 /// where the MSI did not write HKCU Run). Only writes when the entry is absent or
 /// points to a different executable, so an explicit Task Manager `StartupApproved`
 /// disable is not silently overwritten on background launch.
+pub(crate) fn load_general_prefs() -> GeneralPrefs {
+    let prefs = load_tray_prefs();
+    GeneralPrefs {
+        prevent_sleep: prefs.prevent_sleep,
+        auto_update: prefs.auto_update,
+        close_to_tray: prefs.close_to_tray,
+    }
+}
+
+pub(crate) fn save_prevent_sleep(enabled: bool) -> Result<(), String> {
+    let mut prefs = load_tray_prefs();
+    prefs.prevent_sleep = enabled;
+    save_tray_prefs(&prefs)?;
+    apply_prevent_sleep(enabled);
+    Ok(())
+}
+
+pub(crate) fn save_auto_update(enabled: bool) -> Result<(), String> {
+    let mut prefs = load_tray_prefs();
+    prefs.auto_update = enabled;
+    save_tray_prefs(&prefs)
+}
+
+pub(crate) fn save_close_to_tray(enabled: bool) -> Result<(), String> {
+    let mut prefs = load_tray_prefs();
+    prefs.close_to_tray = enabled;
+    save_tray_prefs(&prefs)
+}
+
+pub(crate) fn apply_prevent_sleep(enabled: bool) {
+    const ES_CONTINUOUS: u32 = 0x8000_0000;
+    const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
+    let flags = if enabled {
+        ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+    } else {
+        ES_CONTINUOUS
+    };
+    unsafe {
+        windows_sys::Win32::System::Power::SetThreadExecutionState(flags);
+    }
+}
+
+pub(crate) fn client_autostart_enabled() -> bool {
+    is_registry_autostart_enabled()
+}
+
+pub(crate) fn set_shared_autostart(executable: &std::path::Path, enabled: bool) -> Result<bool, String> {
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    if super::host_bridge::local_host_installed(executable) {
+        let summary = super::host_bridge::set_local_host_pref(executable, "autoStart", enabled, &stop)?;
+        return Ok(summary.auto_start);
+    }
+    let silent = current_client_silent_pref();
+    sync_client_autostart(enabled, silent)?;
+    Ok(enabled && is_registry_autostart_enabled())
+}
+
 pub(crate) fn ensure_client_autostart_on_launch() {
     if std::env::var_os("PIULINK_MATTE_SMOKE").is_some() {
         return;

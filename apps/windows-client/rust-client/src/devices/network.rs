@@ -108,7 +108,10 @@ fn local_host_uniqueid() -> Option<String> {
 }
 
 pub(crate) fn is_self_host_address(raw_target: &str) -> bool {
-    if cfg!(test) || std::env::var("PIULINK_ALLOW_SELF_CONNECT").as_deref() == Ok("1") {
+    if cfg!(test)
+        || std::env::var("PIULINK_ALLOW_SELF_CONNECT").as_deref() == Ok("1")
+        || crate::vvyc::relay_loopback_allowed()
+    {
         return false;
     }
     let trimmed = raw_target.trim();
