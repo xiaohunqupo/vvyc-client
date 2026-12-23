@@ -323,13 +323,7 @@ impl Window {
     }
 
     pub(super) fn host_executable(&self) -> Option<PathBuf> {
-        Some(
-            self.executable
-                .parent()?
-                .parent()?
-                .join("PiuLink Host")
-                .join("PiuLink.Host.exe"),
-        )
+        settings::local_host_executable(&self.executable)
     }
 
     pub(super) unsafe fn status(&self, message: &str) {

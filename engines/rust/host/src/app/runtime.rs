@@ -597,11 +597,16 @@ pub(crate) fn run() -> Result<()> {
             }
         }
     }
-    let discovery = mdns::Publisher::start(name.clone(), http.local_addr()?).unwrap_or_else(|error| {
-        sessions.diagnostics().record(diagnostics::Event::DiscoveryUnavailable);
-        eprintln!("Windows mDNS discovery could not start: {error}");
+    let listen_addr = http.local_addr()?;
+    let discovery = if catalog.lan_stealth_enabled() {
         None
-    });
+    } else {
+        mdns::Publisher::start(name.clone(), listen_addr).unwrap_or_else(|error| {
+            sessions.diagnostics().record(diagnostics::Event::DiscoveryUnavailable);
+            eprintln!("Windows mDNS discovery could not start: {error}");
+            None
+        })
+    };
     let host = Arc::new(Host {
         identity,
         sessions,
@@ -617,6 +622,13 @@ pub(crate) fn run() -> Result<()> {
         discovery: Mutex::new(discovery),
     });
     host.sessions.diagnostics().record(diagnostics::Event::ListenersReady);
+    let discovery_host = host.clone();
+    thread::Builder::new()
+        .name("piulink-lan-stealth".into())
+        .spawn(move || loop {
+            thread::sleep(Duration::from_secs(1));
+            discovery_host.sync_lan_discovery(listen_addr);
+        })?;
     if let Some(management) = management {
         let prelogin = env::var_os("PIULINK_PROFILE_LOCALAPPDATA").is_some();
         let credentials = if prelogin {

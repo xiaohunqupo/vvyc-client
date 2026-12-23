@@ -30,6 +30,19 @@ use windows_sys::Win32::{
 };
 use zeroize::Zeroizing;
 
+fn installed_host_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(dir) = std::env::var_os("PIULINK_HOST_DIR") {
+        dirs.push(PathBuf::from(dir));
+    }
+    for key in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
+        if let Some(base) = std::env::var_os(key) {
+            dirs.push(PathBuf::from(base).join("ATIPiu Labs").join("PiuLink Host"));
+        }
+    }
+    dirs
+}
+
 const PIPE: &str = r"\\.\pipe\ATIPiuLabs.PiuLink.Host.LocalAccess.v1";
 const LIMIT: usize = 16384;
 const DEVICE_LIMIT: usize = 96 * 1024;
@@ -42,13 +55,32 @@ pub(super) struct Target {
 }
 
 impl Target {
-    pub fn beside(executable: &Path) -> Option<Self> {
-        let root = executable.parent()?.parent()?;
-        let host_dir = root.join("PiuLink Host");
-        Some(Self {
+    fn from_host_dir(host_dir: PathBuf) -> Self {
+        Self {
             host_exe: host_dir.join("PiuLink.Host.exe"),
             engine_exe: host_dir.join("engine").join("piulink-stream-host.exe"),
-        })
+        }
+    }
+
+    pub fn beside(executable: &Path) -> Option<Self> {
+        let sibling = executable
+            .parent()
+            .and_then(Path::parent)
+            .map(|root| Self::from_host_dir(root.join("PiuLink Host")));
+        if sibling.as_ref().is_some_and(Self::is_installed) {
+            return sibling;
+        }
+        for host_dir in installed_host_dirs() {
+            let target = Self::from_host_dir(host_dir);
+            if target.is_installed() {
+                return Some(target);
+            }
+        }
+        sibling
+    }
+
+    pub fn host_exe(&self) -> &Path {
+        &self.host_exe
     }
 
     pub fn is_installed(&self) -> bool {
@@ -838,6 +870,21 @@ fn ensure_active(deadline: Instant, stop: &AtomicBool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn beside_prefers_the_sibling_host_install() {
+        let root = std::env::temp_dir().join(format!("piulink-host-beside-{}", uuid::Uuid::new_v4()));
+        let client_dir = root.join("PiuLink Client");
+        let host_dir = root.join("PiuLink Host");
+        std::fs::create_dir_all(&client_dir).unwrap();
+        std::fs::create_dir_all(&host_dir).unwrap();
+        let host = host_dir.join("PiuLink.Host.exe");
+        std::fs::write(&host, b"host").unwrap();
+        let target = Target::beside(&client_dir.join("PiuLink.Client.Rust.exe")).unwrap();
+        assert!(target.is_installed());
+        assert!(same_path(target.host_exe(), &host));
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn accepts_the_hosts_language_catalog_and_checks_selection_codes() {

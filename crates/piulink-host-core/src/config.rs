@@ -36,6 +36,8 @@ pub struct HostPreferences {
     pub language: String,
     #[serde(default)]
     pub public_enabled: bool,
+    #[serde(default = "default_true")]
+    pub lan_stealth: bool,
     #[serde(default)]
     pub file_inbox: String,
 }
@@ -61,6 +63,7 @@ impl Default for HostPreferences {
             static_low_hz: false,
             language: default_language(),
             public_enabled: false,
+            lan_stealth: true,
             file_inbox: default_file_inbox(),
         }
     }
@@ -402,6 +405,28 @@ mod tests {
             serde_json::from_slice(&fs::read(cfg.preferences_path()).unwrap()).unwrap();
         assert_eq!(saved["autoUnlockEnabled"], serde_json::json!(false));
         assert_eq!(saved["sessionGuardian"], serde_json::json!(false));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lan_stealth_defaults_on_for_legacy_preferences_and_round_trips() {
+        let dir = std::env::temp_dir().join(format!(
+            "piulink-cfg-stealth-{}",
+            Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let cfg = HostConfig::new(dir.clone());
+        fs::write(cfg.preferences_path(), r#"{"sessionGuardian":false}"#).unwrap();
+        assert!(cfg.load_preferences().lan_stealth);
+
+        let mut prefs = cfg.load_preferences();
+        prefs.lan_stealth = false;
+        cfg.save_preferences(&prefs).unwrap();
+        assert!(!cfg.load_preferences().lan_stealth);
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(cfg.preferences_path()).unwrap()).unwrap();
+        assert_eq!(saved["lanStealth"], serde_json::json!(false));
 
         let _ = fs::remove_dir_all(&dir);
     }

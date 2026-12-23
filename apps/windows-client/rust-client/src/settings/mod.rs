@@ -29,7 +29,7 @@ pub(crate) use connection_history::{choose_connection_history, Selection as Hist
 pub(crate) use dialog_window::{open, open_local_access};
 pub(crate) use host_bridge::{
     approve_local_request, change_authorized_device, disable_local_invite, enable_local_invite,
-    list_authorized_devices, local_host_installed, local_host_languages,
+    list_authorized_devices, local_host_executable, local_host_installed, local_host_languages,
     query_local_access_summary, reject_local_request, reveal_local_password, rotate_local_invite,
     run_local_host_action, set_local_host_language, set_local_host_port, set_local_host_pref,
     set_local_password, set_local_public, set_local_rendezvous_servers, AuthorizedDeviceChange,
@@ -48,7 +48,7 @@ pub(crate) use host_config::{
 pub(crate) use local_direct::{
     apply_prevent_sleep, client_autostart_enabled, ensure_client_autostart_on_launch,
     load_general_prefs, save_auto_update, save_close_to_tray, save_prevent_sleep,
-    set_shared_autostart, GeneralPrefs,
+    lan_stealth_enabled, set_lan_stealth, set_shared_autostart, GeneralPrefs,
 };
 pub(crate) use profile::edit_profile;
 pub(crate) use routes::edit_routes;

@@ -1,5 +1,5 @@
 use super::access;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -145,6 +145,12 @@ impl From<access::Languages> for HostLanguagesState {
 
 pub(crate) fn local_host_installed(executable: &Path) -> bool {
     access::Target::beside(executable).is_some_and(|target| target.is_installed())
+}
+
+pub(crate) fn local_host_executable(executable: &Path) -> Option<PathBuf> {
+    access::Target::beside(executable)
+        .map(|target| target.host_exe().to_path_buf())
+        .filter(|path| path.is_file())
 }
 
 pub(crate) enum LocalHostPoll {

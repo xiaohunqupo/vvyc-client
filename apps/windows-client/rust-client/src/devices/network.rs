@@ -47,7 +47,7 @@ pub(super) fn discover(cancelled: &AtomicBool) -> Result<Vec<Device>, String> {
                         host: ip.clone(),
                         port: scan_port,
                     };
-                    let info = server_info(agent, &endpoint, parse_discovery_info);
+                    let info = server_info(agent, &endpoint, parse_discovery_info, "");
                     if let Some(info) = info {
                         let name = info.name.unwrap_or_else(|| ip.clone());
                         let saved_address = endpoint.moonlight_target();
@@ -267,6 +267,7 @@ fn server_info<T>(
     agent: &Agent,
     endpoint: &Endpoint,
     parse: fn(&roxmltree::Document<'_>) -> Option<T>,
+    query: &str,
 ) -> Option<T> {
     let host = if endpoint.host.contains(':') {
         format!("[{}]", endpoint.host)
@@ -274,7 +275,7 @@ fn server_info<T>(
         endpoint.host.clone()
     };
     let response = agent
-        .get(format!("http://{host}:{}/serverinfo", endpoint.port))
+        .get(format!("http://{host}:{}/serverinfo{query}", endpoint.port))
         .call()
         .ok()?;
     if !response.status().is_success() {
@@ -322,6 +323,7 @@ pub(super) fn read_host_id(endpoint: &Endpoint, cancelled: &AtomicBool) -> Optio
         &direct_http(Duration::from_millis(800)),
         endpoint,
         parse_host_id,
+        "?uniqueid=0123456789ABCDEF",
     )
 }
 
@@ -466,6 +468,7 @@ impl<'a> Invite<'a> {
             &direct_http(Duration::from_secs(3)),
             endpoint,
             parse_host_id,
+            "?uniqueid=0123456789ABCDEF",
         ) == Some(self.host_id)
     }
 
@@ -701,7 +704,9 @@ impl<'a> Invite<'a> {
                             host: hint.address.to_string(),
                             port: hint.port.unwrap_or_else(configured_default_port),
                         };
-                        if server_info(agent, &endpoint, parse_host_id) == Some(self.host_id) {
+                        if server_info(agent, &endpoint, parse_host_id, "?uniqueid=0123456789ABCDEF")
+                            == Some(self.host_id)
+                        {
                             let _ = tx.send(endpoint);
                         }
                     }
@@ -1180,6 +1185,7 @@ mod tests {
                     &direct_http(Duration::from_secs(2)),
                     &endpoint,
                     parse_discovery,
+                    "",
                 )
             })
         }

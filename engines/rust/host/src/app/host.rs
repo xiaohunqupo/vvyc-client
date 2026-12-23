@@ -81,6 +81,37 @@ impl Host {
         Ok(self.video_selection()?.map_or(codec_support::CodecSupport::AVC_ONLY, |selection| selection.support))
     }
 
+    fn refuses_lan_probe(&self, peer: HostAddress, directed: bool) -> bool {
+        self.catalog.lan_stealth_enabled() && !directed && !peer.ip().is_loopback()
+    }
+
+    pub(crate) fn sync_lan_discovery(&self, local: std::net::SocketAddr) {
+        let hidden = self.catalog.lan_stealth_enabled();
+        let mut slot = self
+            .discovery
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if hidden {
+            if let Some(publisher) = slot.take() {
+                publisher.request_stop();
+                drop(publisher);
+            }
+            return;
+        }
+        if slot.is_some() || local.ip().is_loopback() {
+            return;
+        }
+        match mdns::Publisher::start(self.name.clone(), local) {
+            Ok(publisher) => *slot = publisher,
+            Err(error) => {
+                self.sessions
+                    .diagnostics()
+                    .record(crate::diagnostics::Event::DiscoveryUnavailable);
+                eprintln!("Windows mDNS discovery could not start: {error}");
+            }
+        }
+    }
+
     fn server_info(
         &self,
         authenticated: bool,
@@ -232,10 +263,17 @@ impl Host {
                     }
                 }
             }
-            "/serverinfo" => (
-                200,
-                self.server_info(authenticated, q.contains_key("uniqueid"), local)?,
-            ),
+            "/serverinfo" => {
+                let directed = q.contains_key("uniqueid");
+                if self.refuses_lan_probe(peer, directed) {
+                    (404, String::new())
+                } else {
+                    (
+                        200,
+                        self.server_info(authenticated, directed, local)?,
+                    )
+                }
+            }
             "/pair"
                 if authenticated
                     && q.get("phrase").map(String::as_str) == Some("pairchallenge") =>

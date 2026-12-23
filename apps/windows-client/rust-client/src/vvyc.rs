@@ -41,6 +41,14 @@ pub struct CloudHost {
     pub invite_url: Option<String>,
     pub online: bool,
     pub relay_ready: bool,
+    #[serde(default)]
+    pub device_code: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistLookup {
+    pub host: CloudHost,
 }
 
 #[derive(Deserialize)]
@@ -407,7 +415,116 @@ pub fn prepare_cloud_host(session: &Session, host: &CloudHost) -> Result<String,
 
 pub fn start_host_relay(session: &Session, host_id: &str, host_name: &str) -> Result<String, String> {
     let grant = open_relay(session, host_id)?;
-    let target = crate::vvyc_relay::start_client_relay(&grant)?;
+    save_relay_target(host_name, &grant)
+}
+
+pub fn format_device_code(code: &str) -> String {
+    let digits: String = code.chars().filter(|ch| ch.is_ascii_digit()).collect();
+    if digits.len() == 9 {
+        format!("{} {} {}", &digits[..3], &digits[3..6], &digits[6..])
+    } else {
+        digits
+    }
+}
+
+pub fn load_or_create_assist_code() -> String {
+    if let Some(code) = read_assist_code() {
+        return code;
+    }
+    let code = generate_assist_code();
+    let _ = save_assist_code(&code);
+    code
+}
+
+pub fn rotate_assist_code() -> String {
+    let code = generate_assist_code();
+    let _ = save_assist_code(&code);
+    code
+}
+
+pub fn hash_assist_code(code: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let normalized = code.trim().to_ascii_uppercase();
+    format!("{:x}", Sha256::digest(normalized.as_bytes()))
+}
+
+pub fn publish_self(session: &Session, assist_code: &str) -> Result<CloudHost, String> {
+    let access_on = assist_access_enabled();
+    if !access_on {
+        close_local_invite_if_open();
+    }
+    let summary = local_publish_snapshot();
+    let host_id = read_local_host_id();
+    let host: CloudHost = authed_post_json(
+        session,
+        "/v1/hosts/self",
+        &serde_json::json!({
+            "hostId": host_id,
+            "name": summary.name,
+            "fingerprint": summary.fingerprint,
+            "hostPort": summary.host_port,
+            "lanAddresses": summary.lan_addresses,
+            "inviteUrl": if access_on { summary.invite_url } else { None::<String> },
+            "assistEnabled": access_on,
+            "assistCodeHash": if access_on {
+                hash_assist_code(assist_code)
+            } else {
+                String::new()
+            },
+        }),
+    )?;
+    if !host.id.is_empty() {
+        write_local_host_id(&host.id);
+    }
+    Ok(host)
+}
+
+pub fn lookup_assist(session: &Session, device_code: &str, assist_code: &str) -> Result<CloudHost, String> {
+    let reply: AssistLookup = authed_post_json(
+        session,
+        "/v1/assist/lookup",
+        &serde_json::json!({
+            "deviceCode": device_code,
+            "assistCode": assist_code,
+        }),
+    )?;
+    Ok(reply.host)
+}
+
+pub fn prepare_assist_host(
+    session: &Session,
+    host: &CloudHost,
+    device_code: &str,
+    assist_code: &str,
+) -> Result<String, String> {
+    match prepare_cloud_host(session, host) {
+        Ok(target) => Ok(target),
+        Err(err) if host.relay_ready || err.contains("中继") || err.contains("无法直连") => {
+            start_assist_relay(session, device_code, assist_code, &host.name)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn start_assist_relay(
+    session: &Session,
+    device_code: &str,
+    assist_code: &str,
+    host_name: &str,
+) -> Result<String, String> {
+    let grant: crate::vvyc_relay::RelayGrant = authed_post_json(
+        session,
+        "/v1/assist/relay",
+        &serde_json::json!({
+            "deviceCode": device_code,
+            "assistCode": assist_code,
+        }),
+    )?;
+    save_relay_target(host_name, &grant)
+}
+
+fn save_relay_target(host_name: &str, grant: &crate::vvyc_relay::RelayGrant) -> Result<String, String> {
+    let target = crate::vvyc_relay::start_client_relay(grant)?;
     let cancel = AtomicBool::new(false);
     match crate::devices::save(host_name, &target, &cancel) {
         Ok(_) => Ok(target),
@@ -428,4 +545,144 @@ fn open_relay(session: &Session, host_id: &str) -> Result<crate::vvyc_relay::Rel
         "/v1/relay/sessions",
         &serde_json::json!({ "hostId": host_id }),
     )
+}
+
+struct LocalPublishSnapshot {
+    name: String,
+    fingerprint: Option<String>,
+    host_port: u16,
+    lan_addresses: Vec<String>,
+    invite_url: Option<String>,
+}
+
+fn close_local_invite_if_open() {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let stop = AtomicBool::new(false);
+    let open = match crate::settings::query_local_access_summary(&exe, &stop) {
+        crate::settings::LocalHostPoll::Ready(summary) | crate::settings::LocalHostPoll::Offline(summary) => {
+            summary.enabled || summary.link.is_some()
+        }
+        crate::settings::LocalHostPoll::TransientBusy => false,
+    };
+    if open {
+        let _ = crate::settings::disable_local_invite(&exe, &stop);
+    }
+}
+
+fn local_publish_snapshot() -> LocalPublishSnapshot {
+    let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "本机".to_string());
+    let exe = std::env::current_exe().unwrap_or_default();
+    let stop = AtomicBool::new(false);
+    match crate::settings::query_local_access_summary(&exe, &stop) {
+        crate::settings::LocalHostPoll::Ready(summary) | crate::settings::LocalHostPoll::Offline(summary) => {
+            LocalPublishSnapshot {
+                name,
+                fingerprint: summary.host_fingerprint,
+                host_port: if summary.host_port == 0 {
+                    crate::devices::DEFAULT_PORT
+                } else {
+                    summary.host_port
+                },
+                lan_addresses: summary.addresses,
+                invite_url: summary.link.as_ref().map(|link| link.to_string()),
+            }
+        }
+        crate::settings::LocalHostPoll::TransientBusy => LocalPublishSnapshot {
+            name,
+            fingerprint: None,
+            host_port: crate::devices::DEFAULT_PORT,
+            lan_addresses: Vec::new(),
+            invite_url: None,
+        },
+    }
+}
+
+fn generate_assist_code() -> String {
+    const ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+    (0..8)
+        .map(|_| {
+            let index = (uuid::Uuid::new_v4().as_u128() % ALPHABET.len() as u128) as usize;
+            ALPHABET[index] as char
+        })
+        .collect()
+}
+
+pub fn assist_access_enabled() -> bool {
+    let Some(path) = assist_access_path() else {
+        return true;
+    };
+    match fs::read_to_string(path) {
+        Ok(text) => text.trim() != "0",
+        Err(_) => true,
+    }
+}
+
+pub fn set_assist_access_enabled(enabled: bool) {
+    let Some(path) = assist_access_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(path, if enabled { "1" } else { "0" });
+}
+
+fn assist_access_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("VVYC").join("assist-access.txt"))
+}
+
+fn assist_code_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("VVYC").join("assist-code.txt"))
+}
+
+fn read_assist_code() -> Option<String> {
+    let path = assist_code_path()?;
+    let text = fs::read_to_string(path).ok()?;
+    let code = text.trim().to_ascii_uppercase();
+    if code.len() >= 6 {
+        Some(code)
+    } else {
+        None
+    }
+}
+
+fn save_assist_code(code: &str) -> Result<(), String> {
+    let path = assist_code_path().ok_or_else(|| "无法定位本地配置目录。".to_string())?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::write(path, code).map_err(|e| e.to_string())
+}
+
+fn local_host_id_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("VVYC").join("client-host-id.txt"))
+}
+
+fn agent_host_id_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("VVYC").join("agent-host-id.txt"))
+}
+
+pub fn local_registered_host_id() -> Option<String> {
+    read_local_host_id()
+}
+
+fn read_local_host_id() -> Option<String> {
+    for path in [local_host_id_path(), agent_host_id_path()].into_iter().flatten() {
+        if let Ok(text) = fs::read_to_string(path) {
+            let id = text.trim().to_string();
+            if !id.is_empty() {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
+fn write_local_host_id(id: &str) {
+    if let Some(path) = local_host_id_path() {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(path, id);
+    }
 }

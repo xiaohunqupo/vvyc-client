@@ -169,7 +169,8 @@ impl HostEndpoint {
         let discovery = Listener::start(bind, move |socket| {
             // Another verified route can win and cancel this probe after connect.
             let _ = serve_request(socket, |path| {
-                (path == "/serverinfo").then_some(advert.as_str())
+                (path == "/serverinfo" || path.starts_with("/serverinfo?"))
+                    .then_some(advert.as_str())
             });
         });
         Self { discovery, secure }

@@ -396,16 +396,10 @@ pub(super) fn open_external_url(url: &str) {
 }
 
 pub(super) fn host_executable(exe_path: &Path) -> Option<PathBuf> {
-    Some(
-        exe_path
-            .parent()?
-            .parent()?
-            .join("PiuLink Host")
-            .join("PiuLink.Host.exe"),
-    )
+    crate::settings::local_host_executable(exe_path)
 }
 
-pub(super) fn qr_svg_markup_sized(text: &str, px: u32) -> Option<String> {
+pub(crate) fn qr_svg_markup_sized(text: &str, px: u32) -> Option<String> {
     let code = qrcode::QrCode::new(text.as_bytes()).ok()?;
     let w = code.width();
     let total = w + 8;

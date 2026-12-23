@@ -172,12 +172,7 @@ pub(super) fn handle(command: &Command) -> Result<State, String> {
                 "startHostDaemon" => {
                     let host_exe = std::env::current_exe()
                         .ok()
-                        .and_then(|exe| {
-                            exe.parent()?
-                                .parent()
-                                .map(|r| r.join("PiuLink Host").join("PiuLink.Host.exe"))
-                        })
-                        .filter(|p| p.is_file());
+                        .and_then(|exe| super::local_host_executable(&exe));
                     let Some(host_exe) = host_exe else {
                         return Err("未找到 PiuLink.Host.exe，请检查本机被控端安装。".to_string());
                     };
@@ -634,6 +629,15 @@ fn update_host_prefs(
 fn set_host_public_enabled(enabled: bool) -> Result<(), String> {
     update_host_prefs(|prefs| prefs.public_enabled = enabled)
         .map_err(|_| "保存公网直连设置失败。".to_string())
+}
+
+pub(crate) fn lan_stealth_enabled() -> bool {
+    HostConfig::default().load_preferences().lan_stealth
+}
+
+pub(crate) fn set_lan_stealth(enabled: bool) -> Result<(), String> {
+    update_host_prefs(|prefs| prefs.lan_stealth = enabled)
+        .map_err(|_| "保存局域网隐身设置失败。".to_string())
 }
 
 fn ensure_invite_link(rotate: bool) -> Result<(), String> {

@@ -40,7 +40,7 @@ pub(crate) fn probe_port(address: &str, timeout: Duration) -> Result<Duration, S
         &mut stream,
         &endpoint.authority(endpoint.port),
         "GET",
-        "/serverinfo",
+        "/serverinfo?uniqueid=0123456789ABCDEF",
         &[],
         &[],
         XML_LIMIT,
@@ -621,7 +621,7 @@ fn discover_endpoint_staged(
         &mut stream,
         &endpoint.authority(endpoint.port),
         "GET",
-        "/serverinfo",
+        "/serverinfo?uniqueid=0123456789ABCDEF",
         &[],
         &[],
         XML_LIMIT,
@@ -931,7 +931,7 @@ mod tests {
                 let mut request = BufReader::new(&tcp);
                 let mut line = String::new();
                 request.read_line(&mut line).unwrap();
-                assert!(line.starts_with("GET /serverinfo "));
+                assert!(line.starts_with("GET /serverinfo?uniqueid="));
                 loop {
                     line.clear();
                     if request.read_line(&mut line).unwrap() == 0 || line == "\r\n" {

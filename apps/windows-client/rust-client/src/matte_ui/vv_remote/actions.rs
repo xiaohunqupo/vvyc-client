@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::commands::{Action, Backend, Reply};
 
@@ -44,7 +45,13 @@ pub(crate) enum VvRemoteEvent {
     HostNotice {
         status: String,
     },
+    SelfPublished {
+        device_code: String,
+        error: Option<String>,
+    },
 }
+
+static PRESENCE_LOOP: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn switch_product_mode(mut state: Signal<MatteUiState>, mode: ProductMode) {
     {
@@ -60,6 +67,7 @@ pub(crate) fn switch_product_mode(mut state: Signal<MatteUiState>, mode: Product
     save_product_mode(mode);
     if mode == ProductMode::VvRemote && crate::vvyc::load_session().is_some() {
         spawn_account_sync(state);
+        ensure_presence_loop(state);
     }
 }
 
@@ -96,6 +104,8 @@ pub(crate) fn spawn_account_auth(mut state: Signal<MatteUiState>, register: bool
         };
         std::thread::spawn(move || {
             let result = crate::vvyc::authenticate(&server, &email, &password, register).and_then(|session| {
+                let code = crate::vvyc::load_or_create_assist_code();
+                let _ = crate::vvyc::publish_self(&session, &code);
                 let saved = crate::vvyc::sync_hosts(&session).unwrap_or(0);
                 let hosts = crate::vvyc::list_hosts(&session).unwrap_or_default();
                 Ok((session, saved, hosts))
@@ -200,6 +210,8 @@ pub(crate) fn spawn_account_sync(mut state: Signal<MatteUiState>) {
         let result = crate::vvyc::load_session()
             .ok_or_else(|| "请先登录。".to_string())
             .and_then(|session| {
+                let code = crate::vvyc::load_or_create_assist_code();
+                let _ = crate::vvyc::publish_self(&session, &code);
                 let saved = crate::vvyc::sync_hosts(&session)?;
                 let hosts = crate::vvyc::list_hosts(&session)?;
                 Ok((session.email, saved, hosts))
@@ -474,6 +486,151 @@ pub(crate) fn spawn_piu_discover(mut state: Signal<MatteUiState>) {
     });
 }
 
+pub(crate) fn spawn_publish_self(state: Signal<MatteUiState>) {
+    let tx = state.read().tx.clone();
+    std::thread::spawn(move || {
+        let event = match crate::vvyc::load_session() {
+            Some(session) => {
+                let code = crate::vvyc::load_or_create_assist_code();
+                match crate::vvyc::publish_self(&session, &code) {
+                    Ok(host) => VvRemoteEvent::SelfPublished {
+                        device_code: host.device_code,
+                        error: None,
+                    },
+                    Err(err) => VvRemoteEvent::SelfPublished {
+                        device_code: String::new(),
+                        error: Some(err),
+                    },
+                }
+            }
+            None => VvRemoteEvent::SelfPublished {
+                device_code: String::new(),
+                error: Some("请先登录。".into()),
+            },
+        };
+        let _ = tx.send(super::super::types::UiEvent::Vv(event));
+    });
+}
+
+pub(crate) fn ensure_presence_loop(state: Signal<MatteUiState>) {
+    if PRESENCE_LOOP.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let tx = state.read().tx.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(15));
+        if crate::vvyc::load_session().is_none() {
+            continue;
+        }
+        let event = match crate::vvyc::load_session() {
+            Some(session) => {
+                let code = crate::vvyc::load_or_create_assist_code();
+                match crate::vvyc::publish_self(&session, &code) {
+                    Ok(host) => VvRemoteEvent::SelfPublished {
+                        device_code: host.device_code,
+                        error: None,
+                    },
+                    Err(err) => VvRemoteEvent::SelfPublished {
+                        device_code: String::new(),
+                        error: Some(err),
+                    },
+                }
+            }
+            None => continue,
+        };
+        if tx.send(super::super::types::UiEvent::Vv(event)).is_err() {
+            break;
+        }
+    });
+}
+
+pub(crate) fn spawn_rotate_assist_code(mut state: Signal<MatteUiState>) {
+    let code = crate::vvyc::rotate_assist_code();
+    {
+        let mut st = state.write();
+        st.vv.local_assist_code = code;
+        st.vv.assist_code_visible = true;
+        st.vv.status = "已刷新临时验证码。".into();
+    }
+    spawn_publish_self(state);
+}
+
+pub(crate) fn spawn_assist_connect(mut state: Signal<MatteUiState>) {
+    let (device_code, assist_code, tx) = {
+        let mut st = state.write();
+        if st.vv.busy || st.busy || st.connecting {
+            return;
+        }
+        let device_code = st.vv.partner_id.clone();
+        let assist_code = st.vv.partner_code.clone();
+        let digits = device_code.chars().filter(|ch| ch.is_ascii_digit()).count();
+        if digits != 9 || assist_code.trim().is_empty() {
+            st.vv.status = "请输入对方的 9 位设备 ID 和验证码。".into();
+            return;
+        }
+        st.vv.busy = true;
+        st.vv.status = "正在通过设备 ID 连接…".into();
+        (device_code, assist_code, st.tx.clone())
+    };
+    std::thread::spawn(move || {
+        let result = crate::vvyc::load_session()
+            .ok_or_else(|| "请先登录。".to_string())
+            .and_then(|session| {
+                let host = crate::vvyc::lookup_assist(&session, &device_code, &assist_code)?;
+                crate::vvyc::prepare_assist_host(&session, &host, &device_code, &assist_code)
+                    .and_then(|input| find_saved_target(&host.name, &input))
+            });
+        let event = match result {
+            Ok(target) => VvRemoteEvent::ConnectPrepared {
+                target,
+                error: None,
+                intent: super::state::VvIntent::Control,
+            },
+            Err(err) => VvRemoteEvent::ConnectPrepared {
+                target: String::new(),
+                error: Some(err),
+                intent: super::state::VvIntent::Control,
+            },
+        };
+        let _ = tx.send(UiEvent::Vv(event));
+    });
+}
+
+pub(crate) fn spawn_rotate_piu_invite(mut state: Signal<MatteUiState>) {
+    let (exe, tx) = {
+        let mut st = state.write();
+        if st.local_host_busy {
+            return;
+        }
+        if !st.local_host.installed {
+            st.vv.status = "本机接收组件未就绪，无法刷新邀请。".into();
+            return;
+        }
+        st.local_host_busy = true;
+        st.vv.status = "正在刷新 PiuLink 邀请…".into();
+        (st.exe_path.clone(), st.tx.clone())
+    };
+    std::thread::spawn(move || {
+        let stop = AtomicBool::new(false);
+        let invite_on = match crate::settings::query_local_access_summary(&exe, &stop) {
+            crate::settings::LocalHostPoll::Ready(summary)
+            | crate::settings::LocalHostPoll::Offline(summary) => {
+                summary.enabled || summary.link.is_some()
+            }
+            crate::settings::LocalHostPoll::TransientBusy => false,
+        };
+        let result = if invite_on {
+            crate::settings::rotate_local_invite(&exe, &stop)
+        } else {
+            crate::settings::enable_local_invite(&exe, &stop)
+        };
+        let _ = tx.send(super::super::types::UiEvent::LocalInviteUpdated {
+            result,
+            notice: "已刷新 PiuLink 邀请",
+        });
+    });
+}
+
 pub(crate) fn spawn_enable_assist_invite(mut state: Signal<MatteUiState>) {
     let (exe, tx) = {
         let mut st = state.write();
@@ -500,45 +657,65 @@ pub(crate) fn spawn_enable_assist_invite(mut state: Signal<MatteUiState>) {
 }
 
 pub(crate) fn spawn_set_assist_access(mut state: Signal<MatteUiState>, enabled: bool) {
-    let (exe, tx) = {
+    let (exe, installed, tx) = {
         let mut st = state.write();
         if st.local_host_busy {
             return;
         }
-        if !st.local_host.installed {
-            st.vv.status = "本机接收组件未就绪，无法更改远程协助。".into();
-            return;
+        crate::vvyc::set_assist_access_enabled(enabled);
+        st.vv.assist_access = enabled;
+        st.vv.assist_code_visible = false;
+        st.vv.status.clear();
+        let installed = st.local_host.installed;
+        if installed {
+            st.local_host_busy = true;
         }
-        st.local_host_busy = true;
-        st.vv.status = if enabled {
-            "正在允许他人远程协助…".into()
-        } else {
-            "正在关闭他人远程协助…".into()
-        };
-        (st.exe_path.clone(), st.tx.clone())
+        (st.exe_path.clone(), installed, st.tx.clone())
     };
     std::thread::spawn(move || {
-        let stop = AtomicBool::new(false);
-        let result = if enabled {
-            crate::settings::enable_local_invite(&exe, &stop)
-        } else {
-            crate::settings::disable_local_invite(&exe, &stop)
-        };
-        let status = match &result {
-            Ok(_) if enabled => "已允许他人远程协助。".to_string(),
-            Ok(_) => "已关闭他人远程协助。".to_string(),
-            Err(err) => err.clone(),
-        };
-        let _ = tx.send(super::super::types::UiEvent::LocalInviteUpdated {
-            result,
-            notice: if enabled {
-                "已允许他人远程协助"
+        let mut invite_error = None;
+        if installed {
+            let stop = AtomicBool::new(false);
+            let result = if enabled {
+                crate::settings::enable_local_invite(&exe, &stop)
             } else {
-                "已关闭他人远程协助"
-            },
-        });
-        let _ = tx.send(super::super::types::UiEvent::Vv(VvRemoteEvent::HostNotice { status }));
+                crate::settings::disable_local_invite(&exe, &stop)
+            };
+            if let Err(err) = &result {
+                invite_error = Some(err.clone());
+            }
+            let _ = tx.send(super::super::types::UiEvent::LocalInviteUpdated {
+                result,
+                notice: "",
+            });
+        }
+        let publish = crate::vvyc::load_session()
+            .ok_or_else(|| "请先登录。".to_string())
+            .and_then(|session| {
+                let code = crate::vvyc::load_or_create_assist_code();
+                crate::vvyc::publish_self(&session, &code)
+            });
+        if let Ok(host) = &publish {
+            let _ = tx.send(super::super::types::UiEvent::Vv(VvRemoteEvent::SelfPublished {
+                device_code: host.device_code.clone(),
+                error: None,
+            }));
+        }
+        if let Some(err) = invite_error.or_else(|| publish.err()) {
+            let _ = tx.send(super::super::types::UiEvent::Vv(VvRemoteEvent::HostNotice { status: err }));
+        }
     });
+}
+
+pub(crate) fn spawn_set_lan_stealth(mut state: Signal<MatteUiState>, enabled: bool) {
+    match crate::settings::set_lan_stealth(enabled) {
+        Ok(()) => {
+            let mut st = state.write();
+            st.vv.lan_stealth = enabled;
+            st.vv.status.clear();
+        }
+        Err(err) => state.write().vv.status = err,
+    }
 }
 
 pub(crate) fn spawn_set_public_access(mut state: Signal<MatteUiState>, enabled: bool) {
@@ -660,6 +837,9 @@ pub(crate) fn logout(mut state: Signal<MatteUiState>) {
     st.vv.selected_id = "local".into();
     st.vv.pane = super::state::VvPane::Device;
     st.vv.status = "已退出登录。".into();
+    st.vv.local_device_code.clear();
+    st.vv.partner_id.clear();
+    st.vv.partner_code.clear();
 }
 
 pub(crate) fn handle_event(mut state: Signal<MatteUiState>, event: VvRemoteEvent) {
@@ -683,7 +863,11 @@ pub(crate) fn handle_event(mut state: Signal<MatteUiState>, event: VvRemoteEvent
                     s.vv.password.clear();
                 }
                 if !hosts.is_empty() || logged_in {
-                    s.vv.cloud_hosts = hosts;
+                    let local_id = crate::vvyc::local_registered_host_id();
+                    s.vv.cloud_hosts = hosts
+                        .into_iter()
+                        .filter(|host| local_id.as_deref() != Some(host.id.as_str()))
+                        .collect();
                     s.vv.sync_selection();
                 }
                 s.vv.status = status.clone();
@@ -694,6 +878,10 @@ pub(crate) fn handle_event(mut state: Signal<MatteUiState>, event: VvRemoteEvent
             announce(state, status);
             if reload_devices {
                 spawn_load_devices(state);
+            }
+            if logged_in {
+                ensure_presence_loop(state);
+                spawn_publish_self(state);
             }
         }
         VvRemoteEvent::ConnectPrepared {
@@ -793,6 +981,22 @@ pub(crate) fn handle_event(mut state: Signal<MatteUiState>, event: VvRemoteEvent
             } else if let Some(password) = password {
                 st.vv.revealed_password = password;
                 st.vv.status = "已显示本机连接密码。".into();
+            }
+        }
+        VvRemoteEvent::SelfPublished { device_code, error } => {
+            let mut st = state.write();
+            if let Some(err) = error {
+                if st.vv.local_device_code.is_empty() {
+                    st.vv.status = err;
+                }
+            } else if !device_code.is_empty() {
+                st.vv.local_device_code = device_code;
+                if st.error.contains("无法连接账号服务器") || st.error.contains("主机已绑定") {
+                    st.error.clear();
+                }
+                if st.vv.status.contains("无法连接账号服务器") || st.vv.status.contains("主机已绑定") {
+                    st.vv.status.clear();
+                }
             }
         }
         VvRemoteEvent::PiuDiscovered { devices, error } => {

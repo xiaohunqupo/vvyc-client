@@ -217,6 +217,21 @@ impl Catalog {
         })
     }
 
+    /// Missing or unreadable preferences keep the host hidden from LAN probes.
+    pub fn lan_stealth_enabled(&self) -> bool {
+        let path = self.path.with_file_name("host-prefs.json");
+        let Ok(raw) = fs::read_to_string(&path) else {
+            return true;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) else {
+            return true;
+        };
+        value
+            .get("lanStealth")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    }
+
     pub fn auto_unlock_enabled(&self) -> bool {
         if let Some(env_enabled) = crate::auto_unlock::env_toggle() {
             return env_enabled;
@@ -660,6 +675,27 @@ mod tests {
         assert!(catalog.auto_unlock_enabled());
         fs::remove_file(&prefs).unwrap();
         assert!(catalog.auto_unlock_enabled());
+    }
+
+    #[test]
+    fn lan_stealth_reads_live_host_preferences_and_defaults_enabled() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = temp.path().join("engine");
+        let profile = temp.path().join("profile");
+        fs::create_dir_all(&engine).unwrap();
+        fs::create_dir_all(&profile).unwrap();
+        let catalog = Catalog::open(&profile, engine, false).unwrap();
+        assert!(catalog.lan_stealth_enabled());
+
+        let prefs = profile.join("host-prefs.json");
+        fs::write(&prefs, r#"{"sessionGuardian":false}"#).unwrap();
+        assert!(catalog.lan_stealth_enabled());
+        fs::write(&prefs, r#"{"lanStealth":false}"#).unwrap();
+        assert!(!catalog.lan_stealth_enabled());
+        fs::write(&prefs, r#"{"lanStealth":true}"#).unwrap();
+        assert!(catalog.lan_stealth_enabled());
+        fs::remove_file(&prefs).unwrap();
+        assert!(catalog.lan_stealth_enabled());
     }
 
     #[test]

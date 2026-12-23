@@ -48,6 +48,12 @@ pub(crate) enum VvIntent {
     Terminal,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AssistShareMode {
+    VvRemote,
+    PiuLink,
+}
+
 pub(crate) struct VvRemoteState {
     pub(crate) product_mode: ProductMode,
     pub(crate) email: String,
@@ -75,6 +81,14 @@ pub(crate) struct VvRemoteState {
     pub(crate) host_password_current: String,
     pub(crate) host_password_new: String,
     pub(crate) revealed_password: String,
+    pub(crate) local_device_code: String,
+    pub(crate) local_assist_code: String,
+    pub(crate) assist_code_visible: bool,
+    pub(crate) partner_id: String,
+    pub(crate) partner_code: String,
+    pub(crate) assist_share: AssistShareMode,
+    pub(crate) assist_access: bool,
+    pub(crate) lan_stealth: bool,
 }
 
 impl VvRemoteState {
@@ -108,6 +122,14 @@ impl VvRemoteState {
             host_password_current: String::new(),
             host_password_new: String::new(),
             revealed_password: String::new(),
+            local_device_code: String::new(),
+            local_assist_code: crate::vvyc::load_or_create_assist_code(),
+            assist_code_visible: false,
+            partner_id: String::new(),
+            partner_code: String::new(),
+            assist_share: AssistShareMode::VvRemote,
+            assist_access: crate::vvyc::assist_access_enabled(),
+            lan_stealth: crate::settings::lan_stealth_enabled(),
         }
     }
 

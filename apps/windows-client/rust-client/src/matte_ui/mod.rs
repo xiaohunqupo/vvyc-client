@@ -16,7 +16,7 @@ mod state;
 mod types;
 mod v66_css;
 mod vv_remote;
-mod window;
+pub(crate) mod window;
 
 #[cfg(test)]
 mod tests_cockpit;
