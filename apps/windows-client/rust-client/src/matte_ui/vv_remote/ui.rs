@@ -5,7 +5,7 @@ use crate::matte_icons::{Icon, IconKind, VvRemoteMark};
 use super::actions::{
     logout, open_piu_files, open_piu_terminal, open_settings, persist_shared_stream_flag,
     read_dom_field, select_piu_device, spawn_account_auth, spawn_account_sync,
-    cancel_assist_code, request_assist_code, spawn_assist_connect, spawn_enable_assist_invite, spawn_piu_discover, spawn_piu_save,
+    cancel_assist_code, request_assist_code, spawn_assist_connect, spawn_enable_assist_invite, spawn_piu_discover, spawn_piu_pick_image, spawn_piu_save,
     cancel_custom_assist_code, choose_assist_verify_mode, save_custom_assist_code,
     lock_vv_client, set_assist_refresh_policy, spawn_publish_self, spawn_reveal_host_password,
     spawn_refresh_network, spawn_rotate_assist_code, spawn_vv_check_update, spawn_vv_install_update,
@@ -59,6 +59,7 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
     let s = state.read();
     let logged_in = s.vv.logged_in;
     let busy = s.vv.busy || s.busy || s.connecting;
+    let qr_import_busy = s.qr_import_busy;
     let email = s.vv.email.clone();
     let password = s.vv.password.clone();
     let server = s.vv.server.clone();
@@ -540,18 +541,17 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                     .as_deref()
                                     .and_then(|link| crate::matte_ui::window::qr_svg_markup_sized(link, 148));
                                 let primary_ip = addresses.first().cloned().unwrap_or_default();
-                                let piu_status = if !local_installed {
-                                    "本机接收组件未就绪".to_string()
+                                let invite_label = if !local_installed || !local_ready {
+                                    "本机接收组件未就绪"
                                 } else if local_link.is_some() {
-                                    if primary_ip.is_empty() {
-                                        "邀请已开启".to_string()
-                                    } else {
-                                        format!("邀请已开启 · {primary_ip}")
-                                    }
-                                } else if local_ready {
-                                    "被控服务就绪 · 邀请未开启".to_string()
+                                    "邀请已开启"
                                 } else {
-                                    "本机接收组件未就绪".to_string()
+                                    "邀请未开启"
+                                };
+                                let ip_label = if primary_ip.is_empty() {
+                                    "—".to_string()
+                                } else {
+                                    primary_ip.clone()
                                 };
                                 let custom_mode = assist_verify_mode == crate::vvyc::AssistVerifyMode::Custom;
                                 let shown_code = if assist_code_visible {
@@ -625,10 +625,11 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                         "粘贴对方的邀请链接来连接。"
                                     }
                                 }
-                                div { class: "vv-set-card",
+                                div { class: "vv-assist-panels",
                                     if assist_share == AssistShareMode::VvRemote {
                                         if assist_access {
-                                    div { class: "vv-assist-block",
+                                    div { class: "vv-assist-block vv-assist-panel",
+                                            strong { "本设备" }
                                             div { class: "vv-device-share",
                                                 div { class: "vv-device-share-col",
                                                     span { class: "vv-device-share-label", "本设备ID" }
@@ -827,7 +828,7 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                             }
                                         }
                                         }
-                                        div { class: "vv-assist-block",
+                                        div { class: "vv-assist-block vv-assist-panel",
                                             strong { "远控伙伴设备" }
                                             p { class: "vv-muted", "输入对方 VV远程 的设备 ID。连接时再输入临时验证码。" }
                                             div { class: "vv-partner-row",
@@ -876,10 +877,8 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                         }
                                     } else {
                                         if assist_access {
-                                        div { class: "vv-assist-block",
-                                            div { class: "vv-assist-head",
-                                                strong { "PiuLink 连接" }
-                                            }
+                                        div { class: "vv-assist-block vv-assist-panel",
+                                            strong { "本设备" }
                                             p { class: "vv-muted", "对方可用 PiuLink 扫描二维码，或打开邀请链接连接这台电脑。" }
                                             div { class: "vv-piu-share",
                                                 if let Some(svg) = qr_svg.as_ref() {
@@ -897,39 +896,42 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                                     }
                                                 }
                                                 div { class: "vv-piu-share-copy",
-                                                    strong { "{local_name}" }
-                                                    p { class: "vv-muted", "{piu_status}" }
-                                        if let Some(link) = local_link.clone() {
-                                            p { class: "vv-invite", "{link}" }
+                                                    div { class: "vv-piu-meta",
+                                                        span { class: "vv-device-share-label", "设备名称" }
+                                                        strong { "{local_name}" }
+                                                        span { class: "vv-device-share-label", "邀请状态" }
+                                                        p { "{invite_label}" }
+                                                        span { class: "vv-device-share-label", "IP" }
+                                                        p { "{ip_label}" }
                                                     }
-                                            div { class: "vv-assist-actions",
+                                                    div { class: "vv-assist-actions",
                                                         if let Some(link) = local_link.clone() {
-                                                button {
-                                                    r#type: "button",
-                                                    class: "vv-btn vv-btn-primary",
-                                                    onclick: move |_| {
-                                                        if super::super::actions::copy_text(&link) {
-                                                                        state.write().vv.status = "已复制 PiuLink 邀请链接。".into();
-                                                        } else {
-                                                            state.write().vv.status = "复制失败。".into();
-                                                        }
-                                                    },
-                                                                Icon { kind: IconKind::Copy, size: 15 }
-                                                    "复制邀请链接"
-                                                }
-                                                        } else {
-                                                button {
-                                                    r#type: "button",
+                                                            button {
+                                                                r#type: "button",
                                                                 class: "vv-btn vv-btn-primary",
-                                                    disabled: host_busy || !local_installed,
-                                                    onclick: move |_| spawn_enable_assist_invite(state),
+                                                                onclick: move |_| {
+                                                                    if super::super::actions::copy_text(&link) {
+                                                                        state.write().vv.status = "已复制 PiuLink 邀请链接。".into();
+                                                                    } else {
+                                                                        state.write().vv.status = "复制失败。".into();
+                                                                    }
+                                                                },
+                                                                Icon { kind: IconKind::Copy, size: 15 }
+                                                                "复制邀请链接"
+                                                            }
+                                                        } else {
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "vv-btn vv-btn-primary",
+                                                                disabled: host_busy || !local_installed,
+                                                                onclick: move |_| spawn_enable_assist_invite(state),
                                                                 "生成邀请二维码"
-                                                }
-                                            }
-                                            button {
-                                                r#type: "button",
+                                                            }
+                                                        }
+                                                        button {
+                                                            r#type: "button",
                                                             class: "vv-btn",
-                                                disabled: host_busy || !local_installed,
+                                                            disabled: host_busy || !local_installed,
                                                             onclick: move |_| spawn_rotate_piu_invite(state),
                                                             Icon { kind: IconKind::RefreshCw, size: 15 }
                                                             "刷新"
@@ -938,21 +940,30 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                                 }
                                             }
                                         }
-                                    }
-                                    div { class: "vv-assist-block",
-                                            strong { "用 PiuLink 协助其他电脑" }
+                                        }
+                                    div { class: "vv-assist-block vv-assist-panel",
+                                            strong { "远控伙伴设备" }
+                                        p { class: "vv-muted", "粘贴对方的邀请链接，或选择包含邀请二维码的图片。" }
                                         textarea {
                                             class: "vv-field vv-assist-input",
                                             placeholder: "粘贴邀请链接，或输入 IP / 主机名",
                                             value: "{assist_input}",
-                                            disabled: busy,
+                                            disabled: busy || qr_import_busy,
                                             oninput: move |e| state.write().vv.assist_input = e.value(),
                                         }
                                         div { class: "vv-assist-actions",
                                             button {
                                                 r#type: "button",
                                                 class: "vv-btn",
-                                                disabled: busy,
+                                                disabled: busy || qr_import_busy,
+                                                onclick: move |_| spawn_piu_pick_image(state),
+                                                Icon { kind: IconKind::ImagePlus, size: 15 }
+                                                if qr_import_busy { "正在识别…" } else { "选择图片" }
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "vv-btn",
+                                                disabled: busy || qr_import_busy,
                                                 onclick: move |_| {
                                                     if let Some(text) = super::super::actions::read_clipboard_text() {
                                                         state.write().vv.assist_input = text;
@@ -963,20 +974,20 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                             button {
                                                 r#type: "button",
                                                 class: "vv-btn vv-btn-primary",
-                                                disabled: busy,
+                                                disabled: busy || qr_import_busy,
                                                 onclick: move |_| {
                                                     let input = state.read().vv.assist_input.clone();
                                                     spawn_piu_save(state, String::new(), input, true);
                                                 },
                                                 "保存并连接"
-                                                }
-                                            }
-                                        }
                                             }
                                         }
                                     }
+                                    }
                                 }
                             }
+                            }
+                        }
                         } else if pane == VvPane::Favorites {
                             div { class: "vv-all",
                                 h1 { "收藏设备" }
@@ -3426,14 +3437,27 @@ pub(crate) const VV_REMOTE_CSS: &str = r#"
     box-shadow: 0 1px 3px rgba(15, 23, 42, .08);
 }
 #piulink-demo .vv-assist .vv-muted { margin: 0 0 12px; }
+#piulink-demo .vv-assist-panels {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
 #piulink-demo .vv-assist-block {
     display: flex;
     flex-direction: column;
     gap: 10px;
     padding: 16px 4px;
 }
-#piulink-demo .vv-assist-block + .vv-assist-block {
-    border-top: 1px solid #e7edf3;
+#piulink-demo .vv-assist-panel {
+    padding: 18px 20px;
+    border: 1px solid #e7edf3;
+    border-radius: 16px;
+    background: #ffffff;
+    box-shadow: 0 8px 22px rgba(23, 36, 56, 0.04);
+}
+#piulink-demo .vv-assist-panel > strong {
+    font-size: 15px;
+    color: #1f2a37;
 }
 #piulink-demo .vv-invite {
     margin: 0;
@@ -3736,6 +3760,23 @@ pub(crate) const VV_REMOTE_CSS: &str = r#"
     display: flex;
     flex-direction: column;
     gap: 8px;
+}
+#piulink-demo .vv-piu-meta {
+    display: grid;
+    grid-template-columns: 64px minmax(0, 1fr);
+    gap: 6px 12px;
+    align-items: baseline;
+}
+#piulink-demo .vv-piu-meta strong,
+#piulink-demo .vv-piu-meta p {
+    margin: 0;
+    color: #1f2a37;
+    font-size: 14px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+#piulink-demo .vv-piu-meta p {
+    font-weight: 500;
 }
 #piulink-demo .vv-partner-row {
     display: flex;
@@ -4587,10 +4628,21 @@ pub(crate) const VV_REMOTE_CSS: &str = r#"
     color: #93c5fd;
 }
 #piulink-demo[data-piu-theme="dark"] .vv-side-foot,
-#piulink-demo[data-piu-theme="dark"] .vv-assist-block + .vv-assist-block,
 #piulink-demo[data-piu-theme="dark"] .vv-set-tabs,
 #piulink-demo[data-piu-theme="dark"] .vv-more-theme {
     border-color: #2a3441;
+}
+#piulink-demo[data-piu-theme="dark"] .vv-assist-panel {
+    background: #1b232d;
+    border-color: #334155;
+    box-shadow: none;
+}
+#piulink-demo[data-piu-theme="dark"] .vv-assist-panel > strong {
+    color: #e6edf5;
+}
+#piulink-demo[data-piu-theme="dark"] .vv-piu-meta strong,
+#piulink-demo[data-piu-theme="dark"] .vv-piu-meta p {
+    color: #e6edf5;
 }
 #piulink-demo[data-piu-theme="dark"] .vv-lock-card {
     background: #1b232d;

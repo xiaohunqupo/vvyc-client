@@ -55,6 +55,10 @@ pub(crate) enum VvRemoteEvent {
     AssistSessionBusy {
         busy: bool,
     },
+    PiuQrImported {
+        address: Option<String>,
+        status: String,
+    },
     WindowMinimized,
 }
 
@@ -477,6 +481,42 @@ pub(crate) fn spawn_piu_save(
             },
         };
         let _ = tx.send(super::super::types::UiEvent::Vv(event));
+    });
+}
+
+pub(crate) fn spawn_piu_pick_image(mut state: Signal<MatteUiState>) {
+    let tx = {
+        let mut st = state.write();
+        if st.vv.busy || st.busy || st.connecting || st.qr_import_busy {
+            return;
+        }
+        st.qr_import_busy = true;
+        st.vv.status = "正在选择图片…".into();
+        st.tx.clone()
+    };
+    std::thread::spawn(move || {
+        let cancel = AtomicBool::new(false);
+        let (address, status) = match unsafe { crate::window::qr_import::pick_image(std::ptr::null_mut()) }
+        {
+            Ok(Some(path)) => match crate::window::qr_import::import_image(&path, &cancel) {
+                Ok(crate::window::qr_import::Import::Invitation(addr)) => (
+                    Some(addr.to_string()),
+                    "已识别邀请二维码，可保存并连接。".to_string(),
+                ),
+                Ok(crate::window::qr_import::Import::Presentation { .. }) => (
+                    None,
+                    "这张图片不是 PiuLink 设备邀请。".to_string(),
+                ),
+                Ok(crate::window::qr_import::Import::Cancelled) => (None, String::new()),
+                Err(err) => (None, err.to_string()),
+            },
+            Ok(None) => (None, String::new()),
+            Err(err) => (None, err.to_string()),
+        };
+        let _ = tx.send(super::super::types::UiEvent::Vv(VvRemoteEvent::PiuQrImported {
+            address,
+            status,
+        }));
     });
 }
 
@@ -1448,6 +1488,18 @@ pub(crate) fn handle_event(mut state: Signal<MatteUiState>, event: VvRemoteEvent
                 }
             } else if st.vv.assist_lock_hold {
                 finish_client_unlock(&mut st);
+            }
+        }
+        VvRemoteEvent::PiuQrImported { address, status } => {
+            let mut st = state.write();
+            st.qr_import_busy = false;
+            if let Some(address) = address {
+                st.vv.assist_input = address;
+            }
+            if !status.is_empty() {
+                st.vv.status = status;
+            } else if st.vv.status == "正在选择图片…" {
+                st.vv.status.clear();
             }
         }
         VvRemoteEvent::WindowMinimized => {
