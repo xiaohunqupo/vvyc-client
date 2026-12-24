@@ -335,6 +335,7 @@ pub(super) fn read_host_name(endpoint: &Endpoint, cancelled: &AtomicBool) -> Opt
         &direct_http(Duration::from_millis(800)),
         endpoint,
         parse_host_name,
+        "?uniqueid=0123456789ABCDEF",
     )
 }
 
