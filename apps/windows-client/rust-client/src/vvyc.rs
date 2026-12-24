@@ -39,6 +39,8 @@ pub struct CloudHost {
     pub host_port: u16,
     pub lan_addresses: Vec<String>,
     pub invite_url: Option<String>,
+    #[serde(default)]
+    pub invite_urls: Vec<String>,
     pub online: bool,
     pub relay_ready: bool,
     #[serde(default)]
@@ -190,25 +192,41 @@ pub fn sync_hosts(session: &Session) -> Result<usize, String> {
                 format!("{addr}:{}", host.host_port)
             });
         }
-        if let Some(invite) = host.invite_url.clone().filter(|v| !v.trim().is_empty()) {
-            inputs.push(invite);
-        }
+        let mut saved_host = false;
         for input in inputs {
             match crate::devices::save(&host.name, &input, &cancel) {
                 Ok(_) => {
                     saved += 1;
+                    saved_host = true;
                     break;
                 }
                 Err(err) => {
                     let message = err.message();
                     if message.contains("已在设备列表") {
                         saved += 1;
+                        saved_host = true;
                         break;
                     }
                     if message.contains("不能连接本机") {
+                        saved_host = true;
                         break;
                     }
                 }
+            }
+        }
+        if saved_host {
+            continue;
+        }
+        let invites = punch_invites(&host);
+        if let Ok(invite) = crate::devices::first_reachable_invite(&invites, &cancel) {
+            match crate::devices::save(&host.name, &invite, &cancel) {
+                Ok(_) => saved += 1,
+                Err(err) => {
+                    if err.message().contains("已在设备列表") {
+                        saved += 1;
+                    }
+                }
+                Err(_) => {}
             }
         }
     }
@@ -402,9 +420,6 @@ pub fn prepare_cloud_host(session: &Session, host: &CloudHost) -> Result<String,
             format!("{addr}:{}", host.host_port)
         });
     }
-    if let Some(invite) = host.invite_url.clone().filter(|v| !v.trim().is_empty()) {
-        inputs.push(invite);
-    }
     for input in inputs {
         match crate::devices::save(&host.name, &input, &cancel) {
             Ok(_) => return Ok(input),
@@ -412,6 +427,20 @@ pub fn prepare_cloud_host(session: &Session, host: &CloudHost) -> Result<String,
                 let message = err.message();
                 if message.contains("已在设备列表") {
                     return Ok(input);
+                }
+            }
+        }
+    }
+    let invites = punch_invites(host);
+    if !invites.is_empty() {
+        if let Ok(invite) = crate::devices::first_reachable_invite(&invites, &cancel) {
+            match crate::devices::save(&host.name, &invite, &cancel) {
+                Ok(_) => return Ok(invite),
+                Err(err) => {
+                    let message = err.message();
+                    if message.contains("已在设备列表") {
+                        return Ok(invite);
+                    }
                 }
             }
         }
@@ -599,6 +628,18 @@ pub fn publish_self(session: &Session) -> Result<CloudHost, String> {
     } else {
         (String::new(), String::new())
     };
+    let invite_urls = if access_on {
+        summary.invite_urls.clone()
+    } else {
+        Vec::new()
+    };
+    let invite_url = invite_urls.first().cloned().or_else(|| {
+        if access_on {
+            summary.invite_url.clone()
+        } else {
+            None
+        }
+    });
     let host: CloudHost = authed_post_json(
         session,
         "/v1/hosts/self",
@@ -608,7 +649,8 @@ pub fn publish_self(session: &Session) -> Result<CloudHost, String> {
             "fingerprint": summary.fingerprint,
             "hostPort": summary.host_port,
             "lanAddresses": summary.lan_addresses,
-            "inviteUrl": if access_on { summary.invite_url } else { None::<String> },
+            "inviteUrl": invite_url,
+            "inviteUrls": invite_urls,
             "assistEnabled": access_on,
             "assistCodeHash": assist_hash,
             "assistCustomHash": custom_hash,
@@ -694,6 +736,31 @@ struct LocalPublishSnapshot {
     host_port: u16,
     lan_addresses: Vec<String>,
     invite_url: Option<String>,
+    invite_urls: Vec<String>,
+}
+
+fn punch_invites(host: &CloudHost) -> Vec<String> {
+    let mut urls = Vec::new();
+    for url in host.invite_urls.iter().chain(host.invite_url.iter()) {
+        let url = url.trim();
+        if url.is_empty() || urls.iter().any(|existing| existing == url) {
+            continue;
+        }
+        urls.push(url.to_string());
+    }
+    urls
+}
+
+fn published_invite_urls(link: Option<&str>, registered: &[String]) -> Vec<String> {
+    let Some(link) = link.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Vec::new();
+    };
+    let rewritten = piulink_host_core::direct_invite::invite_urls_for_servers(link, registered);
+    if rewritten.is_empty() {
+        vec![link.to_string()]
+    } else {
+        rewritten
+    }
 }
 
 fn close_local_invite_if_open() {
@@ -726,6 +793,10 @@ fn local_publish_snapshot() -> LocalPublishSnapshot {
                 },
                 lan_addresses: summary.addresses,
                 invite_url: summary.link.as_ref().map(|link| link.to_string()),
+                invite_urls: published_invite_urls(
+                    summary.link.as_ref().map(|link| link.as_str()),
+                    &summary.registered_rendezvous,
+                ),
             }
         }
         crate::settings::LocalHostPoll::TransientBusy => LocalPublishSnapshot {
@@ -734,6 +805,7 @@ fn local_publish_snapshot() -> LocalPublishSnapshot {
             host_port: crate::devices::DEFAULT_PORT,
             lan_addresses: Vec::new(),
             invite_url: None,
+            invite_urls: Vec::new(),
         },
     }
 }

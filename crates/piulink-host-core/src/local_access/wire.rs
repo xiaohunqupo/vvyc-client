@@ -173,6 +173,9 @@ pub struct WireState {
     pub file_inbox: String,
     #[serde(default)]
     pub rendezvous_servers: Vec<String>,
+    /// Punch servers whose latest host poll succeeded recently.
+    #[serde(default)]
+    pub registered_rendezvous: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

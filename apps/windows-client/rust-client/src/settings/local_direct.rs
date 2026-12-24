@@ -515,6 +515,13 @@ fn build_state() -> State {
         state.rendezvous_servers =
             piulink_host_core::access_authority::default_rendezvous_servers();
     }
+    let live = piulink_host_core::direct_invite::recently_registered_rendezvous();
+    state.registered_rendezvous = state
+        .rendezvous_servers
+        .iter()
+        .filter(|server| live.iter().any(|item| item == *server))
+        .cloned()
+        .collect();
     state
 }
 

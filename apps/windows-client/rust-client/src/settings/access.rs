@@ -328,6 +328,7 @@ pub(super) struct State {
     pub file_transfer_listening: bool,
     pub file_inbox: String,
     pub rendezvous_servers: Vec<String>,
+    pub registered_rendezvous: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -456,6 +457,8 @@ struct WireState {
     file_inbox: String,
     #[serde(default, rename = "rendezvousServers")]
     rendezvous_servers: Vec<String>,
+    #[serde(default, rename = "registeredRendezvous")]
+    registered_rendezvous: Vec<String>,
 }
 
 fn decode(response: &[u8]) -> Result<State, String> {
@@ -579,6 +582,7 @@ fn decode(response: &[u8]) -> Result<State, String> {
         file_transfer_listening: state.file_transfer_listening,
         file_inbox: state.file_inbox,
         rendezvous_servers: state.rendezvous_servers,
+        registered_rendezvous: state.registered_rendezvous,
     })
 }
 

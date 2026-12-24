@@ -19,7 +19,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
@@ -28,6 +28,62 @@ const MAX_CONCURRENT_PUNCHES: usize = 4;
 const PRESENCE_RENEW_INTERVAL: Duration = Duration::from_secs(60);
 const PUBLISH_BACKOFF_SECS: &[u64] = &[5, 15, 30, 60];
 const ERROR_LOG_THROTTLE: Duration = Duration::from_secs(60);
+const REGISTRATION_FRESH: Duration = Duration::from_secs(90);
+
+fn registration_map() -> &'static Mutex<HashMap<String, Instant>> {
+    static MAP: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Records that this host recently completed a punch-server poll on `service_base`.
+pub fn note_rendezvous_registered(service_base: &str) {
+    if let Ok(mut guard) = registration_map().lock() {
+        guard.insert(service_base.to_string(), Instant::now());
+    }
+}
+
+pub fn clear_rendezvous_registered(service_base: &str) {
+    if let Ok(mut guard) = registration_map().lock() {
+        guard.remove(service_base);
+    }
+}
+
+pub fn clear_all_rendezvous_registered() {
+    if let Ok(mut guard) = registration_map().lock() {
+        guard.clear();
+    }
+}
+
+/// Punch servers whose last successful host poll is still fresh.
+pub fn recently_registered_rendezvous() -> Vec<String> {
+    let Ok(mut guard) = registration_map().lock() else {
+        return Vec::new();
+    };
+    let now = Instant::now();
+    guard.retain(|_, when| now.duration_since(*when) <= REGISTRATION_FRESH);
+    guard.keys().cloned().collect()
+}
+
+/// Rewrites one invite so the same credentials point at each confirmed punch server.
+pub fn invite_urls_for_servers(invite_link: &str, servers: &[String]) -> Vec<String> {
+    let Some((_, fragment)) = invite_link.trim().split_once("/piulink/join#") else {
+        return Vec::new();
+    };
+    if fragment.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for server in servers {
+        let Some(base) = crate::access_authority::normalize_rendezvous_server(server) else {
+            continue;
+        };
+        let url = format!("{base}join#{fragment}");
+        if !out.iter().any(|existing| existing == &url) {
+            out.push(url);
+        }
+    }
+    out
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -479,6 +535,7 @@ fn run_supervisor_loop(
         };
 
         if !invite_active {
+            clear_all_rendezvous_registered();
             let mut slots = running.lock().unwrap_or_else(|e| e.into_inner());
             for slot in slots.iter() {
                 slot.cancel_and_kill();
@@ -603,6 +660,7 @@ fn run_server_worker(
         };
 
         let Some(owner) = owner_opt.filter(|_| invite_enabled && has_password) else {
+            clear_rendezvous_registered(&service_base);
             last_publish = None;
             publish_failures = 0;
             next_publish_retry = None;
@@ -705,6 +763,7 @@ fn run_server_worker(
                     .and_then(parse_http_date_unix);
 
                 if is_success {
+                    note_rendezvous_registered(&service_base);
                     poll_failures = 0;
                     last_poll_log = None;
                 }
@@ -813,6 +872,7 @@ fn run_server_worker(
             sleep_interruptible_dual(Duration::from_millis(2500), &global_stop, &worker_stop);
         }
     }
+    clear_rendezvous_registered(&service_base);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1111,6 +1171,46 @@ mod tests {
         assert!(!stop_b.load(Ordering::SeqCst));
         assert!(workers.contains_key("https://b.example:8443/piulink/"));
         assert!(!workers.contains_key("https://a.example:8443/piulink/"));
+    }
+
+    #[test]
+    fn invite_urls_reuse_credentials_on_each_confirmed_server() {
+        let fragment = format!(
+            "{}.{}.{}.{}.192.168.1.2",
+            "a".repeat(64),
+            "11111111-2222-3333-4444-555555555555",
+            "B".repeat(64),
+            "C".repeat(64)
+        );
+        let link = format!("https://one.example:8443/piulink/join#{fragment}");
+        let urls = invite_urls_for_servers(
+            &link,
+            &[
+                "https://one.example:8443/piulink/".into(),
+                "https://two.example:8443".into(),
+            ],
+        );
+        assert_eq!(
+            urls,
+            vec![
+                format!("https://one.example:8443/piulink/join#{fragment}"),
+                format!("https://two.example:8443/piulink/join#{fragment}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn registered_rendezvous_expires_and_can_be_cleared() {
+        let server = "https://fresh.example:8443/piulink/";
+        clear_rendezvous_registered(server);
+        note_rendezvous_registered(server);
+        assert!(recently_registered_rendezvous()
+            .iter()
+            .any(|item| item == server));
+        clear_rendezvous_registered(server);
+        assert!(!recently_registered_rendezvous()
+            .iter()
+            .any(|item| item == server));
     }
 
     #[test]

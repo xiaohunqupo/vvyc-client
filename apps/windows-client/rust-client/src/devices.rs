@@ -3,7 +3,11 @@ use std::{
     fs,
     net::{IpAddr, Ipv6Addr},
     path::PathBuf,
-    sync::atomic::{AtomicBool, AtomicU16, Ordering},
+    sync::{
+        atomic::{AtomicBool, AtomicU16, Ordering},
+        mpsc, Arc,
+    },
+    thread,
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -1017,6 +1021,65 @@ pub(crate) fn remember_mac(target: &str, mac: &str, cancelled: &AtomicBool) {
         }
         Ok(())
     });
+}
+
+/// Resolves invite links at the same time and returns the first one that reaches the host.
+pub(crate) fn first_reachable_invite(
+    links: &[String],
+    cancelled: &AtomicBool,
+) -> Result<String, String> {
+    let links: Vec<String> = links
+        .iter()
+        .map(|link| link.trim().to_string())
+        .filter(|link| !link.is_empty())
+        .collect();
+    if links.is_empty() {
+        return Err("没有可用的打洞入口。".into());
+    }
+    if links.len() == 1 {
+        let invite = Invite::parse(&links[0])?;
+        invite.resolve(cancelled).map_err(SaveError::message)?;
+        return Ok(links.into_iter().next().unwrap_or_default());
+    }
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::channel();
+    for link in &links {
+        let link = link.clone();
+        let stop = stop.clone();
+        let tx = tx.clone();
+        thread::spawn(move || {
+            let result = Invite::parse(&link)
+                .map_err(SaveError::from)
+                .and_then(|invite| invite.resolve(&stop))
+                .map(|_| ())
+                .map_err(SaveError::message);
+            let _ = tx.send((link, result));
+        });
+    }
+    drop(tx);
+
+    let mut last_error = None;
+    let mut remaining = links.len();
+    while remaining > 0 {
+        if cancelled.load(Ordering::Acquire) {
+            stop.store(true, Ordering::Release);
+            return Err("已取消。".into());
+        }
+        match rx.recv_timeout(std::time::Duration::from_millis(50)) {
+            Ok((link, Ok(()))) => {
+                stop.store(true, Ordering::Release);
+                return Ok(link);
+            }
+            Ok((_, Err(error))) => {
+                last_error = Some(error);
+                remaining -= 1;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    Err(last_error.unwrap_or_else(|| "这些打洞入口都无法连上主机。".into()))
 }
 
 pub(crate) fn save(name: &str, input: &str, cancelled: &AtomicBool) -> Result<Reply, SaveError> {

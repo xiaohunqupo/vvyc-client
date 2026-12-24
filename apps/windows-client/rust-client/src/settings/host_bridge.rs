@@ -55,6 +55,7 @@ pub(crate) struct LocalHostSummary {
     pub file_inbox: String,
     #[allow(dead_code)]
     pub rendezvous_servers: Vec<String>,
+    pub registered_rendezvous: Vec<String>,
 }
 
 impl LocalHostSummary {
@@ -124,6 +125,7 @@ impl LocalHostSummary {
             file_transfer_listening: state.file_transfer_listening,
             file_inbox: state.file_inbox,
             rendezvous_servers: state.rendezvous_servers,
+            registered_rendezvous: state.registered_rendezvous,
         }
     }
 }

@@ -310,6 +310,12 @@ impl HostRuntimeState {
             };
         let service_stopped = !stream_service_running
             && stream_service_state.as_deref() == Some("Stopped");
+        let live = crate::direct_invite::recently_registered_rendezvous();
+        let registered_rendezvous = rendezvous_servers
+            .iter()
+            .filter(|server| live.iter().any(|item| item == *server))
+            .cloned()
+            .collect();
 
         let effective_auto_start = if self.allow_registry_autostart {
             self.preferences.auto_start
@@ -371,6 +377,7 @@ impl HostRuntimeState {
             file_transfer_listening: self.file_transfer_listening,
             file_inbox: self.preferences.file_inbox.clone(),
             rendezvous_servers,
+            registered_rendezvous,
         }
     }
 
