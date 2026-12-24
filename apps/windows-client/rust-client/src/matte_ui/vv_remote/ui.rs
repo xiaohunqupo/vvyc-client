@@ -665,7 +665,7 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                         if assist_access {
                                             "把本机设备 ID 和临时验证码发给对方，或输入对方的设备 ID，连接时再输入临时验证码。"
                                         } else {
-                                            "输入对方的设备 ID，连接时再输入临时验证码。"
+                                            "已关闭他人协助。同一账号下的电脑仍可通过 VV远程 连接。"
                                         }
                                     } else if assist_access {
                                         "对方可用 PiuLink 扫描二维码或打开邀请链接；也可以粘贴对方的邀请链接来连接。"
@@ -1671,7 +1671,7 @@ fn VvSecuritySettings(
                     Icon { kind: IconKind::Link2, size: 18 }
                     div { class: "vv-set-copy",
                         strong { "允许他人远程协助" }
-                        small { "开启后，别人可用本机设备 ID 或邀请链接连接这台电脑" }
+                        small { "关闭后，别人不能再用设备 ID 或邀请链接连接；同一账号仍可通过 VV远程 连接" }
                     }
                     span { class: "vv-set-state", if assist_enabled { "开" } else { "关" } }
                     input {

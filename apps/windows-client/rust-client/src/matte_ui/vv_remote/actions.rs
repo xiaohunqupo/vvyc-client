@@ -905,7 +905,9 @@ pub(crate) fn spawn_set_assist_access(mut state: Signal<MatteUiState>, enabled: 
             let result = if enabled {
                 crate::settings::enable_local_invite(&exe, &stop)
             } else {
-                crate::settings::disable_local_invite(&exe, &stop)
+                // Shared links must stop working, while this account can still
+                // reach the host through VV远程 using the rotated invite.
+                crate::settings::rotate_local_invite(&exe, &stop)
             };
             if let Err(err) = &result {
                 invite_error = Some(err.clone());

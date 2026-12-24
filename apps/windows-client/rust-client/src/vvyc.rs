@@ -618,9 +618,7 @@ pub fn hash_assist_code(code: &str) -> String {
 
 pub fn publish_self(session: &Session) -> Result<CloudHost, String> {
     let access_on = assist_access_enabled();
-    if !access_on {
-        close_local_invite_if_open();
-    }
+    ensure_local_invite_for_account();
     let summary = local_publish_snapshot();
     let host_id = read_local_host_id();
     let (assist_hash, custom_hash) = if access_on {
@@ -628,18 +626,11 @@ pub fn publish_self(session: &Session) -> Result<CloudHost, String> {
     } else {
         (String::new(), String::new())
     };
-    let invite_urls = if access_on {
-        summary.invite_urls.clone()
-    } else {
-        Vec::new()
-    };
-    let invite_url = invite_urls.first().cloned().or_else(|| {
-        if access_on {
-            summary.invite_url.clone()
-        } else {
-            None
-        }
-    });
+    let invite_urls = summary.invite_urls.clone();
+    let invite_url = invite_urls
+        .first()
+        .cloned()
+        .or_else(|| summary.invite_url.clone());
     let host: CloudHost = authed_post_json(
         session,
         "/v1/hosts/self",
@@ -763,17 +754,17 @@ fn published_invite_urls(link: Option<&str>, registered: &[String]) -> Vec<Strin
     }
 }
 
-fn close_local_invite_if_open() {
+fn ensure_local_invite_for_account() {
     let exe = std::env::current_exe().unwrap_or_default();
     let stop = AtomicBool::new(false);
     let open = match crate::settings::query_local_access_summary(&exe, &stop) {
         crate::settings::LocalHostPoll::Ready(summary) | crate::settings::LocalHostPoll::Offline(summary) => {
-            summary.enabled || summary.link.is_some()
+            summary.enabled && summary.link.is_some()
         }
-        crate::settings::LocalHostPoll::TransientBusy => false,
+        crate::settings::LocalHostPoll::TransientBusy => true,
     };
-    if open {
-        let _ = crate::settings::disable_local_invite(&exe, &stop);
+    if !open {
+        let _ = crate::settings::enable_local_invite(&exe, &stop);
     }
 }
 
