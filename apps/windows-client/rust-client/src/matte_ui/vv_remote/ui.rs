@@ -58,10 +58,12 @@ pub(crate) fn ModeSwitch(state: Signal<MatteUiState>) -> Element {
 pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
     let s = state.read();
     let logged_in = s.vv.logged_in;
+    let login_skipped = s.vv.login_skipped;
+    let login_gate = s.vv.login_gate;
+    let entered = logged_in || login_skipped;
     let busy = s.vv.busy || s.busy || s.connecting;
     let qr_import_busy = s.qr_import_busy;
     let email = s.vv.email.clone();
-    let password = s.vv.password.clone();
     let server = s.vv.server.clone();
     let status = s.vv.status.clone();
     let local_registered_id = crate::vvyc::local_registered_host_id();
@@ -165,63 +167,9 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
     drop(s);
 
     rsx! {
-        div { class: if logged_in { "vv-shell is-app" } else { "vv-shell" },
-            if !logged_in {
-                section { class: "vv-login-card",
-                    div { class: "vv-login-brand",
-                        VvRemoteMark { size: 42 }
-                        h1 { "登录 VV远程" }
-                        p { "登录后可查看账号下的电脑。局域网直连请切换到 PiuLink。" }
-                    }
-                    label { "账号服务器" }
-                    input {
-                        id: "vvyc-account-server",
-                        class: "vv-field",
-                        value: "{server}",
-                        disabled: busy,
-                        oninput: move |e| state.write().vv.server = e.value(),
-                        onchange: move |e| state.write().vv.server = e.value(),
-                    }
-                    label { "邮箱" }
-                    input {
-                        id: "vvyc-account-email",
-                        class: "vv-field",
-                        r#type: "email",
-                        value: "{email}",
-                        disabled: busy,
-                        oninput: move |e| state.write().vv.email = e.value(),
-                        onchange: move |e| state.write().vv.email = e.value(),
-                    }
-                    label { "密码" }
-                    input {
-                        id: "vvyc-account-password",
-                        class: "vv-field",
-                        r#type: "password",
-                        value: "{password}",
-                        disabled: busy,
-                        oninput: move |e| state.write().vv.password = e.value(),
-                        onchange: move |e| state.write().vv.password = e.value(),
-                    }
-                    if !status.is_empty() {
-                        p { class: "vv-status", "{status}" }
-                    }
-                    div { class: "vv-login-actions",
-                        button {
-                            r#type: "button",
-                            class: "vv-btn vv-btn-primary",
-                            disabled: busy,
-                            onclick: move |_| spawn_account_auth(state, false),
-                            if busy { "正在登录…" } else { "登录" }
-                        }
-                        button {
-                            r#type: "button",
-                            class: "vv-btn",
-                            disabled: busy,
-                            onclick: move |_| spawn_account_auth(state, true),
-                            "注册"
-                        }
-                    }
-                }
+        div { class: if entered { "vv-shell is-app" } else { "vv-shell" },
+            if !entered {
+                VvLoginCard { state, allow_skip: true }
             } else {
                 div { class: "vv-app",
                     aside { class: "vv-side",
@@ -229,10 +177,12 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                             div { class: "vv-side-head",
                                 button {
                                     r#type: "button",
-                                    class: "vv-side-group",
+                                    class: if pane == VvPane::VvDevices { "vv-side-group is-active" } else { "vv-side-group" },
                                     onclick: move |_| {
                                         let mut st = state.write();
-                                        st.vv.devices_open = !st.vv.devices_open;
+                                        st.vv.devices_open = true;
+                                        st.vv.pane = VvPane::VvDevices;
+                                        st.vv.login_gate = !st.vv.logged_in;
                                     },
                                     Icon { kind: IconKind::Monitor, size: 16 }
                                     strong { "vv远程设备" }
@@ -242,12 +192,12 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                     r#type: "button",
                                     class: "vv-icon-btn",
                                     title: "刷新设备",
-                                    disabled: busy,
+                                    disabled: busy || !logged_in,
                                     onclick: move |_| spawn_account_sync(state),
                                     Icon { kind: IconKind::RefreshCw, size: 14 }
                                 }
                             }
-                            if devices_open {
+                            if devices_open && logged_in {
                                 button {
                                     r#type: "button",
                                     class: if pane == VvPane::Device && selected_id == "local" { "vv-side-item is-child is-active" } else { "vv-side-item is-child" },
@@ -278,10 +228,12 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                             div { class: "vv-side-head",
                                 button {
                                     r#type: "button",
-                                    class: "vv-side-group",
+                                    class: if pane == VvPane::PiuDevices { "vv-side-group is-active" } else { "vv-side-group" },
                                     onclick: move |_| {
                                         let mut st = state.write();
-                                        st.vv.piulink_open = !st.vv.piulink_open;
+                                        st.vv.piulink_open = true;
+                                        st.vv.pane = VvPane::PiuDevices;
+                                        st.vv.login_gate = false;
                                     },
                                     Icon { kind: IconKind::Link2, size: 16 }
                                     strong { "piulink设备" }
@@ -348,7 +300,11 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                             button {
                                 r#type: "button",
                                 class: if pane == VvPane::All { "vv-side-item is-active" } else { "vv-side-item" },
-                                onclick: move |_| state.write().vv.pane = VvPane::All,
+                                onclick: move |_| {
+                                    let mut st = state.write();
+                                    st.vv.pane = VvPane::All;
+                                    st.vv.login_gate = false;
+                                },
                                 Icon { kind: IconKind::LayoutGrid, size: 16 }
                                 span { "全部设备" }
                             }
@@ -370,7 +326,11 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                     r#type: "button",
                                     class: if pane == VvPane::Assist { "vv-side-item is-child is-active" } else { "vv-side-item is-child" },
                                     onclick: move |_| {
-                                        state.write().vv.pane = VvPane::Assist;
+                                        {
+                                            let mut st = state.write();
+                                            st.vv.pane = VvPane::Assist;
+                                            st.vv.login_gate = false;
+                                        }
                                         spawn_publish_self(state);
                                     },
                                     Icon { kind: IconKind::Link2, size: 16 }
@@ -379,7 +339,11 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                 button {
                                     r#type: "button",
                                     class: if pane == VvPane::Favorites { "vv-side-item is-child is-active" } else { "vv-side-item is-child" },
-                                    onclick: move |_| state.write().vv.pane = VvPane::Favorites,
+                                    onclick: move |_| {
+                                        let mut st = state.write();
+                                        st.vv.pane = VvPane::Favorites;
+                                        st.vv.login_gate = false;
+                                    },
                                     Icon { kind: IconKind::Star, size: 16 }
                                     span { "收藏设备" }
                                 }
@@ -406,7 +370,9 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                         } else if !status.is_empty() && !status.starts_with("已同步") && !status.starts_with("已登录") {
                             p { class: "vv-banner", "{status}" }
                         }
-                        if pane == VvPane::Settings {
+                        if !logged_in && login_gate {
+                            VvLoginCard { state, allow_skip: false }
+                        } else if pane == VvPane::Settings {
                             if settings_tab == VvSettingsTab::Keyboard {
                                 VvKeyboardSettings { state }
                             } else if settings_tab == VvSettingsTab::Network {
@@ -469,6 +435,88 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                     file_inbox,
                                     file_inbox_error,
                                     inbox_editing,
+                                }
+                            }
+                        } else if pane == VvPane::VvDevices {
+                            div { class: "vv-all",
+                                h1 { "vv远程设备" }
+                                div { class: "vv-all-grid",
+                                    button {
+                                        r#type: "button",
+                                        class: "vv-all-card",
+                                        onclick: move |_| state.write().vv.select_device("local"),
+                                        Icon { kind: IconKind::Monitor, size: 22 }
+                                        strong { "{local_name}" }
+                                        small { if local_ready { "本机 · 可被远程" } else { "本机接收组件未就绪" } }
+                                    }
+                                    for host in hosts.clone() {
+                                        {
+                                            let host_id = host.id.clone();
+                                            let name = host.name.clone();
+                                            let detail = host_detail(&host);
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "vv-all-card",
+                                                    onclick: move |_| state.write().vv.select_device(host_id.clone()),
+                                                    Icon { kind: IconKind::Monitor, size: 22 }
+                                                    strong { "{name}" }
+                                                    small { "{detail}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if pane == VvPane::PiuDevices {
+                            div { class: "vv-all",
+                                h1 { "piulink设备" }
+                                div { class: "vv-all-grid",
+                                    for device in piu_devices.clone() {
+                                        {
+                                            let target = device.target().to_string();
+                                            let name = device.name.clone();
+                                            let address = device.address.clone();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "vv-all-card",
+                                                    onclick: move |_| select_piu_device(state, target.clone()),
+                                                    Icon { kind: IconKind::Link2, size: 22 }
+                                                    strong { "{name}" }
+                                                    small { "PiuLink · {address}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    for device in discovered.clone() {
+                                        {
+                                            let already = piu_devices.iter().any(|saved| {
+                                                saved.address == device.address || saved.target() == device.target()
+                                            });
+                                            let target = device.address.clone();
+                                            let name = if device.name.trim().is_empty() {
+                                                device.address.clone()
+                                            } else {
+                                                device.name.clone()
+                                            };
+                                            rsx! {
+                                                if !already {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "vv-all-card",
+                                                        onclick: move |_| spawn_piu_save(state, name.clone(), target.clone(), false),
+                                                        Icon { kind: IconKind::Radar, size: 22 }
+                                                        strong { "{name}" }
+                                                        small { "附近设备" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if piu_devices.is_empty() && discovered.is_empty() {
+                                    p { class: "vv-muted", "还没有 PiuLink 设备" }
                                 }
                             }
                         } else if pane == VvPane::All {
@@ -625,6 +673,9 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                         "粘贴对方的邀请链接来连接。"
                                     }
                                 }
+                                if !logged_in && assist_share == AssistShareMode::VvRemote {
+                                    VvLoginCard { state, allow_skip: false }
+                                } else {
                                 div { class: "vv-assist-panels",
                                     if assist_share == AssistShareMode::VvRemote {
                                         if assist_access {
@@ -984,6 +1035,7 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                         }
                                     }
                                     }
+                                }
                                 }
                             }
                             }
@@ -2465,6 +2517,94 @@ fn favorite_card(
 }
 
 #[component]
+fn VvLoginCard(mut state: Signal<MatteUiState>, allow_skip: bool) -> Element {
+    let busy = {
+        let s = state.read();
+        s.vv.busy || s.busy || s.connecting
+    };
+    let email = state.read().vv.email.clone();
+    let password = state.read().vv.password.clone();
+    let server = state.read().vv.server.clone();
+    let status = state.read().vv.status.clone();
+    rsx! {
+        section { class: "vv-login-card",
+            div { class: "vv-login-brand",
+                VvRemoteMark { size: 42 }
+                h1 { "登录 VV远程" }
+                p { "登录以使用VV远程功能。您仍然可以在不登录情况下继续使用PiuLink相关功能。" }
+            }
+            label { "账号服务器" }
+            input {
+                id: "vvyc-account-server",
+                class: "vv-field",
+                value: "{server}",
+                disabled: busy,
+                oninput: move |e| state.write().vv.server = e.value(),
+                onchange: move |e| state.write().vv.server = e.value(),
+            }
+            label { "邮箱" }
+            input {
+                id: "vvyc-account-email",
+                class: "vv-field",
+                r#type: "email",
+                value: "{email}",
+                disabled: busy,
+                oninput: move |e| state.write().vv.email = e.value(),
+                onchange: move |e| state.write().vv.email = e.value(),
+            }
+            label { "密码" }
+            input {
+                id: "vvyc-account-password",
+                class: "vv-field",
+                r#type: "password",
+                value: "{password}",
+                disabled: busy,
+                oninput: move |e| state.write().vv.password = e.value(),
+                onchange: move |e| state.write().vv.password = e.value(),
+            }
+            if !status.is_empty() {
+                p { class: "vv-status", "{status}" }
+            }
+            div { class: "vv-login-actions",
+                if allow_skip {
+                    button {
+                        r#type: "button",
+                        class: "vv-btn",
+                        disabled: busy,
+                        onclick: move |_| {
+                            let mut st = state.write();
+                            st.vv.login_skipped = true;
+                            st.vv.login_gate = false;
+                            st.vv.pane = VvPane::Device;
+                            st.vv.selected_id = "local".into();
+                            st.vv.status.clear();
+                            super::state::save_login_skipped(true);
+                        },
+                        "跳过"
+                    }
+                }
+                div { class: "vv-login-actions-end",
+                    button {
+                        r#type: "button",
+                        class: "vv-btn vv-btn-primary",
+                        disabled: busy,
+                        onclick: move |_| spawn_account_auth(state, false),
+                        if busy { "正在登录…" } else { "登录" }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "vv-btn",
+                        disabled: busy,
+                        onclick: move |_| spawn_account_auth(state, true),
+                        "注册"
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
 pub(crate) fn VvTitleActions(mut state: Signal<MatteUiState>) -> Element {
     let logged_in = state.read().vv.logged_in;
     let locked = state.read().vv.client_locked;
@@ -3266,8 +3406,15 @@ pub(crate) const VV_REMOTE_CSS: &str = r#"
 }
 #piulink-demo .vv-login-actions {
     display: flex;
+    align-items: center;
+    justify-content: space-between;
     gap: 8px;
     margin-top: 8px;
+}
+#piulink-demo .vv-login-actions-end {
+    display: flex;
+    gap: 8px;
+    margin-left: auto;
 }
 #piulink-demo .vv-btn {
     min-height: 36px;
@@ -3341,6 +3488,10 @@ pub(crate) const VV_REMOTE_CSS: &str = r#"
     cursor: pointer;
 }
 #piulink-demo .vv-side-group strong { flex: 1; text-align: left; }
+#piulink-demo .vv-side-group.is-active {
+    background: #e8f1ff;
+    color: #1d4ed8;
+}
 #piulink-demo .vv-icon-btn {
     width: 28px;
     height: 28px;
@@ -4622,6 +4773,10 @@ pub(crate) const VV_REMOTE_CSS: &str = r#"
 #piulink-demo[data-piu-theme="dark"] .vv-about-versions p,
 #piulink-demo[data-piu-theme="dark"] .vv-more-theme {
     color: #d5dee8;
+}
+#piulink-demo[data-piu-theme="dark"] .vv-side-group.is-active {
+    background: #1d334d;
+    color: #93c5fd;
 }
 #piulink-demo[data-piu-theme="dark"] .vv-side-item.is-active {
     background: #1d334d;

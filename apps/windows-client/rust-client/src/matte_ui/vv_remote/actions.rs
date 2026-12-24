@@ -315,6 +315,7 @@ pub(crate) fn open_settings(mut state: Signal<MatteUiState>) {
     let mut st = state.write();
     close_vv_title_menus(&mut st);
     st.vv.pane = super::state::VvPane::Settings;
+    st.vv.login_gate = !st.vv.logged_in;
     st.vv.client_lock_enabled = super::state::client_lock_enabled();
     st.vv.client_lock_configured = super::state::client_lock_configured();
     st.vv.lock_current.clear();
@@ -391,6 +392,7 @@ pub(crate) fn select_piu_device(mut state: Signal<MatteUiState>, target: String)
     st.selected_id = target.clone();
     st.sync_draft_from_selected();
     st.vv.select_device(super::state::piu_device_id(&target));
+    st.vv.login_gate = false;
 }
 
 pub(crate) fn open_piu_files(mut state: Signal<MatteUiState>, target: String) {
@@ -553,6 +555,9 @@ pub(crate) fn spawn_piu_discover(mut state: Signal<MatteUiState>) {
 }
 
 pub(crate) fn spawn_publish_self(state: Signal<MatteUiState>) {
+    if crate::vvyc::load_session().is_none() {
+        return;
+    }
     let tx = state.read().tx.clone();
     std::thread::spawn(move || {
         let event = match crate::vvyc::load_session() {
@@ -1052,6 +1057,9 @@ pub(crate) fn logout(mut state: Signal<MatteUiState>) {
     crate::vvyc::logout();
     let mut st = state.write();
     st.vv.logged_in = false;
+    st.vv.login_skipped = false;
+    st.vv.login_gate = false;
+    super::state::save_login_skipped(false);
     st.vv.password.clear();
     st.vv.cloud_hosts.clear();
     st.vv.selected_id = "local".into();
@@ -1342,6 +1350,9 @@ pub(crate) fn handle_event(mut state: Signal<MatteUiState>, event: VvRemoteEvent
                 }
                 if logged_in {
                     s.vv.password.clear();
+                    s.vv.login_gate = false;
+                    s.vv.login_skipped = true;
+                    super::state::save_login_skipped(true);
                 }
                 if !hosts.is_empty() || logged_in {
                     let local_id = crate::vvyc::local_registered_host_id();

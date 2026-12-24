@@ -28,6 +28,8 @@ impl ProductMode {
 pub(crate) enum VvPane {
     Device,
     All,
+    VvDevices,
+    PiuDevices,
     Settings,
     Assist,
     Favorites,
@@ -71,6 +73,8 @@ pub(crate) struct VvRemoteState {
     pub(crate) server: String,
     pub(crate) status: String,
     pub(crate) logged_in: bool,
+    pub(crate) login_skipped: bool,
+    pub(crate) login_gate: bool,
     pub(crate) busy: bool,
     pub(crate) cloud_hosts: Vec<crate::vvyc::CloudHost>,
     pub(crate) selected_id: String,
@@ -145,6 +149,8 @@ impl VvRemoteState {
             server: crate::vvyc::default_server(),
             status: String::new(),
             logged_in: crate::vvyc::load_session().is_some(),
+            login_skipped: load_login_skipped(),
+            login_gate: false,
             busy: false,
             cloud_hosts: Vec::new(),
             selected_id: "local".into(),
@@ -213,6 +219,7 @@ impl VvRemoteState {
         self.selected_id = id.into();
         self.pane = VvPane::Device;
         self.user_picked = true;
+        self.login_gate = false;
     }
 
     pub(crate) fn selected_host(&self) -> Option<&crate::vvyc::CloudHost> {
@@ -761,6 +768,25 @@ pub(crate) fn change_client_lock(current: &str, password: &str, confirm: &str) -
         return Err("当前锁定密码不正确。".into());
     }
     enable_client_lock(password, confirm)
+}
+
+fn login_skip_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("VVYC").join("login-skip.txt"))
+}
+
+pub(crate) fn load_login_skipped() -> bool {
+    login_skip_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .is_some_and(|text| text.trim() == "1")
+}
+
+pub(crate) fn save_login_skipped(skipped: bool) {
+    if let Some(path) = login_skip_path() {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, if skipped { "1" } else { "0" });
+    }
 }
 
 pub(crate) fn save_product_mode(mode: ProductMode) {
