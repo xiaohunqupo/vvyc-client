@@ -54,6 +54,15 @@ pub(crate) enum AssistShareMode {
     PiuLink,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VvMorePage {
+    About,
+    Help,
+    Support,
+    AddDevice,
+    Update,
+}
+
 pub(crate) struct VvRemoteState {
     pub(crate) product_mode: ProductMode,
     pub(crate) email: String,
@@ -84,11 +93,31 @@ pub(crate) struct VvRemoteState {
     pub(crate) local_device_code: String,
     pub(crate) local_assist_code: String,
     pub(crate) assist_code_visible: bool,
+    pub(crate) assist_verify_mode: crate::vvyc::AssistVerifyMode,
+    pub(crate) assist_verify_open: bool,
+    pub(crate) assist_verify_pending: Option<crate::vvyc::AssistVerifyMode>,
+    pub(crate) assist_refresh_policy: crate::vvyc::AssistRefreshPolicy,
+    pub(crate) assist_refresh_open: bool,
+    pub(crate) assist_refresh_sub_open: bool,
+    pub(crate) custom_assist_code: String,
+    pub(crate) custom_code_visible: bool,
+    pub(crate) custom_code_editing: bool,
+    pub(crate) custom_code_draft: String,
     pub(crate) partner_id: String,
     pub(crate) partner_code: String,
+    pub(crate) partner_code_prompt: bool,
     pub(crate) assist_share: AssistShareMode,
     pub(crate) assist_access: bool,
     pub(crate) lan_stealth: bool,
+    pub(crate) account_menu_open: bool,
+    pub(crate) more_menu_open: bool,
+    pub(crate) more_page: Option<VvMorePage>,
+    pub(crate) client_locked: bool,
+    pub(crate) lock_unlocking: bool,
+    pub(crate) lock_password_visible: bool,
+    pub(crate) client_lock_draft: String,
+    pub(crate) lock_setup_open: bool,
+    pub(crate) lock_error: String,
 }
 
 impl VvRemoteState {
@@ -125,11 +154,31 @@ impl VvRemoteState {
             local_device_code: String::new(),
             local_assist_code: crate::vvyc::load_or_create_assist_code(),
             assist_code_visible: false,
+            assist_verify_mode: crate::vvyc::assist_verify_mode(),
+            assist_verify_open: false,
+            assist_verify_pending: None,
+            assist_refresh_policy: crate::vvyc::assist_refresh_policy(),
+            assist_refresh_open: false,
+            assist_refresh_sub_open: false,
+            custom_assist_code: crate::vvyc::load_custom_assist_code(),
+            custom_code_visible: false,
+            custom_code_editing: false,
+            custom_code_draft: String::new(),
             partner_id: String::new(),
             partner_code: String::new(),
+            partner_code_prompt: false,
             assist_share: AssistShareMode::VvRemote,
             assist_access: crate::vvyc::assist_access_enabled(),
             lan_stealth: crate::settings::lan_stealth_enabled(),
+            account_menu_open: false,
+            more_menu_open: false,
+            more_page: None,
+            client_locked: client_lock_enabled(),
+            lock_unlocking: false,
+            lock_password_visible: false,
+            client_lock_draft: String::new(),
+            lock_setup_open: false,
+            lock_error: String::new(),
         }
     }
 

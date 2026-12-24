@@ -14,7 +14,11 @@ pub enum IconKind {
     Square,
     X,
     Plus,
+    Settings,
     Settings2,
+    User,
+    Menu,
+    Lock,
     ChevronDown,
     ChevronRight,
     ArrowUpRight,
@@ -50,6 +54,8 @@ pub enum IconKind {
     Search,
     Pencil,
     RefreshCw,
+    Eye,
+    EyeOff,
     Github,
     MessageCircle,
     Globe,
@@ -66,7 +72,11 @@ pub const ALL_ICONS: &[IconKind] = &[
     IconKind::Square,
     IconKind::X,
     IconKind::Plus,
+    IconKind::Settings,
     IconKind::Settings2,
+    IconKind::User,
+    IconKind::Menu,
+    IconKind::Lock,
     IconKind::ChevronDown,
     IconKind::ChevronRight,
     IconKind::ArrowUpRight,
@@ -150,8 +160,20 @@ pub const fn icon_inner_svg(kind: IconKind, filled: bool) -> &'static str {
         IconKind::Settings2 => {
             r#"<path d="M14 17H5"/><path d="M19 7h-9"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>"#
         }
+        IconKind::Settings => {
+            r#"<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>"#
+        }
         IconKind::ChevronDown => r#"<path d="m6 9 6 6 6-6"/>"#,
         IconKind::ChevronRight => r#"<path d="m9 18 6-6-6-6"/>"#,
+        IconKind::User => {
+            r#"<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>"#
+        }
+        IconKind::Menu => {
+            r#"<line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/>"#
+        }
+        IconKind::Lock => {
+            r#"<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>"#
+        }
         IconKind::ArrowUpRight => r#"<path d="M7 7h10v10"/><path d="M7 17 17 7"/>"#,
         IconKind::ArrowDownToLine => {
             r#"<path d="M12 17V3"/><path d="m6 11 6 6 6-6"/><path d="M19 21H5"/>"#
@@ -250,6 +272,12 @@ pub const fn icon_inner_svg(kind: IconKind, filled: bool) -> &'static str {
         IconKind::Github => {
             r#"<path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/>"#
         }
+        IconKind::Eye => {
+            r#"<circle cx="12" cy="12" r="3"/><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/>"#
+        }
+        IconKind::EyeOff => {
+            r#"<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/>"#
+        }
         IconKind::MessageCircle => r#"<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>"#,
         IconKind::Globe => {
             r#"<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>"#
@@ -289,7 +317,7 @@ mod tests {
 
     #[test]
     fn all_icons_render_valid_svg() {
-        assert_eq!(ALL_ICONS.len(), 48);
+        assert_eq!(ALL_ICONS.len(), 54);
         for &kind in ALL_ICONS {
             let inner = icon_inner_svg(kind, false);
             assert!(!inner.is_empty(), "empty inner SVG for {kind:?}");

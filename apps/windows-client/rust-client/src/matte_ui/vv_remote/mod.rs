@@ -2,6 +2,9 @@ mod actions;
 mod state;
 mod ui;
 
+/// VV远程 product version, independent of the PiuLink base version.
+pub(crate) const VV_REMOTE_VERSION: &str = "0.1.0";
+
 pub(crate) use actions::{handle_event, spawn_account_sync, VvRemoteEvent};
 pub(crate) use state::VvRemoteState;
-pub(crate) use ui::{ModeSwitch, VvRemoteHome, VV_REMOTE_CSS};
+pub(crate) use ui::{ModeSwitch, VvOverlay, VvRemoteHome, VvTitleActions, VV_REMOTE_CSS};

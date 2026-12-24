@@ -429,17 +429,143 @@ pub fn format_device_code(code: &str) -> String {
 
 pub fn load_or_create_assist_code() -> String {
     if let Some(code) = read_assist_code() {
+        if assist_code_rotated_at() == 0 {
+            mark_assist_code_rotated();
+        }
         return code;
     }
     let code = generate_assist_code();
     let _ = save_assist_code(&code);
+    mark_assist_code_rotated();
     code
 }
 
 pub fn rotate_assist_code() -> String {
     let code = generate_assist_code();
     let _ = save_assist_code(&code);
+    mark_assist_code_rotated();
     code
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssistRefreshPolicy {
+    AfterSession,
+    Hourly,
+    Every12Hours,
+    Every24Hours,
+    Off,
+}
+
+impl AssistRefreshPolicy {
+    pub fn caption(self) -> &'static str {
+        match self {
+            Self::AfterSession => "每次远控结束刷新",
+            Self::Hourly => "每小时刷新",
+            Self::Every12Hours => "每12小时刷新",
+            Self::Every24Hours => "每24小时刷新",
+            Self::Off => "不自动刷新",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AfterSession => "每次远控结束",
+            Self::Hourly => "每小时",
+            Self::Every12Hours => "每12小时",
+            Self::Every24Hours => "每24小时",
+            Self::Off => "关闭",
+        }
+    }
+
+    fn interval_secs(self) -> Option<i64> {
+        match self {
+            Self::Hourly => Some(60 * 60),
+            Self::Every12Hours => Some(12 * 60 * 60),
+            Self::Every24Hours => Some(24 * 60 * 60),
+            Self::AfterSession | Self::Off => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::AfterSession => "session",
+            Self::Hourly => "hour",
+            Self::Every12Hours => "12h",
+            Self::Every24Hours => "24h",
+            Self::Off => "off",
+        }
+    }
+
+    fn parse(value: &str) -> Self {
+        match value.trim() {
+            "hour" => Self::Hourly,
+            "12h" => Self::Every12Hours,
+            "24h" => Self::Every24Hours,
+            "off" => Self::Off,
+            _ => Self::AfterSession,
+        }
+    }
+}
+
+pub fn assist_refresh_policy() -> AssistRefreshPolicy {
+    let Some(path) = assist_refresh_path() else {
+        return AssistRefreshPolicy::AfterSession;
+    };
+    fs::read_to_string(path)
+        .map(|text| AssistRefreshPolicy::parse(&text))
+        .unwrap_or(AssistRefreshPolicy::AfterSession)
+}
+
+pub fn set_assist_refresh_policy(policy: AssistRefreshPolicy) {
+    let Some(path) = assist_refresh_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(path, policy.as_str());
+}
+
+pub fn assist_code_refresh_due() -> bool {
+    let Some(interval) = assist_refresh_policy().interval_secs() else {
+        return false;
+    };
+    if !assist_verify_mode().uses_temporary() || !assist_access_enabled() {
+        return false;
+    }
+    let rotated = assist_code_rotated_at();
+    rotated > 0 && now_secs().saturating_sub(rotated) >= interval
+}
+
+pub fn local_assist_session_busy() -> Option<bool> {
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream};
+    let port = local_host_http_port();
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(400)).ok()?;
+    stream.set_read_timeout(Some(Duration::from_millis(800))).ok()?;
+    stream.set_write_timeout(Some(Duration::from_millis(800))).ok()?;
+    let request = format!(
+        "GET /serverinfo?uniqueid=0123456789ABCDEF HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut body = String::new();
+    stream.read_to_string(&mut body).ok()?;
+    if body.contains("SUNSHINE_SERVER_BUSY") {
+        return Some(true);
+    }
+    if let Some(start) = body.find("<currentgame>") {
+        let rest = &body[start + "<currentgame>".len()..];
+        if let Some(end) = rest.find("</currentgame>") {
+            if rest[..end].trim().parse::<u32>().ok().is_some_and(|game| game != 0) {
+                return Some(true);
+            }
+        }
+    }
+    if body.contains("SUNSHINE_SERVER_FREE") || body.contains("<currentgame>") {
+        return Some(false);
+    }
+    None
 }
 
 pub fn hash_assist_code(code: &str) -> String {
@@ -448,13 +574,18 @@ pub fn hash_assist_code(code: &str) -> String {
     format!("{:x}", Sha256::digest(normalized.as_bytes()))
 }
 
-pub fn publish_self(session: &Session, assist_code: &str) -> Result<CloudHost, String> {
+pub fn publish_self(session: &Session) -> Result<CloudHost, String> {
     let access_on = assist_access_enabled();
     if !access_on {
         close_local_invite_if_open();
     }
     let summary = local_publish_snapshot();
     let host_id = read_local_host_id();
+    let (assist_hash, custom_hash) = if access_on {
+        published_assist_hashes()
+    } else {
+        (String::new(), String::new())
+    };
     let host: CloudHost = authed_post_json(
         session,
         "/v1/hosts/self",
@@ -466,11 +597,8 @@ pub fn publish_self(session: &Session, assist_code: &str) -> Result<CloudHost, S
             "lanAddresses": summary.lan_addresses,
             "inviteUrl": if access_on { summary.invite_url } else { None::<String> },
             "assistEnabled": access_on,
-            "assistCodeHash": if access_on {
-                hash_assist_code(assist_code)
-            } else {
-                String::new()
-            },
+            "assistCodeHash": assist_hash,
+            "assistCustomHash": custom_hash,
         }),
     )?;
     if !host.id.is_empty() {
@@ -631,8 +759,152 @@ fn assist_access_path() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("VVYC").join("assist-access.txt"))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssistVerifyMode {
+    Temporary,
+    Custom,
+    Both,
+}
+
+impl AssistVerifyMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Temporary => "仅使用临时验证码",
+            Self::Custom => "仅使用自定义验证码",
+            Self::Both => "同时使用两种验证码",
+        }
+    }
+
+    pub fn uses_temporary(self) -> bool {
+        matches!(self, Self::Temporary | Self::Both)
+    }
+
+    pub fn uses_custom(self) -> bool {
+        matches!(self, Self::Custom | Self::Both)
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Temporary => "temporary",
+            Self::Custom => "custom",
+            Self::Both => "both",
+        }
+    }
+
+    fn parse(value: &str) -> Self {
+        match value.trim() {
+            "custom" => Self::Custom,
+            "both" => Self::Both,
+            _ => Self::Temporary,
+        }
+    }
+}
+
+pub fn assist_verify_mode() -> AssistVerifyMode {
+    let Some(path) = assist_verify_path() else {
+        return AssistVerifyMode::Temporary;
+    };
+    fs::read_to_string(path)
+        .map(|text| AssistVerifyMode::parse(&text))
+        .unwrap_or(AssistVerifyMode::Temporary)
+}
+
+pub fn set_assist_verify_mode(mode: AssistVerifyMode) {
+    let Some(path) = assist_verify_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(path, mode.as_str());
+}
+
+pub fn load_custom_assist_code() -> String {
+    let Some(path) = custom_assist_code_path() else {
+        return String::new();
+    };
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| normalize_custom_assist_code(&text).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_custom_assist_code(code: &str) -> Result<String, String> {
+    let code = normalize_custom_assist_code(code)?;
+    let path = custom_assist_code_path().ok_or_else(|| "无法定位本地配置目录。".to_string())?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::write(path, &code).map_err(|e| e.to_string())?;
+    Ok(code)
+}
+
+pub fn normalize_custom_assist_code(code: &str) -> Result<String, String> {
+    let code = code.trim().to_ascii_uppercase();
+    if !(6..=16).contains(&code.len()) || !code.chars().all(|ch| ch.is_ascii_alphanumeric()) {
+        return Err("自定义验证码需为 6 到 16 位字母或数字。".into());
+    }
+    Ok(code)
+}
+
+fn published_assist_hashes() -> (String, String) {
+    let mode = assist_verify_mode();
+    let temporary = if mode.uses_temporary() {
+        hash_assist_code(&load_or_create_assist_code())
+    } else {
+        String::new()
+    };
+    let custom_code = load_custom_assist_code();
+    let custom = if mode.uses_custom() && !custom_code.is_empty() {
+        hash_assist_code(&custom_code)
+    } else {
+        String::new()
+    };
+    (temporary, custom)
+}
+
 fn assist_code_path() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("VVYC").join("assist-code.txt"))
+}
+
+fn assist_verify_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("VVYC").join("assist-verify.txt"))
+}
+
+fn custom_assist_code_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("VVYC").join("assist-custom-code.txt"))
+}
+
+fn assist_refresh_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("VVYC").join("assist-refresh.txt"))
+}
+
+fn assist_code_rotated_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("VVYC").join("assist-code-rotated-at.txt"))
+}
+
+fn assist_code_rotated_at() -> i64 {
+    let Some(path) = assist_code_rotated_path() else {
+        return 0;
+    };
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+fn mark_assist_code_rotated() {
+    let Some(path) = assist_code_rotated_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(path, now_secs().to_string());
+}
+
+fn local_host_http_port() -> u16 {
+    piulink_host_core::config::HostConfig::default().get_configured_http_port()
 }
 
 fn read_assist_code() -> Option<String> {

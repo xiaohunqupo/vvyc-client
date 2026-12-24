@@ -49,19 +49,37 @@ pub(crate) enum VvRemoteEvent {
         device_code: String,
         error: Option<String>,
     },
+    AssistCodeRotated {
+        code: String,
+    },
 }
 
 static PRESENCE_LOOP: AtomicBool = AtomicBool::new(false);
 
+pub(crate) fn set_shared_theme(mut state: Signal<MatteUiState>, dark: bool) {
+    let theme = if dark {
+        crate::settings::MatteTheme::Dark
+    } else {
+        crate::settings::MatteTheme::Light
+    };
+    state.write().matte_theme = theme;
+    if let Err(err) = crate::settings::save_matte_theme(theme) {
+        state.write().vv.status = err;
+    }
+}
+
 pub(crate) fn switch_product_mode(mut state: Signal<MatteUiState>, mode: ProductMode) {
     {
         let mut st = state.write();
-        if st.vv.product_mode == mode {
+        if st.vv.client_locked || st.vv.product_mode == mode {
             return;
         }
         st.vv.product_mode = mode;
         st.menu_open = false;
         st.settings_menu_open = false;
+        st.vv.account_menu_open = false;
+        st.vv.more_menu_open = false;
+        st.vv.more_page = None;
         st.navigate_back_home();
     }
     save_product_mode(mode);
@@ -104,8 +122,7 @@ pub(crate) fn spawn_account_auth(mut state: Signal<MatteUiState>, register: bool
         };
         std::thread::spawn(move || {
             let result = crate::vvyc::authenticate(&server, &email, &password, register).and_then(|session| {
-                let code = crate::vvyc::load_or_create_assist_code();
-                let _ = crate::vvyc::publish_self(&session, &code);
+                let _ = crate::vvyc::publish_self(&session);
                 let saved = crate::vvyc::sync_hosts(&session).unwrap_or(0);
                 let hosts = crate::vvyc::list_hosts(&session).unwrap_or_default();
                 Ok((session, saved, hosts))
@@ -210,8 +227,7 @@ pub(crate) fn spawn_account_sync(mut state: Signal<MatteUiState>) {
         let result = crate::vvyc::load_session()
             .ok_or_else(|| "请先登录。".to_string())
             .and_then(|session| {
-                let code = crate::vvyc::load_or_create_assist_code();
-                let _ = crate::vvyc::publish_self(&session, &code);
+                let _ = crate::vvyc::publish_self(&session);
                 let saved = crate::vvyc::sync_hosts(&session)?;
                 let hosts = crate::vvyc::list_hosts(&session)?;
                 Ok((session.email, saved, hosts))
@@ -282,8 +298,14 @@ pub(crate) fn spawn_vv_action(
     });
 }
 
+pub(crate) fn close_vv_title_menus(st: &mut MatteUiState) {
+    st.vv.account_menu_open = false;
+    st.vv.more_menu_open = false;
+}
+
 pub(crate) fn open_settings(mut state: Signal<MatteUiState>) {
     let mut st = state.write();
+    close_vv_title_menus(&mut st);
     st.vv.pane = super::state::VvPane::Settings;
     st.vv.client_lock_enabled = super::state::client_lock_enabled();
     st.vv.settings_unlocked = !st.vv.client_lock_enabled;
@@ -491,8 +513,7 @@ pub(crate) fn spawn_publish_self(state: Signal<MatteUiState>) {
     std::thread::spawn(move || {
         let event = match crate::vvyc::load_session() {
             Some(session) => {
-                let code = crate::vvyc::load_or_create_assist_code();
-                match crate::vvyc::publish_self(&session, &code) {
+                match crate::vvyc::publish_self(&session) {
                     Ok(host) => VvRemoteEvent::SelfPublished {
                         device_code: host.device_code,
                         error: None,
@@ -517,15 +538,31 @@ pub(crate) fn ensure_presence_loop(state: Signal<MatteUiState>) {
         return;
     }
     let tx = state.read().tx.clone();
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(15));
-        if crate::vvyc::load_session().is_none() {
-            continue;
-        }
-        let event = match crate::vvyc::load_session() {
-            Some(session) => {
-                let code = crate::vvyc::load_or_create_assist_code();
-                match crate::vvyc::publish_self(&session, &code) {
+    std::thread::spawn(move || {
+        let mut session_busy = false;
+        let mut last_publish = std::time::Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            if crate::vvyc::load_session().is_none() {
+                session_busy = false;
+                continue;
+            }
+            if let Some(code) = maybe_rotate_assist_code(&mut session_busy) {
+                if tx
+                    .send(super::super::types::UiEvent::Vv(
+                        VvRemoteEvent::AssistCodeRotated { code },
+                    ))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            if last_publish.elapsed() < Duration::from_secs(15) {
+                continue;
+            }
+            last_publish = std::time::Instant::now();
+            let event = match crate::vvyc::load_session() {
+                Some(session) => match crate::vvyc::publish_self(&session) {
                     Ok(host) => VvRemoteEvent::SelfPublished {
                         device_code: host.device_code,
                         error: None,
@@ -534,14 +571,95 @@ pub(crate) fn ensure_presence_loop(state: Signal<MatteUiState>) {
                         device_code: String::new(),
                         error: Some(err),
                     },
-                }
+                },
+                None => continue,
+            };
+            if tx.send(super::super::types::UiEvent::Vv(event)).is_err() {
+                break;
             }
-            None => continue,
-        };
-        if tx.send(super::super::types::UiEvent::Vv(event)).is_err() {
-            break;
         }
     });
+}
+
+fn maybe_rotate_assist_code(session_busy: &mut bool) -> Option<String> {
+    if !crate::vvyc::assist_access_enabled() || !crate::vvyc::assist_verify_mode().uses_temporary() {
+        *session_busy = false;
+        return None;
+    }
+    let policy = crate::vvyc::assist_refresh_policy();
+    let mut due = crate::vvyc::assist_code_refresh_due();
+    if policy == crate::vvyc::AssistRefreshPolicy::AfterSession {
+        match crate::vvyc::local_assist_session_busy() {
+            Some(true) => *session_busy = true,
+            Some(false) => {
+                if *session_busy {
+                    due = true;
+                }
+                *session_busy = false;
+            }
+            None => {}
+        }
+    } else {
+        *session_busy = false;
+    }
+    if !due {
+        return None;
+    }
+    let code = crate::vvyc::rotate_assist_code();
+    if let Some(session) = crate::vvyc::load_session() {
+        let _ = crate::vvyc::publish_self(&session);
+    }
+    Some(code)
+}
+
+pub(crate) fn choose_assist_verify_mode(mut state: Signal<MatteUiState>, mode: crate::vvyc::AssistVerifyMode) {
+    {
+        let mut st = state.write();
+        st.vv.assist_verify_open = false;
+        if mode.uses_custom() && st.vv.custom_assist_code.is_empty() {
+            st.vv.assist_verify_pending = Some(mode);
+            st.vv.custom_code_editing = true;
+            st.vv.custom_code_draft.clear();
+            st.vv.status.clear();
+            return;
+        }
+        crate::vvyc::set_assist_verify_mode(mode);
+        st.vv.assist_verify_mode = mode;
+        st.vv.assist_verify_pending = None;
+        st.vv.status = format!("已切换为{}。", mode.label());
+    }
+    spawn_publish_self(state);
+}
+
+pub(crate) fn cancel_custom_assist_code(mut state: Signal<MatteUiState>) {
+    let mut st = state.write();
+    st.vv.custom_code_editing = false;
+    st.vv.assist_verify_pending = None;
+    st.vv.custom_code_draft.clear();
+}
+
+pub(crate) fn save_custom_assist_code(mut state: Signal<MatteUiState>) {
+    let draft = state.read().vv.custom_code_draft.clone();
+    let code = match crate::vvyc::save_custom_assist_code(&draft) {
+        Ok(code) => code,
+        Err(err) => {
+            state.write().vv.status = err;
+            return;
+        }
+    };
+    {
+        let mut st = state.write();
+        st.vv.custom_assist_code = code;
+        st.vv.custom_code_visible = false;
+        st.vv.custom_code_editing = false;
+        st.vv.custom_code_draft.clear();
+        if let Some(mode) = st.vv.assist_verify_pending.take() {
+            crate::vvyc::set_assist_verify_mode(mode);
+            st.vv.assist_verify_mode = mode;
+        }
+        st.vv.status = "已保存自定义验证码。".into();
+    }
+    spawn_publish_self(state);
 }
 
 pub(crate) fn spawn_rotate_assist_code(mut state: Signal<MatteUiState>) {
@@ -550,9 +668,52 @@ pub(crate) fn spawn_rotate_assist_code(mut state: Signal<MatteUiState>) {
         let mut st = state.write();
         st.vv.local_assist_code = code;
         st.vv.assist_code_visible = true;
+        st.vv.assist_refresh_open = false;
+        st.vv.assist_refresh_sub_open = false;
         st.vv.status = "已刷新临时验证码。".into();
     }
     spawn_publish_self(state);
+}
+
+pub(crate) fn set_assist_refresh_policy(
+    mut state: Signal<MatteUiState>,
+    policy: crate::vvyc::AssistRefreshPolicy,
+) {
+    crate::vvyc::set_assist_refresh_policy(policy);
+    let mut st = state.write();
+    st.vv.assist_refresh_policy = policy;
+    st.vv.assist_refresh_open = false;
+    st.vv.assist_refresh_sub_open = false;
+    st.vv.status = format!("已设为{}。", policy.caption());
+}
+
+pub(crate) fn request_assist_code(mut state: Signal<MatteUiState>) {
+    let mut st = state.write();
+    if st.vv.busy || st.busy || st.connecting {
+        return;
+    }
+    let digits = st
+        .vv
+        .partner_id
+        .chars()
+        .filter(|ch| ch.is_ascii_digit())
+        .count();
+    if digits != 9 {
+        st.vv.status = "请输入对方的 9 位设备 ID。".into();
+        return;
+    }
+    st.vv.partner_code.clear();
+    st.vv.partner_code_prompt = true;
+    st.vv.status.clear();
+}
+
+pub(crate) fn cancel_assist_code(mut state: Signal<MatteUiState>) {
+    let mut st = state.write();
+    if st.vv.busy {
+        return;
+    }
+    st.vv.partner_code_prompt = false;
+    st.vv.partner_code.clear();
 }
 
 pub(crate) fn spawn_assist_connect(mut state: Signal<MatteUiState>) {
@@ -564,8 +725,13 @@ pub(crate) fn spawn_assist_connect(mut state: Signal<MatteUiState>) {
         let device_code = st.vv.partner_id.clone();
         let assist_code = st.vv.partner_code.clone();
         let digits = device_code.chars().filter(|ch| ch.is_ascii_digit()).count();
-        if digits != 9 || assist_code.trim().is_empty() {
-            st.vv.status = "请输入对方的 9 位设备 ID 和验证码。".into();
+        if digits != 9 {
+            st.vv.status = "请输入对方的 9 位设备 ID。".into();
+            return;
+        }
+        if assist_code.trim().is_empty() {
+            st.vv.partner_code_prompt = true;
+            st.vv.status = "请输入验证码。".into();
             return;
         }
         st.vv.busy = true;
@@ -692,8 +858,7 @@ pub(crate) fn spawn_set_assist_access(mut state: Signal<MatteUiState>, enabled: 
         let publish = crate::vvyc::load_session()
             .ok_or_else(|| "请先登录。".to_string())
             .and_then(|session| {
-                let code = crate::vvyc::load_or_create_assist_code();
-                crate::vvyc::publish_self(&session, &code)
+                crate::vvyc::publish_self(&session)
             });
         if let Ok(host) = &publish {
             let _ = tx.send(super::super::types::UiEvent::Vv(VvRemoteEvent::SelfPublished {
@@ -840,6 +1005,151 @@ pub(crate) fn logout(mut state: Signal<MatteUiState>) {
     st.vv.local_device_code.clear();
     st.vv.partner_id.clear();
     st.vv.partner_code.clear();
+    st.vv.partner_code_prompt = false;
+    close_vv_title_menus(&mut st);
+    st.vv.more_page = None;
+    st.vv.lock_setup_open = false;
+}
+
+fn localize_vv_message(state: &MatteUiState, message: &str) -> String {
+    super::super::types::localize_host_error(
+        message,
+        super::super::types::current_ui_locale(state),
+    )
+}
+
+pub(crate) fn lock_vv_client(mut state: Signal<MatteUiState>) {
+    let mut st = state.write();
+    close_vv_title_menus(&mut st);
+    st.vv.more_page = None;
+    st.error.clear();
+    st.vv.lock_error.clear();
+    if !st.vv.client_lock_enabled {
+        st.vv.lock_setup_open = true;
+        st.vv.lock_password.clear();
+        st.vv.lock_password_confirm.clear();
+        st.vv.status.clear();
+        return;
+    }
+    st.vv.lock_setup_open = false;
+    st.vv.client_locked = true;
+    st.vv.settings_unlocked = false;
+    st.vv.lock_unlocking = false;
+    st.vv.lock_password_visible = false;
+    st.vv.client_lock_draft.clear();
+    st.vv.status.clear();
+}
+
+pub(crate) fn submit_vv_lock_setup(mut state: Signal<MatteUiState>) {
+    spawn(async move {
+        let (password_fallback, confirm_fallback) = {
+            let st = state.read();
+            (
+                st.vv.lock_password.clone(),
+                st.vv.lock_password_confirm.clone(),
+            )
+        };
+        let password = read_dom_field("vv-lock-setup-password", password_fallback).await;
+        let confirm = read_dom_field("vv-lock-setup-confirm", confirm_fallback).await;
+        match super::state::enable_client_lock(&password, &confirm) {
+            Ok(()) => {
+                let mut st = state.write();
+                st.vv.client_lock_enabled = true;
+                st.vv.lock_setup_open = false;
+                st.vv.lock_password.clear();
+                st.vv.lock_password_confirm.clear();
+                st.vv.lock_error.clear();
+                st.vv.client_locked = true;
+                st.vv.settings_unlocked = false;
+                st.vv.lock_unlocking = false;
+                st.vv.lock_password_visible = false;
+                st.vv.client_lock_draft.clear();
+                st.vv.status.clear();
+                st.error.clear();
+            }
+            Err(err) => state.write().vv.lock_error = err,
+        }
+    });
+}
+
+pub(crate) fn unlock_vv_client(mut state: Signal<MatteUiState>) {
+    spawn(async move {
+        let fallback = state.read().vv.client_lock_draft.clone();
+        let password = read_dom_field("vv-client-unlock", fallback).await;
+        if super::state::verify_client_lock(&password) {
+            let mut st = state.write();
+            st.vv.client_locked = false;
+            st.vv.settings_unlocked = true;
+            st.vv.lock_unlocking = false;
+            st.vv.lock_password_visible = false;
+            st.vv.client_lock_draft.clear();
+            st.vv.lock_error.clear();
+            st.vv.status.clear();
+        } else {
+            let mut st = state.write();
+            st.vv.client_lock_draft.clear();
+            st.vv.lock_error = "锁定密码不正确。".into();
+        }
+    });
+}
+
+pub(crate) fn spawn_vv_check_update(mut state: Signal<MatteUiState>) {
+    if state.read().update_busy {
+        return;
+    }
+    let (exe, tx) = {
+        let mut st = state.write();
+        st.update_busy = true;
+        st.update_status = "正在检查更新…".into();
+        st.vv.more_page = Some(super::state::VvMorePage::Update);
+        st.vv.more_menu_open = false;
+        st.vv.account_menu_open = false;
+        (st.exe_path.clone(), st.tx.clone())
+    };
+    std::thread::spawn(move || {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let result = crate::settings::check_for_update(&exe, &cancel);
+        let _ = tx.send(super::super::types::UiEvent::UpdateChecked(result));
+    });
+}
+
+pub(crate) fn spawn_vv_install_update(mut state: Signal<MatteUiState>) {
+    if state.read().update_busy {
+        return;
+    }
+    let prepared = state.read().prepared_update.clone();
+    if let Some(prepared) = prepared {
+        let tx = state.read().tx.clone();
+        {
+            let mut st = state.write();
+            st.update_busy = true;
+            st.update_status = "正在打开安装程序…".into();
+        }
+        std::thread::spawn(move || {
+            let _ = tx.send(super::super::types::UiEvent::UpdateOpened(prepared.open_verified()));
+        });
+        return;
+    }
+    let release = state.read().update_release.clone();
+    let Some(release) = release else {
+        state.write().update_status = "请先检查更新。".into();
+        return;
+    };
+    let exe = state.read().exe_path.clone();
+    let tx = state.read().tx.clone();
+    state.write().update_busy = true;
+    state.write().update_status = "正在下载更新…".into();
+    std::thread::spawn(move || {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let result = crate::settings::prepare_update(&exe, &release, &cancel).map(|prepared| {
+            let message = format!(
+                "更新包已就绪（{:.1} MB），可以开始安装。",
+                prepared.path.metadata().map(|meta| meta.len()).unwrap_or(prepared.downloaded) as f64 / 1_048_576.0
+            );
+            (message, prepared)
+        });
+        let _ = tx.send(super::super::types::UiEvent::UpdatePrepared(result));
+    });
 }
 
 pub(crate) fn handle_event(mut state: Signal<MatteUiState>, event: VvRemoteEvent) {
@@ -889,7 +1199,14 @@ pub(crate) fn handle_event(mut state: Signal<MatteUiState>, event: VvRemoteEvent
             error,
             intent,
         } => {
-            state.write().vv.busy = false;
+            {
+                let mut st = state.write();
+                st.vv.busy = false;
+                if error.is_none() && !target.is_empty() {
+                    st.vv.partner_code_prompt = false;
+                    st.vv.partner_code.clear();
+                }
+            }
             if let Some(err) = error {
                 state.write().vv.status = err.clone();
                 announce(state, err);
@@ -970,18 +1287,25 @@ pub(crate) fn handle_event(mut state: Signal<MatteUiState>, event: VvRemoteEvent
             }
         }
         VvRemoteEvent::HostNotice { status } => {
-            state.write().vv.status = status;
+            let localized = localize_vv_message(&state.read(), &status);
+            state.write().vv.status = localized;
         }
         VvRemoteEvent::PasswordRevealed { password, error } => {
             let mut st = state.write();
             st.local_host_busy = false;
             if let Some(err) = error {
-                st.vv.status = err.clone();
-                st.error = err;
+                let localized = localize_vv_message(&st, &err);
+                st.vv.status = localized;
+                st.error.clear();
             } else if let Some(password) = password {
                 st.vv.revealed_password = password;
                 st.vv.status = "已显示本机连接密码。".into();
             }
+        }
+        VvRemoteEvent::AssistCodeRotated { code } => {
+            let mut st = state.write();
+            st.vv.local_assist_code = code;
+            st.vv.assist_code_visible = false;
         }
         VvRemoteEvent::SelfPublished { device_code, error } => {
             let mut st = state.write();

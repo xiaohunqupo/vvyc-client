@@ -5,19 +5,28 @@ use crate::matte_icons::{Icon, IconKind, VvRemoteMark};
 use super::actions::{
     logout, open_piu_files, open_piu_terminal, open_settings, persist_shared_stream_flag,
     read_dom_field, select_piu_device, spawn_account_auth, spawn_account_sync,
-    spawn_assist_connect, spawn_enable_assist_invite, spawn_piu_discover, spawn_piu_save,
-    spawn_publish_self, spawn_reveal_host_password, spawn_refresh_network, spawn_rotate_assist_code,
+    cancel_assist_code, request_assist_code, spawn_assist_connect, spawn_enable_assist_invite, spawn_piu_discover, spawn_piu_save,
+    cancel_custom_assist_code, choose_assist_verify_mode, save_custom_assist_code,
+    lock_vv_client, set_assist_refresh_policy, spawn_publish_self, spawn_reveal_host_password,
+    spawn_refresh_network, spawn_rotate_assist_code, spawn_vv_check_update, spawn_vv_install_update,
+    submit_vv_lock_setup, unlock_vv_client,
     spawn_rotate_piu_invite, spawn_save_client_port, spawn_save_engine_network,
     spawn_save_host_port, spawn_save_rendezvous, spawn_set_assist_access, spawn_set_lan_stealth,
     spawn_set_host_password, spawn_set_public_access, spawn_shared_autostart,
-    spawn_vv_action, switch_product_mode,
+    set_shared_theme, spawn_vv_action, switch_product_mode,
 };
-use super::state::{piu_device_id, piu_target, AssistShareMode, ProductMode, VvIntent, VvPane, VvSettingsTab};
+use super::state::{
+    piu_device_id, piu_target, AssistShareMode, ProductMode, VvIntent, VvMorePage, VvPane,
+    VvSettingsTab,
+};
 use super::super::state::MatteUiState;
 
 #[component]
 pub(crate) fn ModeSwitch(state: Signal<MatteUiState>) -> Element {
     let mode = state.read().vv.product_mode;
+    if state.read().vv.client_locked {
+        return rsx! {};
+    }
     rsx! {
         div {
             class: "v6-mode-seg",
@@ -71,8 +80,18 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
     let local_device_code = crate::vvyc::format_device_code(&s.vv.local_device_code);
     let local_assist_code = s.vv.local_assist_code.clone();
     let assist_code_visible = s.vv.assist_code_visible;
+    let assist_verify_mode = s.vv.assist_verify_mode;
+    let assist_verify_open = s.vv.assist_verify_open;
+    let assist_refresh_policy = s.vv.assist_refresh_policy;
+    let assist_refresh_open = s.vv.assist_refresh_open;
+    let assist_refresh_sub_open = s.vv.assist_refresh_sub_open;
+    let custom_assist_code = s.vv.custom_assist_code.clone();
+    let custom_code_editing = s.vv.custom_code_editing;
+    let custom_code_draft = s.vv.custom_code_draft.clone();
     let partner_id = s.vv.partner_id.clone();
     let partner_code = s.vv.partner_code.clone();
+    let partner_code_prompt = s.vv.partner_code_prompt;
+    let partner_id_label = crate::vvyc::format_device_code(&partner_id);
     let assist_share = s.vv.assist_share;
     let assist_access = s.vv.assist_access;
     let lan_stealth = s.vv.lan_stealth;
@@ -507,6 +526,12 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                             {
                                 let share_text = if local_device_code.is_empty() {
                                     String::new()
+                                } else if assist_verify_mode == crate::vvyc::AssistVerifyMode::Custom {
+                                    format!("VV远程协助\n设备ID: {local_device_code}")
+                                } else if assist_verify_mode == crate::vvyc::AssistVerifyMode::Both {
+                                    format!(
+                                        "VV远程协助\n设备ID: {local_device_code}\n临时验证码: {local_assist_code}"
+                                    )
                                 } else {
                                     format!(
                                         "VV远程协助\n设备ID: {local_device_code}\n验证码: {local_assist_code}"
@@ -529,15 +554,18 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                 } else {
                                     "本机接收组件未就绪".to_string()
                                 };
+                                let custom_mode = assist_verify_mode == crate::vvyc::AssistVerifyMode::Custom;
                                 let shown_code = if assist_code_visible {
                                     local_assist_code.clone()
                                 } else {
                                     "••••••••".to_string()
                                 };
+                                let code_visible = assist_code_visible;
+                                let custom_code_set = !custom_assist_code.is_empty();
                                 rsx! {
                             div { class: "vv-assist",
                                 div { class: "vv-assist-title",
-                                    h1 { "开始协助" }
+                                h1 { "开始协助" }
                                     div { class: "vv-assist-title-actions",
                                         if assist_access {
                                             label { class: "vv-assist-toggle",
@@ -587,100 +615,272 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                 }
                                 p { class: "vv-muted",
                                     if assist_share == AssistShareMode::VvRemote {
-                                        "把本机设备 ID 和临时验证码发给对方，或输入对方的设备 ID 和验证码进行连接。"
-                                    } else {
+                                        if assist_access {
+                                            "把本机设备 ID 和临时验证码发给对方，或输入对方的设备 ID，连接时再输入临时验证码。"
+                                        } else {
+                                            "输入对方的设备 ID，连接时再输入临时验证码。"
+                                        }
+                                    } else if assist_access {
                                         "对方可用 PiuLink 扫描二维码或打开邀请链接；也可以粘贴对方的邀请链接来连接。"
+                                    } else {
+                                        "粘贴对方的邀请链接来连接。"
                                     }
                                 }
                                 div { class: "vv-set-card",
                                     if assist_share == AssistShareMode::VvRemote {
-                                        div { class: "vv-assist-block",
-                                            div { class: "vv-assist-head",
-                                                strong { "本设备" }
-                                            }
-                                            if !assist_access {
-                                                p { class: "vv-muted", "开启「允许他人远程协助」后，显示本机设备 ID 和临时验证码。" }
-                                            } else {
-                                            p { class: "vv-assist-kicker", "VV远程 · 本设备 ID" }
-                                            if local_device_code.is_empty() {
-                                                p { class: "vv-device-code is-pending", "正在分配设备 ID…" }
-                                            } else {
-                                                p { class: "vv-device-code", "{local_device_code}" }
-                                            }
-                                            div { class: "vv-code-row",
-                                                div {
-                                                    small { "验证方式：仅使用临时验证码" }
-                                                    strong { class: "vv-assist-code", "{shown_code}" }
+                                        if assist_access {
+                                    div { class: "vv-assist-block",
+                                            div { class: "vv-device-share",
+                                                div { class: "vv-device-share-col",
+                                                    span { class: "vv-device-share-label", "本设备ID" }
+                                                    if local_device_code.is_empty() {
+                                                        p { class: "vv-device-code is-pending", "正在分配设备 ID…" }
+                                                    } else {
+                                                        p { class: "vv-device-code", "{local_device_code}" }
+                                                    }
                                                 }
-                                                div { class: "vv-assist-actions",
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "vv-btn",
-                                                        onclick: move |_| {
-                                                            let mut st = state.write();
-                                                            st.vv.assist_code_visible = !st.vv.assist_code_visible;
-                                                        },
-                                                        if assist_code_visible { "隐藏" } else { "显示" }
-                                                    }
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "vv-icon-btn",
-                                                        title: "刷新验证码",
-                                                        onclick: move |_| spawn_rotate_assist_code(state),
-                                                        Icon { kind: IconKind::RefreshCw, size: 16 }
-                                                    }
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "vv-btn vv-btn-primary",
-                                                        disabled: share_text.is_empty(),
-                                                        onclick: move |_| {
-                                                            if super::super::actions::copy_text(&share_text) {
-                                                                state.write().vv.status = "已复制本机设备 ID 和验证码。".into();
-                                                            } else {
-                                                                state.write().vv.status = "复制失败。".into();
+                                                div { class: "vv-device-share-col is-code",
+                                                    div { class: "vv-verify",
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "vv-verify-trigger",
+                                                            onclick: move |_| {
+                                                                let mut st = state.write();
+                                                                st.vv.assist_verify_open = !st.vv.assist_verify_open;
+                                                                st.vv.assist_refresh_open = false;
+                                                                st.vv.assist_refresh_sub_open = false;
+                                                            },
+                                                            span { "验证方式：{assist_verify_mode.label()}" }
+                                                            Icon { kind: IconKind::ChevronDown, size: 14 }
+                                                        }
+                                                        if assist_verify_open {
+                                                            div {
+                                                                class: "vv-verify-dismiss",
+                                                                onclick: move |_| state.write().vv.assist_verify_open = false,
                                                             }
-                                                        },
-                                                        "复制并分享"
+                                                            div { class: "vv-verify-pop",
+                                                                for mode in [
+                                                                    crate::vvyc::AssistVerifyMode::Temporary,
+                                                                    crate::vvyc::AssistVerifyMode::Custom,
+                                                                    crate::vvyc::AssistVerifyMode::Both,
+                                                                ] {
+                                                                    button {
+                                                                        r#type: "button",
+                                                                        class: if assist_verify_mode == mode { "is-active" } else { "" },
+                                                                        onclick: move |_| choose_assist_verify_mode(state, mode),
+                                                                        span {
+                                                                            class: if assist_verify_mode == mode { "vv-verify-dot" } else { "vv-verify-dot is-off" },
+                                                                        }
+                                                                        "{mode.label()}"
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    div { class: "vv-code-line",
+                                                        if custom_mode {
+                                                            span { class: "vv-custom-set",
+                                                                if custom_code_set { "已设置自定义验证码" } else { "未设置自定义验证码" }
+                                                            }
+                                                        } else {
+                                                            strong {
+                                                                class: if code_visible { "vv-assist-code is-visible" } else { "vv-assist-code" },
+                                                                "{shown_code}"
+                                                            }
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "vv-round-btn",
+                                                                title: if code_visible { "隐藏验证码" } else { "显示验证码" },
+                                                                onclick: move |_| {
+                                                                    let mut st = state.write();
+                                                                    st.vv.assist_code_visible = !st.vv.assist_code_visible;
+                                                                },
+                                                                Icon {
+                                                                    kind: if code_visible { IconKind::EyeOff } else { IconKind::Eye },
+                                                                    size: 16
+                                                                }
+                                                            }
+                                                        }
+                                                        if custom_mode {
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "vv-round-btn",
+                                                                title: "设置自定义验证码",
+                                                                onclick: move |_| {
+                                                                    let mut st = state.write();
+                                                                    st.vv.custom_code_draft.clear();
+                                                                    st.vv.custom_code_editing = true;
+                                                                    st.vv.status.clear();
+                                                                },
+                                                                Icon { kind: IconKind::Pencil, size: 16 }
+                                                            }
+                                                        } else {
+                                                            div { class: "vv-refresh",
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "vv-round-btn",
+                                                                    title: "验证码刷新设置",
+                                                                    onclick: move |_| {
+                                                                        let mut st = state.write();
+                                                                        let open = !st.vv.assist_refresh_open;
+                                                                        st.vv.assist_refresh_open = open;
+                                                                        st.vv.assist_refresh_sub_open = open;
+                                                                        st.vv.assist_verify_open = false;
+                                                                    },
+                                                                    Icon { kind: IconKind::Settings, size: 16 }
+                                                                }
+                                                                if assist_refresh_open {
+                                                                    div {
+                                                                        class: "vv-refresh-dismiss",
+                                                                        onclick: move |_| {
+                                                                            let mut st = state.write();
+                                                                            st.vv.assist_refresh_open = false;
+                                                                            st.vv.assist_refresh_sub_open = false;
+                                                                        },
+                                                                    }
+                                                                    div { class: "vv-refresh-pop",
+                                                                        button {
+                                                                            r#type: "button",
+                                                                            onclick: move |_| spawn_rotate_assist_code(state),
+                                                                            Icon { kind: IconKind::RefreshCw, size: 15 }
+                                                                            span { "立即刷新" }
+                                                                        }
+                                                                        div {
+                                                                            class: "vv-refresh-parent",
+                                                                            onmouseenter: move |_| state.write().vv.assist_refresh_sub_open = true,
+                                                                            button {
+                                                                                r#type: "button",
+                                                                                class: if assist_refresh_sub_open { "is-active" } else { "" },
+                                                                                onclick: move |_| {
+                                                                                    let mut st = state.write();
+                                                                                    st.vv.assist_refresh_sub_open = !st.vv.assist_refresh_sub_open;
+                                                                                },
+                                                                                Icon { kind: IconKind::RefreshCw, size: 15 }
+                                                                                span { "每次远控结束" }
+                                                                                Icon { kind: IconKind::ChevronRight, size: 14 }
+                                                                            }
+                                                                            if assist_refresh_sub_open {
+                                                                                div { class: "vv-refresh-fly",
+                                                                                    for policy in [
+                                                                                        crate::vvyc::AssistRefreshPolicy::AfterSession,
+                                                                                        crate::vvyc::AssistRefreshPolicy::Hourly,
+                                                                                        crate::vvyc::AssistRefreshPolicy::Every12Hours,
+                                                                                        crate::vvyc::AssistRefreshPolicy::Every24Hours,
+                                                                                        crate::vvyc::AssistRefreshPolicy::Off,
+                                                                                    ] {
+                                                                                        button {
+                                                                                            r#type: "button",
+                                                                                            class: if assist_refresh_policy == policy { "is-active" } else { "" },
+                                                                                            onclick: move |_| set_assist_refresh_policy(state, policy),
+                                                                                            span {
+                                                                                                class: if assist_refresh_policy == policy { "vv-verify-dot" } else { "vv-verify-dot is-off" },
+                                                                                            }
+                                                                                            "{policy.label()}"
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "vv-btn vv-share-copy",
+                                                            disabled: share_text.is_empty(),
+                                                            onclick: move |_| {
+                                                                if super::super::actions::copy_text(&share_text) {
+                                                                    state.write().vv.status = if custom_mode {
+                                                                        "已复制本机设备 ID。".into()
+                                                                    } else {
+                                                                        "已复制本机设备 ID 和验证码。".into()
+                                                                    };
+                                                                } else {
+                                                                    state.write().vv.status = "复制失败。".into();
+                                                                }
+                                                            },
+                                                            "复制并分享"
+                                                        }
+                                                    }
+                                                    if !custom_mode {
+                                                        p { class: "vv-refresh-hint", "{assist_refresh_policy.caption()}" }
+                                                    }
+                                                    if assist_verify_mode == crate::vvyc::AssistVerifyMode::Both {
+                                                        div { class: "vv-custom-line",
+                                                            span { class: "vv-device-share-label",
+                                                                if custom_code_set { "已设置自定义验证码" } else { "未设置自定义验证码" }
+                                                            }
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "vv-text-btn",
+                                                                onclick: move |_| {
+                                                                    let mut st = state.write();
+                                                                    st.vv.custom_code_draft.clear();
+                                                                    st.vv.custom_code_editing = true;
+                                                                    st.vv.status.clear();
+                                                                },
+                                                                if custom_code_set { "修改" } else { "设置" }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
-                                            }
+                                        }
                                         }
                                         div { class: "vv-assist-block",
                                             strong { "远控伙伴设备" }
-                                            p { class: "vv-muted", "输入对方 VV远程 的设备 ID 和临时验证码。" }
+                                            p { class: "vv-muted", "输入对方 VV远程 的设备 ID。连接时再输入临时验证码。" }
                                             div { class: "vv-partner-row",
-                                                input {
-                                                    class: "vv-field",
-                                                    placeholder: "伙伴的设备 ID",
-                                                    value: "{partner_id}",
-                                                    disabled: busy,
-                                                    oninput: move |e| state.write().vv.partner_id = e.value(),
-                                                }
-                                                input {
-                                                    class: "vv-field",
-                                                    placeholder: "临时验证码",
-                                                    value: "{partner_code}",
-                                                    disabled: busy,
-                                                    oninput: move |e| state.write().vv.partner_code = e.value(),
+                                                div { class: "vv-partner-id",
+                                                    input {
+                                                        class: "vv-field",
+                                                        placeholder: "9 位设备 ID",
+                                                        value: "{partner_id}",
+                                                        disabled: busy,
+                                                        maxlength: "9",
+                                                        inputmode: "numeric",
+                                                        oninput: move |e| {
+                                                            let digits: String = e
+                                                                .value()
+                                                                .chars()
+                                                                .filter(|ch| ch.is_ascii_digit())
+                                                                .take(9)
+                                                                .collect();
+                                                            state.write().vv.partner_id = digits;
+                                                        },
+                                                        onkeydown: move |e| {
+                                                            if e.key() == Key::Enter {
+                                                                request_assist_code(state);
+                                                            }
+                                                        },
+                                                    }
+                                                    if !partner_id.is_empty() {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "vv-partner-clear",
+                                                            title: "清除",
+                                                            disabled: busy,
+                                                            onclick: move |_| state.write().vv.partner_id.clear(),
+                                                            Icon { kind: IconKind::X, size: 12 }
+                                                        }
+                                                    }
                                                 }
                                                 button {
                                                     r#type: "button",
                                                     class: "vv-btn vv-btn-primary",
                                                     disabled: busy,
-                                                    onclick: move |_| spawn_assist_connect(state),
+                                                    onclick: move |_| request_assist_code(state),
                                                     "连接"
                                                 }
                                             }
                                         }
                                     } else {
+                                        if assist_access {
                                         div { class: "vv-assist-block",
                                             div { class: "vv-assist-head",
                                                 strong { "PiuLink 连接" }
                                             }
-                                            if !assist_access {
-                                                p { class: "vv-muted", "开启「允许他人远程协助」后，显示邀请二维码和链接。" }
-                                            } else {
                                             p { class: "vv-muted", "对方可用 PiuLink 扫描二维码，或打开邀请链接连接这台电脑。" }
                                             div { class: "vv-piu-share",
                                                 if let Some(svg) = qr_svg.as_ref() {
@@ -700,37 +900,37 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                                 div { class: "vv-piu-share-copy",
                                                     strong { "{local_name}" }
                                                     p { class: "vv-muted", "{piu_status}" }
-                                                    if let Some(link) = local_link.clone() {
-                                                        p { class: "vv-invite", "{link}" }
+                                        if let Some(link) = local_link.clone() {
+                                            p { class: "vv-invite", "{link}" }
                                                     }
-                                                    div { class: "vv-assist-actions",
+                                            div { class: "vv-assist-actions",
                                                         if let Some(link) = local_link.clone() {
-                                                            button {
-                                                                r#type: "button",
-                                                                class: "vv-btn vv-btn-primary",
-                                                                onclick: move |_| {
-                                                                    if super::super::actions::copy_text(&link) {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "vv-btn vv-btn-primary",
+                                                    onclick: move |_| {
+                                                        if super::super::actions::copy_text(&link) {
                                                                         state.write().vv.status = "已复制 PiuLink 邀请链接。".into();
-                                                                    } else {
-                                                                        state.write().vv.status = "复制失败。".into();
-                                                                    }
-                                                                },
-                                                                Icon { kind: IconKind::Copy, size: 15 }
-                                                                "复制邀请链接"
-                                                            }
                                                         } else {
-                                                            button {
-                                                                r#type: "button",
-                                                                class: "vv-btn vv-btn-primary",
-                                                                disabled: host_busy || !local_installed,
-                                                                onclick: move |_| spawn_enable_assist_invite(state),
-                                                                "生成邀请二维码"
-                                                            }
+                                                            state.write().vv.status = "复制失败。".into();
                                                         }
-                                                        button {
-                                                            r#type: "button",
+                                                    },
+                                                                Icon { kind: IconKind::Copy, size: 15 }
+                                                    "复制邀请链接"
+                                                }
+                                                        } else {
+                                                button {
+                                                    r#type: "button",
+                                                                class: "vv-btn vv-btn-primary",
+                                                    disabled: host_busy || !local_installed,
+                                                    onclick: move |_| spawn_enable_assist_invite(state),
+                                                                "生成邀请二维码"
+                                                }
+                                            }
+                                            button {
+                                                r#type: "button",
                                                             class: "vv-btn",
-                                                            disabled: host_busy || !local_installed,
+                                                disabled: host_busy || !local_installed,
                                                             onclick: move |_| spawn_rotate_piu_invite(state),
                                                             Icon { kind: IconKind::RefreshCw, size: 15 }
                                                             "刷新"
@@ -738,44 +938,44 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                                     }
                                                 }
                                             }
+                                        }
+                                    }
+                                    div { class: "vv-assist-block",
+                                            strong { "用 PiuLink 协助其他电脑" }
+                                        textarea {
+                                            class: "vv-field vv-assist-input",
+                                            placeholder: "粘贴邀请链接，或输入 IP / 主机名",
+                                            value: "{assist_input}",
+                                            disabled: busy,
+                                            oninput: move |e| state.write().vv.assist_input = e.value(),
+                                        }
+                                        div { class: "vv-assist-actions",
+                                            button {
+                                                r#type: "button",
+                                                class: "vv-btn",
+                                                disabled: busy,
+                                                onclick: move |_| {
+                                                    if let Some(text) = super::super::actions::read_clipboard_text() {
+                                                        state.write().vv.assist_input = text;
+                                                    }
+                                                },
+                                                "从剪贴板粘贴"
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "vv-btn vv-btn-primary",
+                                                disabled: busy,
+                                                onclick: move |_| {
+                                                    let input = state.read().vv.assist_input.clone();
+                                                    spawn_piu_save(state, String::new(), input, true);
+                                                },
+                                                "保存并连接"
+                                                }
                                             }
                                         }
-                                        div { class: "vv-assist-block",
-                                            strong { "用 PiuLink 协助其他电脑" }
-                                            textarea {
-                                                class: "vv-field vv-assist-input",
-                                                placeholder: "粘贴邀请链接，或输入 IP / 主机名",
-                                                value: "{assist_input}",
-                                                disabled: busy,
-                                                oninput: move |e| state.write().vv.assist_input = e.value(),
-                                            }
-                                            div { class: "vv-assist-actions",
-                                                button {
-                                                    r#type: "button",
-                                                    class: "vv-btn",
-                                                    disabled: busy,
-                                                    onclick: move |_| {
-                                                        if let Some(text) = super::super::actions::read_clipboard_text() {
-                                                            state.write().vv.assist_input = text;
-                                                        }
-                                                    },
-                                                    "从剪贴板粘贴"
-                                                }
-                                                button {
-                                                    r#type: "button",
-                                                    class: "vv-btn vv-btn-primary",
-                                                    disabled: busy,
-                                                    onclick: move |_| {
-                                                        let input = state.read().vv.assist_input.clone();
-                                                        spawn_piu_save(state, String::new(), input, true);
-                                                    },
-                                                    "保存并连接"
-                                                }
                                             }
                                         }
                                     }
-                                }
-                            }
                                 }
                             }
                         } else if pane == VvPane::Favorites {
@@ -989,6 +1189,96 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                     h1 { "设备已不在列表" }
                                 }
                                 p { class: "vv-muted", "这台 PiuLink 设备已不在本机列表中。可重新搜索局域网，或在开始协助里粘贴地址。" }
+                            }
+                        }
+                    }
+                }
+            }
+            if partner_code_prompt {
+                div {
+                    class: "vv-code-mask",
+                    onclick: move |_| cancel_assist_code(state),
+                    div {
+                        class: "vv-code-dialog",
+                        onclick: move |e| e.stop_propagation(),
+                        strong { "输入验证码" }
+                        p { class: "vv-muted", "连接到 {partner_id_label}" }
+                        if !status.is_empty() {
+                            p { class: if status.starts_with("正在") { "vv-muted" } else { "vv-banner is-error" }, "{status}" }
+                        }
+                        input {
+                            class: "vv-field",
+                            placeholder: "验证码",
+                            value: "{partner_code}",
+                            disabled: busy,
+                            autofocus: true,
+                            oninput: move |e| state.write().vv.partner_code = e.value(),
+                            onkeydown: move |e| {
+                                if e.key() == Key::Enter {
+                                    spawn_assist_connect(state);
+                                } else if e.key() == Key::Escape {
+                                    cancel_assist_code(state);
+                                }
+                            },
+                        }
+                        div { class: "vv-code-actions",
+                            button {
+                                r#type: "button",
+                                class: "vv-btn",
+                                disabled: busy,
+                                onclick: move |_| cancel_assist_code(state),
+                                "取消"
+                            }
+                            button {
+                                r#type: "button",
+                                class: "vv-btn vv-btn-primary",
+                                disabled: busy,
+                                onclick: move |_| spawn_assist_connect(state),
+                                "连接"
+                            }
+                        }
+                    }
+                }
+            }
+            if custom_code_editing {
+                div {
+                    class: "vv-code-mask",
+                    onclick: move |_| cancel_custom_assist_code(state),
+                    div {
+                        class: "vv-code-dialog",
+                        onclick: move |e| e.stop_propagation(),
+                        strong { "设置自定义验证码" }
+                        p { class: "vv-muted", "6 到 16 位字母或数字，连接这台电脑时可以使用。" }
+                        if !status.is_empty() {
+                            p { class: "vv-banner is-error", "{status}" }
+                        }
+                        input {
+                            class: "vv-field",
+                            r#type: "password",
+                            placeholder: "自定义验证码",
+                            value: "{custom_code_draft}",
+                            autofocus: true,
+                            oninput: move |e| state.write().vv.custom_code_draft = e.value(),
+                            onkeydown: move |e| {
+                                if e.key() == Key::Enter {
+                                    save_custom_assist_code(state);
+                                } else if e.key() == Key::Escape {
+                                    cancel_custom_assist_code(state);
+                                }
+                            },
+                        }
+                        div { class: "vv-code-actions",
+                            button {
+                                r#type: "button",
+                                class: "vv-btn",
+                                onclick: move |_| cancel_custom_assist_code(state),
+                                "取消"
+                            }
+                            button {
+                                r#type: "button",
+                                class: "vv-btn vv-btn-primary",
+                                onclick: move |_| save_custom_assist_code(state),
+                                "保存"
                             }
                         }
                     }
@@ -2210,6 +2500,432 @@ fn favorite_card(
     None
 }
 
+#[component]
+pub(crate) fn VvTitleActions(mut state: Signal<MatteUiState>) -> Element {
+    let logged_in = state.read().vv.logged_in;
+    let locked = state.read().vv.client_locked;
+    let account_open = state.read().vv.account_menu_open;
+    let more_open = state.read().vv.more_menu_open;
+    let email = state.read().vv.email.clone();
+    let update_ready = state.read().update_release.is_some();
+    let update_version = state
+        .read()
+        .update_release
+        .as_ref()
+        .map(|release| release.version.clone())
+        .unwrap_or_default();
+    let theme_dark = match state.read().matte_theme {
+        crate::settings::MatteTheme::Dark => true,
+        crate::settings::MatteTheme::Light => false,
+        crate::settings::MatteTheme::System => crate::settings::system_prefers_dark(),
+    };
+    if locked {
+        return rsx! {};
+    }
+    rsx! {
+        div {
+            class: "vv-title-actions",
+            onmousedown: move |e| e.stop_propagation(),
+            ondoubleclick: move |e| e.stop_propagation(),
+            onclick: move |e| e.stop_propagation(),
+            if logged_in {
+                div { class: "vv-title-slot",
+                    button {
+                        r#type: "button",
+                        class: "vv-title-btn",
+                        title: "账户",
+                        "aria-label": "账户",
+                        onclick: move |_| {
+                            let mut st = state.write();
+                            st.vv.account_menu_open = !st.vv.account_menu_open;
+                            st.vv.more_menu_open = false;
+                        },
+                        Icon { kind: IconKind::User, size: 16 }
+                    }
+                    if account_open {
+                        div {
+                            class: "vv-title-dismiss",
+                            onclick: move |_| state.write().vv.account_menu_open = false,
+                        }
+                        div { class: "vv-account-pop",
+                            div { class: "vv-account-head",
+                                span { class: "vv-account-avatar",
+                                    Icon { kind: IconKind::User, size: 18 }
+                                }
+                                div {
+                                    strong { "{email}" }
+                                    small { "已登录" }
+                                }
+                            }
+                            button {
+                                r#type: "button",
+                                onclick: move |_| {
+                                    state.write().vv.account_menu_open = false;
+                                    spawn_account_sync(state);
+                                },
+                                "刷新设备"
+                            }
+                            button {
+                                r#type: "button",
+                                onclick: move |_| logout(state),
+                                "退出登录"
+                            }
+                        }
+                    }
+                }
+            }
+            div { class: "vv-title-slot",
+                button {
+                    r#type: "button",
+                    class: "vv-title-btn",
+                    title: "更多",
+                    "aria-label": "更多",
+                    onclick: move |_| {
+                        let mut st = state.write();
+                        st.vv.more_menu_open = !st.vv.more_menu_open;
+                        st.vv.account_menu_open = false;
+                    },
+                    Icon { kind: IconKind::Menu, size: 16 }
+                    if update_ready {
+                        span { class: "vv-title-dot" }
+                    }
+                }
+                if more_open {
+                    div {
+                        class: "vv-title-dismiss",
+                        onclick: move |_| state.write().vv.more_menu_open = false,
+                    }
+                    div { class: "vv-more-pop",
+                        button {
+                            r#type: "button",
+                            onclick: move |_| lock_vv_client(state),
+                            Icon { kind: IconKind::Lock, size: 15 }
+                            span { "安全锁定" }
+                        }
+                        button {
+                            r#type: "button",
+                            onclick: move |_| open_more_page(state, VvMorePage::Help),
+                            Icon { kind: IconKind::MessageCircle, size: 15 }
+                            span { "帮助与反馈" }
+                        }
+                        button {
+                            r#type: "button",
+                            onclick: move |_| open_more_page(state, VvMorePage::Support),
+                            Icon { kind: IconKind::MessageCircle, size: 15 }
+                            span { "在线客服" }
+                        }
+                        button {
+                            r#type: "button",
+                            onclick: move |_| open_more_page(state, VvMorePage::AddDevice),
+                            Icon { kind: IconKind::Plus, size: 15 }
+                            span { "如何添加设备" }
+                        }
+                        button {
+                            r#type: "button",
+                            onclick: move |_| open_more_page(state, VvMorePage::About),
+                            Icon { kind: IconKind::CircleAlert, size: 15 }
+                            span { "关于" }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "vv-more-update",
+                            onclick: move |_| spawn_vv_check_update(state),
+                            Icon { kind: IconKind::ArrowUpRight, size: 15 }
+                            span { "检查更新" }
+                            if update_ready {
+                                em { "可更新" }
+                            }
+                        }
+                        if update_ready {
+                            p { class: "vv-more-note", "发现新版本 {update_version}" }
+                        }
+                        div { class: "vv-more-theme",
+                            span { "配色" }
+                            div { class: "vv-theme-seg", role: "tablist", "aria-label": "配色",
+                                button {
+                                    r#type: "button",
+                                    class: if theme_dark { "" } else { "is-active" },
+                                    role: "tab",
+                                    "aria-selected": !theme_dark,
+                                    onclick: move |_| set_shared_theme(state, false),
+                                    "浅色"
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: if theme_dark { "is-active" } else { "" },
+                                    role: "tab",
+                                    "aria-selected": theme_dark,
+                                    onclick: move |_| set_shared_theme(state, true),
+                                    "深色"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub(crate) fn VvOverlay(mut state: Signal<MatteUiState>) -> Element {
+    let locked = state.read().vv.client_locked;
+    let unlocking = state.read().vv.lock_unlocking;
+    let visible = state.read().vv.lock_password_visible;
+    let draft = state.read().vv.client_lock_draft.clone();
+    let setup_open = state.read().vv.lock_setup_open;
+    let lock_password = state.read().vv.lock_password.clone();
+    let lock_confirm = state.read().vv.lock_password_confirm.clone();
+    let email = mask_account(&state.read().vv.email);
+    let status = state.read().vv.lock_error.clone();
+    let page = state.read().vv.more_page;
+    let update_busy = state.read().update_busy;
+    let update_status = state.read().update_status.clone();
+    let update_version = state
+        .read()
+        .update_release
+        .as_ref()
+        .map(|release| release.version.clone());
+    let prepared = state.read().prepared_update.is_some();
+    let version = crate::settings::installed_version_label(&state.read().exe_path);
+    let vv_version = super::VV_REMOTE_VERSION;
+    rsx! {
+        if locked {
+            div { class: "vv-lock-screen",
+                div { class: "vv-lock-brand",
+                    VvRemoteMark { size: 28 }
+                    span { "VV远程" }
+                }
+                div { class: "vv-lock-hero",
+                    span { class: "vv-lock-shield",
+                        Icon { kind: IconKind::Lock, size: 42 }
+                    }
+                    if !unlocking {
+                        h1 { "客户端已锁定" }
+                        p { "防止客户端设置被修改，保障数据与使用安全" }
+                    }
+                }
+                if !email.is_empty() {
+                    p { class: "vv-lock-account", "{email}" }
+                }
+                if unlocking {
+                    div { class: "vv-lock-form",
+                        div { class: "vv-lock-field",
+                            input {
+                                id: "vv-client-unlock",
+                                r#type: if visible { "text" } else { "password" },
+                                placeholder: "锁定密码",
+                                value: "{draft}",
+                                autofocus: true,
+                                oninput: move |e| state.write().vv.client_lock_draft = e.value(),
+                                onkeydown: move |e| {
+                                    if e.key() == Key::Enter {
+                                        unlock_vv_client(state);
+                                    }
+                                },
+                            }
+                            button {
+                                r#type: "button",
+                                class: "vv-lock-eye",
+                                title: if visible { "隐藏密码" } else { "显示密码" },
+                                onclick: move |_| {
+                                    let mut st = state.write();
+                                    st.vv.lock_password_visible = !st.vv.lock_password_visible;
+                                },
+                                Icon { kind: if visible { IconKind::EyeOff } else { IconKind::Eye }, size: 16 }
+                            }
+                        }
+                        if !status.is_empty() {
+                            p { class: "vv-lock-error", "{status}" }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "vv-lock-primary",
+                            onclick: move |_| unlock_vv_client(state),
+                            "确定解锁"
+                        }
+                    }
+                } else {
+                    button {
+                        r#type: "button",
+                        class: "vv-lock-primary",
+                        onclick: move |_| {
+                            let mut st = state.write();
+                            st.vv.lock_unlocking = true;
+                            st.vv.client_lock_draft.clear();
+                            st.vv.lock_error.clear();
+                        },
+                        "立即解锁"
+                    }
+                }
+            }
+        } else if setup_open {
+            div {
+                class: "vv-more-mask",
+                onclick: move |_| {
+                    let mut st = state.write();
+                    st.vv.lock_setup_open = false;
+                    st.vv.lock_error.clear();
+                    st.vv.lock_password.clear();
+                    st.vv.lock_password_confirm.clear();
+                },
+                div {
+                    class: "vv-more-dialog",
+                    onclick: move |e| e.stop_propagation(),
+                    strong { "安全锁定" }
+                    p { "设置锁定密码后，客户端会立即锁定。之后需要这组密码才能继续使用。" }
+                    input {
+                        id: "vv-lock-setup-password",
+                        class: "vv-field",
+                        r#type: "password",
+                        placeholder: "锁定密码",
+                        value: "{lock_password}",
+                        oninput: move |e| state.write().vv.lock_password = e.value(),
+                    }
+                    input {
+                        id: "vv-lock-setup-confirm",
+                        class: "vv-field",
+                        r#type: "password",
+                        placeholder: "再次输入锁定密码",
+                        value: "{lock_confirm}",
+                        oninput: move |e| state.write().vv.lock_password_confirm = e.value(),
+                        onkeydown: move |e| {
+                            if e.key() == Key::Enter {
+                                submit_vv_lock_setup(state);
+                            }
+                        },
+                    }
+                    if !status.is_empty() {
+                        p { class: "vv-lock-error", "{status}" }
+                    }
+                    div { class: "vv-code-actions",
+                        button {
+                            r#type: "button",
+                            class: "vv-btn vv-btn-primary",
+                            onclick: move |_| submit_vv_lock_setup(state),
+                            "开启并锁定"
+                        }
+                        button {
+                            r#type: "button",
+                            class: "vv-btn",
+                            onclick: move |_| {
+                                let mut st = state.write();
+                                st.vv.lock_setup_open = false;
+                                st.vv.lock_error.clear();
+                                st.vv.lock_password.clear();
+                                st.vv.lock_password_confirm.clear();
+                            },
+                            "取消"
+                        }
+                    }
+                }
+            }
+        } else if let Some(page) = page {
+            div {
+                class: "vv-more-mask",
+                onclick: move |_| state.write().vv.more_page = None,
+                div {
+                    class: "vv-more-dialog",
+                    onclick: move |e| e.stop_propagation(),
+                    strong {
+                        match page {
+                            VvMorePage::About => "关于 VV远程",
+                            VvMorePage::Help => "帮助与反馈",
+                            VvMorePage::Support => "在线客服",
+                            VvMorePage::AddDevice => "如何添加设备",
+                            VvMorePage::Update => "检查更新",
+                        }
+                    }
+                    match page {
+                        VvMorePage::About => rsx! {
+                            p { "VV远程用于通过账号连接自己的电脑，也可以在开始协助页用设备 ID 接受远程协助。" }
+                            p { "VV远程基于 PiuLink 开发，感谢社区贡献。" }
+                            div { class: "vv-about-versions",
+                                p { "VV远程版本 {vv_version}" }
+                                p { "基于 PiuLink {version}" }
+                            }
+                        },
+                        VvMorePage::Help => rsx! {
+                            p { "连接失败时，先确认对方已开启允许他人远程协助，并核对设备 ID 和验证码。" }
+                            p { "验证码不区分大小写。临时验证码可以在开始协助页刷新。" }
+                            p { "本机问题可以到设置里查看网络、端口和串流服务状态。" }
+                        },
+                        VvMorePage::Support => rsx! {
+                            p { "在线客服暂未开通。" }
+                            p { "可以先查看帮助与反馈，或到设置中检查本机网络和串流服务。" }
+                        },
+                        VvMorePage::AddDevice => rsx! {
+                            p { "登录同一个账号后，账号下的电脑会出现在左侧设备列表中。" }
+                            p { "协助别人时，打开开始协助，输入对方的 9 位设备 ID，连接时再输入验证码。" }
+                            p { "让别人协助这台电脑时，打开允许他人远程协助，把本机设备 ID 和验证码发给对方。" }
+                        },
+                        VvMorePage::Update => rsx! {
+                            p { class: "vv-muted", "当前版本 {version}" }
+                            if !update_status.is_empty() {
+                                p { "{update_status}" }
+                            }
+                            if let Some(found) = update_version.clone() {
+                                p { "可更新到 {found}" }
+                            }
+                        },
+                    }
+                    div { class: "vv-code-actions",
+                        if page == VvMorePage::Update {
+                            button {
+                                r#type: "button",
+                                class: "vv-btn",
+                                disabled: update_busy,
+                                onclick: move |_| spawn_vv_check_update(state),
+                                if update_busy { "检查中…" } else { "重新检查" }
+                            }
+                            if update_version.is_some() || prepared {
+                                button {
+                                    r#type: "button",
+                                    class: "vv-btn vv-btn-primary",
+                                    disabled: update_busy,
+                                    onclick: move |_| spawn_vv_install_update(state),
+                                    if prepared { "立即安装" } else { "下载更新" }
+                                }
+                            }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "vv-btn",
+                            onclick: move |_| state.write().vv.more_page = None,
+                            "关闭"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn open_more_page(mut state: Signal<MatteUiState>, page: VvMorePage) {
+    let mut st = state.write();
+    st.vv.account_menu_open = false;
+    st.vv.more_menu_open = false;
+    st.vv.more_page = Some(page);
+}
+
+fn mask_account(account: &str) -> String {
+    let account = account.trim();
+    if account.is_empty() {
+        return String::new();
+    }
+    if let Some((name, domain)) = account.split_once('@') {
+        let first = name.chars().next().unwrap_or('*');
+        return format!("{first}***@{domain}");
+    }
+    let chars: Vec<char> = account.chars().collect();
+    if chars.len() <= 4 {
+        return "****".into();
+    }
+    let head: String = chars.iter().take(2).collect();
+    let tail: String = chars[chars.len() - 2..].iter().collect();
+    format!("{head}****{tail}")
+}
+
 fn open_favorite(mut state: Signal<MatteUiState>, id: String) {
     if let Some(target) = piu_target(&id) {
         select_piu_device(state, target.to_string());
@@ -2272,6 +2988,7 @@ pub(crate) const VV_REMOTE_CSS: &str = r#"
     min-height: 52px;
     background: #ffffff !important;
     border-bottom: 1px solid #e7edf3 !important;
+    z-index: 30;
 }
 #piulink-demo.is-vv-mode .v6-brand-btn {
     color: #1f2a37 !important;
@@ -2563,11 +3280,32 @@ pub(crate) const VV_REMOTE_CSS: &str = r#"
     color: #64748b;
     font-size: 12px;
 }
+#piulink-demo .vv-device-share {
+    display: flex;
+    align-items: flex-start;
+    gap: 56px;
+    flex-wrap: wrap;
+}
+#piulink-demo .vv-device-share-col {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+}
+#piulink-demo .vv-device-share-col.is-code {
+    flex: 1;
+}
+#piulink-demo .vv-device-share-label {
+    color: #8b95a1;
+    font-size: 13px;
+    line-height: 1.2;
+}
 #piulink-demo .vv-device-code {
     margin: 0;
-    font-size: 32px;
-    letter-spacing: 0.08em;
+    font-size: 28px;
+    letter-spacing: 0.06em;
     font-weight: 700;
+    line-height: 1.15;
     color: #1f2a37;
 }
 #piulink-demo .vv-device-code.is-pending {
@@ -2576,23 +3314,200 @@ pub(crate) const VV_REMOTE_CSS: &str = r#"
     font-weight: 500;
     color: #64748b;
 }
-#piulink-demo .vv-code-row {
+#piulink-demo .vv-code-line {
     display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 12px;
+    align-items: center;
+    gap: 8px;
+    min-height: 34px;
     flex-wrap: wrap;
 }
-#piulink-demo .vv-code-row small {
-    display: block;
-    color: #64748b;
-    font-size: 12px;
-    margin-bottom: 4px;
-}
 #piulink-demo .vv-assist-code {
-    font-size: 20px;
-    letter-spacing: 0.16em;
+    min-width: 7.2em;
+    font-size: 22px;
+    letter-spacing: 0.22em;
+    line-height: 1;
     color: #1f2a37;
+}
+#piulink-demo .vv-assist-code.is-visible {
+    letter-spacing: 0.12em;
+}
+#piulink-demo .vv-round-btn {
+    box-sizing: border-box;
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0;
+    border: 1px solid #e5e7eb;
+    border-radius: 50%;
+    background: #fff;
+    color: #64748b;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    cursor: pointer;
+}
+#piulink-demo .vv-round-btn:hover {
+    background: #f8fafc;
+    color: #334155;
+}
+#piulink-demo .vv-share-copy {
+    min-height: 32px;
+    padding: 0 14px;
+    border-radius: 8px;
+    border: 1px solid #d7dee7;
+    background: #fff;
+    color: #1f2a37;
+}
+#piulink-demo .vv-refresh-hint {
+    margin: 0;
+    color: #8b95a1;
+    font-size: 12px;
+    line-height: 1.3;
+}
+#piulink-demo .vv-refresh {
+    position: relative;
+    display: inline-flex;
+}
+#piulink-demo .vv-refresh-dismiss {
+    position: fixed;
+    inset: 0;
+    z-index: 8;
+}
+#piulink-demo .vv-refresh-pop,
+#piulink-demo .vv-refresh-fly {
+    position: absolute;
+    z-index: 9;
+    min-width: 168px;
+    padding: 6px;
+    border: 1px solid #e7edf3;
+    border-radius: 12px;
+    background: #fff;
+    box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+    display: flex;
+    flex-direction: column;
+}
+#piulink-demo .vv-refresh-pop {
+    top: calc(100% + 6px);
+    right: 0;
+}
+#piulink-demo .vv-refresh-parent {
+    position: relative;
+}
+#piulink-demo .vv-refresh-fly {
+    left: calc(100% + 4px);
+    top: 0;
+    min-width: 148px;
+}
+#piulink-demo .vv-refresh-pop button,
+#piulink-demo .vv-refresh-fly button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 36px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: #1f2a37;
+    text-align: left;
+    cursor: pointer;
+}
+#piulink-demo .vv-refresh-pop button span {
+    flex: 1;
+}
+#piulink-demo .vv-refresh-pop button:hover,
+#piulink-demo .vv-refresh-pop button.is-active,
+#piulink-demo .vv-refresh-fly button:hover,
+#piulink-demo .vv-refresh-fly button.is-active {
+    background: #f4f7fb;
+}
+#piulink-demo .vv-verify {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    width: fit-content;
+}
+#piulink-demo .vv-verify-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: #8b95a1;
+    font-size: 13px;
+    line-height: 1.2;
+    cursor: pointer;
+}
+#piulink-demo .vv-verify-dismiss {
+    position: fixed;
+    inset: 0;
+    z-index: 6;
+}
+#piulink-demo .vv-verify-pop {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    z-index: 7;
+    min-width: 188px;
+    padding: 6px;
+    border: 1px solid #e7edf3;
+    border-radius: 12px;
+    background: #fff;
+    box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+    display: flex;
+    flex-direction: column;
+}
+#piulink-demo .vv-verify-pop button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 36px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: #1f2a37;
+    text-align: left;
+    cursor: pointer;
+}
+#piulink-demo .vv-verify-pop button:hover,
+#piulink-demo .vv-verify-pop button.is-active {
+    background: #f4f7fb;
+}
+#piulink-demo .vv-verify-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #1f2a37;
+    flex: none;
+}
+#piulink-demo .vv-verify-dot.is-off {
+    background: transparent;
+}
+#piulink-demo .vv-custom-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+#piulink-demo .vv-custom-set {
+    color: #1f2a37;
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 32px;
+}
+#piulink-demo .vv-text-btn {
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: #2f6fed;
+    cursor: pointer;
 }
 #piulink-demo .vv-piu-share {
     display: flex;
@@ -2630,8 +3545,83 @@ pub(crate) const VV_REMOTE_CSS: &str = r#"
     gap: 8px;
 }
 #piulink-demo .vv-partner-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+#piulink-demo .vv-partner-id {
+    position: relative;
+    width: 168px;
+    flex: 0 0 168px;
+}
+#piulink-demo .vv-partner-id .vv-field {
+    width: 100%;
+    box-sizing: border-box;
+    padding-right: 34px;
+    letter-spacing: 0.04em;
+}
+#piulink-demo .vv-partner-clear {
+    position: absolute;
+    top: 50%;
+    right: 8px;
+    transform: translateY(-50%);
+    box-sizing: border-box;
+    width: 20px;
+    height: 20px;
+    min-width: 20px;
+    min-height: 20px;
+    max-width: 20px;
+    max-height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: #e2e8f0;
+    color: #64748b;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    line-height: 0;
+    cursor: pointer;
+}
+#piulink-demo .vv-partner-clear svg {
+    display: block;
+}
+#piulink-demo .vv-partner-clear:hover {
+    background: #cbd5e1;
+    color: #334155;
+}
+#piulink-demo .vv-partner-clear:active:not(:disabled) {
+    transform: translateY(-50%) scale(.96);
+}
+#piulink-demo .vv-code-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(15, 23, 42, 0.28);
+}
+#piulink-demo .vv-code-dialog {
+    width: min(360px, calc(100vw - 48px));
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 18px;
+    border-radius: 16px;
+    background: #fff;
+    box-shadow: 0 16px 40px rgba(15, 23, 42, 0.16);
+    box-sizing: border-box;
+}
+#piulink-demo .vv-code-dialog strong {
+    font-size: 16px;
+    color: #1f2a37;
+}
+#piulink-demo .vv-code-dialog .vv-muted { margin: 0; }
+#piulink-demo .vv-code-actions {
+    display: flex;
+    justify-content: flex-end;
     gap: 8px;
 }
 #piulink-demo .vv-dot {
@@ -3002,6 +3992,264 @@ pub(crate) const VV_REMOTE_CSS: &str = r#"
     font-size: 12px;
     text-align: center;
 }
+#piulink-demo .vv-title-actions {
+    position: absolute;
+    right: 124px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    z-index: 26;
+}
+#piulink-demo .vv-title-slot { position: relative; }
+#piulink-demo .vv-title-btn {
+    box-sizing: border-box;
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: #64748b;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    position: relative;
+}
+#piulink-demo .vv-title-btn:hover { background: #f3f6f9; color: #1f2a37; }
+#piulink-demo .vv-title-dot {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #ef4444;
+}
+#piulink-demo .vv-title-dismiss {
+    position: fixed;
+    inset: 0;
+    z-index: 27;
+}
+#piulink-demo .vv-account-pop,
+#piulink-demo .vv-more-pop {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    z-index: 28;
+    min-width: 220px;
+    padding: 8px;
+    border: 1px solid #e7edf3;
+    border-radius: 12px;
+    background: #fff;
+    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
+    display: flex;
+    flex-direction: column;
+}
+#piulink-demo .vv-account-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 8px 10px;
+}
+#piulink-demo .vv-account-avatar {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    background: #eef4ff;
+    color: #2f6fed;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+#piulink-demo .vv-account-head strong {
+    display: block;
+    max-width: 160px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: #1f2a37;
+    font-size: 14px;
+}
+#piulink-demo .vv-account-head small { color: #8b95a1; }
+#piulink-demo .vv-account-pop button,
+#piulink-demo .vv-more-pop button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 36px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: #1f2a37;
+    text-align: left;
+    cursor: pointer;
+}
+#piulink-demo .vv-account-pop button:hover,
+#piulink-demo .vv-more-pop button:hover { background: #f4f7fb; }
+#piulink-demo .vv-more-pop button span { flex: 1; }
+#piulink-demo .vv-more-pop em {
+    font-style: normal;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: #ef4444;
+    color: #fff;
+    font-size: 11px;
+}
+#piulink-demo .vv-more-note {
+    margin: 4px 10px 6px;
+    color: #8b95a1;
+    font-size: 12px;
+}
+#piulink-demo.is-client-locked #p-titlebar.v6-top {
+    position: relative;
+    z-index: 30;
+}
+#piulink-demo.is-client-locked .v6-brand-wrap,
+#piulink-demo.is-client-locked .v6-mainnav,
+#piulink-demo.is-client-locked .v6-topacts {
+    visibility: hidden;
+    pointer-events: none;
+}
+#piulink-demo .vv-lock-screen {
+    position: fixed;
+    inset: 0;
+    z-index: 24;
+    background: linear-gradient(180deg, #f4f8ff 0%, #ffffff 46%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 18px;
+    padding: 32px;
+    box-sizing: border-box;
+}
+#piulink-demo .vv-lock-brand {
+    position: absolute;
+    top: 16px;
+    left: 18px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: #1f2a37;
+    font-weight: 650;
+}
+#piulink-demo .vv-lock-hero {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    text-align: center;
+}
+#piulink-demo .vv-lock-shield {
+    width: 92px;
+    height: 92px;
+    border-radius: 28px;
+    background: #fff;
+    color: #2f6fed;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 10px 30px rgba(47, 111, 237, 0.12);
+}
+#piulink-demo .vv-lock-screen h1 {
+    margin: 8px 0 0;
+    font-size: 28px;
+    color: #1f2a37;
+}
+#piulink-demo .vv-lock-screen p { margin: 0; color: #64748b; }
+#piulink-demo .vv-lock-account {
+    margin-top: 28px !important;
+    font-size: 28px;
+    letter-spacing: 0.04em;
+    color: #1f2a37 !important;
+    font-weight: 700;
+}
+#piulink-demo .vv-lock-form {
+    width: min(420px, 100%);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+#piulink-demo .vv-lock-field {
+    display: flex;
+    align-items: center;
+    border-bottom: 1px solid #d7dee7;
+}
+#piulink-demo .vv-lock-field input {
+    flex: 1;
+    min-height: 42px;
+    border: 0;
+    background: transparent;
+    font-size: 18px;
+    letter-spacing: 0.18em;
+    outline: none;
+}
+#piulink-demo .vv-lock-field input::-ms-reveal,
+#piulink-demo .vv-lock-field input::-ms-clear {
+    display: none;
+    width: 0;
+    height: 0;
+}
+#piulink-demo .vv-lock-eye {
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+    min-height: 32px;
+    border: 0;
+    background: transparent;
+    color: #94a3b8;
+    cursor: pointer;
+}
+#piulink-demo .vv-lock-primary {
+    min-width: 280px;
+    min-height: 44px;
+    border: 0;
+    border-radius: 8px;
+    background: #2f6fed;
+    color: #fff;
+    font-size: 16px;
+    cursor: pointer;
+}
+#piulink-demo .vv-lock-error { color: #b42318 !important; }
+#piulink-demo .vv-more-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 23;
+    background: rgba(15, 23, 42, 0.28);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+#piulink-demo .vv-more-dialog {
+    width: min(420px, calc(100% - 48px));
+    padding: 20px;
+    border-radius: 16px;
+    background: #fff;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    box-shadow: 0 18px 40px rgba(15, 23, 42, 0.18);
+}
+#piulink-demo .vv-more-dialog strong { font-size: 18px; color: #1f2a37; }
+#piulink-demo .vv-more-dialog p { margin: 0; color: #334155; line-height: 1.5; }
+#piulink-demo .vv-about-versions {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 2px;
+}
+#piulink-demo .vv-about-versions p {
+    color: #64748b;
+    font-size: 13px;
+}
+#piulink-demo .vv-more-dialog .vv-field { width: 100%; box-sizing: border-box; }
 #piulink-demo .vv-subpage { height: 100%; display: flex; flex-direction: column; }
 #piulink-demo .vv-back {
     align-self: flex-start;
@@ -3011,4 +4259,204 @@ pub(crate) const VV_REMOTE_CSS: &str = r#"
     color: #2f6fed;
     cursor: pointer;
 }
+#piulink-demo .vv-more-theme {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 4px;
+    padding: 8px 10px 4px;
+    border-top: 1px solid #eef2f6;
+    color: #334155;
+    font-size: 13px;
+}
+#piulink-demo .vv-theme-seg {
+    display: inline-flex;
+    padding: 2px;
+    border-radius: 8px;
+    background: #f3f6f9;
+    border: 1px solid #e3eaf1;
+}
+#piulink-demo .vv-more-pop .vv-theme-seg button {
+    width: auto;
+    min-height: 26px;
+    padding: 0 10px;
+    border-radius: 6px;
+    color: #64748b;
+    font-size: 12px;
+    font-weight: 650;
+}
+#piulink-demo .vv-more-pop .vv-theme-seg button.is-active {
+    background: #fff;
+    color: #1f2a37;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+#piulink-demo[data-piu-theme="dark"].is-vv-mode #p-window,
+#piulink-demo[data-piu-theme="dark"].is-vv-mode #p-home,
+#piulink-demo[data-piu-theme="dark"] .vv-app,
+#piulink-demo[data-piu-theme="dark"] .vv-main {
+    background: #121820;
+    color: #e6edf5;
+}
+#piulink-demo[data-piu-theme="dark"].is-vv-mode #p-titlebar.v6-top {
+    background: #171e27 !important;
+    border-bottom-color: #2a3441 !important;
+}
+#piulink-demo[data-piu-theme="dark"].is-vv-mode .v6-brand-btn,
+#piulink-demo[data-piu-theme="dark"] .vv-login-brand h1,
+#piulink-demo[data-piu-theme="dark"] .vv-stage-head h1,
+#piulink-demo[data-piu-theme="dark"] .vv-settings h1,
+#piulink-demo[data-piu-theme="dark"] .vv-all h1,
+#piulink-demo[data-piu-theme="dark"] .vv-assist h1,
+#piulink-demo[data-piu-theme="dark"] .vv-device-code,
+#piulink-demo[data-piu-theme="dark"] .vv-assist-code,
+#piulink-demo[data-piu-theme="dark"] .vv-custom-set,
+#piulink-demo[data-piu-theme="dark"] .vv-set-copy strong,
+#piulink-demo[data-piu-theme="dark"] .vv-key-row,
+#piulink-demo[data-piu-theme="dark"] .vv-account-head strong,
+#piulink-demo[data-piu-theme="dark"] .vv-more-dialog strong,
+#piulink-demo[data-piu-theme="dark"] .vv-code-dialog strong,
+#piulink-demo[data-piu-theme="dark"] .vv-lock-screen h1,
+#piulink-demo[data-piu-theme="dark"] .vv-lock-brand,
+#piulink-demo[data-piu-theme="dark"] .vv-lock-account {
+    color: #e6edf5 !important;
+}
+#piulink-demo[data-piu-theme="dark"].is-vv-mode .v6-mode-seg,
+#piulink-demo[data-piu-theme="dark"] .vv-assist-seg,
+#piulink-demo[data-piu-theme="dark"] .vv-theme-seg {
+    background: #222b36;
+    border-color: #334155;
+}
+#piulink-demo[data-piu-theme="dark"].is-vv-mode .v6-mode-seg button.is-active,
+#piulink-demo[data-piu-theme="dark"] .vv-assist-seg button.is-active,
+#piulink-demo[data-piu-theme="dark"] .vv-more-pop .vv-theme-seg button.is-active {
+    background: #2c3846;
+    color: #f8fafc;
+}
+#piulink-demo[data-piu-theme="dark"] .vv-side {
+    background: #171e27;
+    border-right-color: #2a3441;
+}
+#piulink-demo[data-piu-theme="dark"] .vv-side-head,
+#piulink-demo[data-piu-theme="dark"] .vv-side-group,
+#piulink-demo[data-piu-theme="dark"] .vv-side-item,
+#piulink-demo[data-piu-theme="dark"] .vv-set-row,
+#piulink-demo[data-piu-theme="dark"] .vv-all-card,
+#piulink-demo[data-piu-theme="dark"] .vv-action,
+#piulink-demo[data-piu-theme="dark"] .vv-quick h2,
+#piulink-demo[data-piu-theme="dark"] .vv-more-dialog p,
+#piulink-demo[data-piu-theme="dark"] .vv-about-versions p,
+#piulink-demo[data-piu-theme="dark"] .vv-more-theme {
+    color: #d5dee8;
+}
+#piulink-demo[data-piu-theme="dark"] .vv-side-item.is-active {
+    background: #1d334d;
+    color: #93c5fd;
+}
+#piulink-demo[data-piu-theme="dark"] .vv-side-foot,
+#piulink-demo[data-piu-theme="dark"] .vv-assist-block + .vv-assist-block,
+#piulink-demo[data-piu-theme="dark"] .vv-set-tabs,
+#piulink-demo[data-piu-theme="dark"] .vv-more-theme {
+    border-color: #2a3441;
+}
+#piulink-demo[data-piu-theme="dark"] .vv-login-card,
+#piulink-demo[data-piu-theme="dark"] .vv-set-row,
+#piulink-demo[data-piu-theme="dark"] .vv-key-card,
+#piulink-demo[data-piu-theme="dark"] .vv-all-card,
+#piulink-demo[data-piu-theme="dark"] .vv-quick-card,
+#piulink-demo[data-piu-theme="dark"] .vv-account-pop,
+#piulink-demo[data-piu-theme="dark"] .vv-more-pop,
+#piulink-demo[data-piu-theme="dark"] .vv-refresh-pop,
+#piulink-demo[data-piu-theme="dark"] .vv-refresh-fly,
+#piulink-demo[data-piu-theme="dark"] .vv-verify-pop,
+#piulink-demo[data-piu-theme="dark"] .vv-more-dialog,
+#piulink-demo[data-piu-theme="dark"] .vv-code-dialog,
+#piulink-demo[data-piu-theme="dark"] .vv-round-btn,
+#piulink-demo[data-piu-theme="dark"] .vv-share-copy,
+#piulink-demo[data-piu-theme="dark"] .vv-qr-frame,
+#piulink-demo[data-piu-theme="dark"] .vv-qr-wait {
+    background: #1b232d;
+    border-color: #334155;
+    color: #e6edf5;
+}
+#piulink-demo[data-piu-theme="dark"] .vv-field,
+#piulink-demo[data-piu-theme="dark"] .vv-set-select,
+#piulink-demo[data-piu-theme="dark"] .vv-area,
+#piulink-demo[data-piu-theme="dark"] .vv-btn,
+#piulink-demo[data-piu-theme="dark"] .vv-invite,
+#piulink-demo[data-piu-theme="dark"] .vv-actions,
+#piulink-demo[data-piu-theme="dark"] .vv-preview.is-local,
+#piulink-demo[data-piu-theme="dark"] .vv-key-sub {
+    background: #222b36;
+    border-color: #334155;
+    color: #e6edf5;
+}
+#piulink-demo[data-piu-theme="dark"] .vv-btn-primary {
+    background: #2f6fed;
+    border-color: #2f6fed;
+    color: #fff;
+}
+#piulink-demo[data-piu-theme="dark"] .vv-muted,
+#piulink-demo[data-piu-theme="dark"] .vv-status,
+#piulink-demo[data-piu-theme="dark"] .vv-login-brand p,
+#piulink-demo[data-piu-theme="dark"] .vv-login-card label,
+#piulink-demo[data-piu-theme="dark"] .vv-side-empty,
+#piulink-demo[data-piu-theme="dark"] .vv-assist-toggle,
+#piulink-demo[data-piu-theme="dark"] .vv-assist-kicker,
+#piulink-demo[data-piu-theme="dark"] .vv-device-share-label,
+#piulink-demo[data-piu-theme="dark"] .vv-refresh-hint,
+#piulink-demo[data-piu-theme="dark"] .vv-verify-trigger,
+#piulink-demo[data-piu-theme="dark"] .vv-set-copy small,
+#piulink-demo[data-piu-theme="dark"] .vv-set-state,
+#piulink-demo[data-piu-theme="dark"] .vv-set-tab,
+#piulink-demo[data-piu-theme="dark"] .vv-banner,
+#piulink-demo[data-piu-theme="dark"] .vv-pill,
+#piulink-demo[data-piu-theme="dark"] .vv-preview.is-local p,
+#piulink-demo[data-piu-theme="dark"] .vv-all-card small,
+#piulink-demo[data-piu-theme="dark"] .vv-quick-card,
+#piulink-demo[data-piu-theme="dark"] .vv-key-note,
+#piulink-demo[data-piu-theme="dark"] .vv-account-head small,
+#piulink-demo[data-piu-theme="dark"] .vv-more-note,
+#piulink-demo[data-piu-theme="dark"] .vv-lock-screen p,
+#piulink-demo[data-piu-theme="dark"].is-vv-mode .p-icon-button,
+#piulink-demo[data-piu-theme="dark"] .vv-title-btn,
+#piulink-demo[data-piu-theme="dark"] .vv-icon-btn {
+    color: #9aabbd;
+}
+#piulink-demo[data-piu-theme="dark"] .vv-set-tab.is-active { color: #f8fafc; }
+#piulink-demo[data-piu-theme="dark"] .vv-pill { background: #2a3441; }
+#piulink-demo[data-piu-theme="dark"] .vv-account-pop button,
+#piulink-demo[data-piu-theme="dark"] .vv-more-pop button,
+#piulink-demo[data-piu-theme="dark"] .vv-refresh-pop button,
+#piulink-demo[data-piu-theme="dark"] .vv-refresh-fly button,
+#piulink-demo[data-piu-theme="dark"] .vv-verify-pop button {
+    color: #e6edf5;
+}
+#piulink-demo[data-piu-theme="dark"] .vv-account-pop button:hover,
+#piulink-demo[data-piu-theme="dark"] .vv-more-pop button:hover,
+#piulink-demo[data-piu-theme="dark"] .vv-refresh-pop button:hover,
+#piulink-demo[data-piu-theme="dark"] .vv-refresh-pop button.is-active,
+#piulink-demo[data-piu-theme="dark"] .vv-refresh-fly button:hover,
+#piulink-demo[data-piu-theme="dark"] .vv-refresh-fly button.is-active,
+#piulink-demo[data-piu-theme="dark"] .vv-verify-pop button:hover,
+#piulink-demo[data-piu-theme="dark"] .vv-verify-pop button.is-active,
+#piulink-demo[data-piu-theme="dark"] .vv-title-btn:hover,
+#piulink-demo[data-piu-theme="dark"] .vv-action:hover:not(:disabled),
+#piulink-demo[data-piu-theme="dark"] .vv-round-btn:hover {
+    background: #2a3441;
+    color: #f8fafc;
+}
+#piulink-demo[data-piu-theme="dark"] .vv-verify-dot { background: #e6edf5; }
+#piulink-demo[data-piu-theme="dark"] .vv-partner-clear { background: #334155; color: #cbd5e1; }
+#piulink-demo[data-piu-theme="dark"] .vv-keycap { background: #1d334d; }
+#piulink-demo[data-piu-theme="dark"] .vv-lock-screen {
+    background: linear-gradient(180deg, #152033 0%, #121820 46%);
+}
+#piulink-demo[data-piu-theme="dark"] .vv-lock-shield {
+    background: #1b232d;
+    box-shadow: none;
+}
+#piulink-demo[data-piu-theme="dark"] .vv-lock-field { border-bottom-color: #334155; }
+#piulink-demo[data-piu-theme="dark"] .vv-lock-field input { color: #e6edf5; }
+#piulink-demo[data-piu-theme="dark"] .vv-switch { background: #3b4756; }
 "#;

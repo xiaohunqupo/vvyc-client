@@ -28,7 +28,7 @@ use super::window::*;
 
 use super::app_events;
 use super::home::*;
-use super::vv_remote::{self, ModeSwitch, VvRemoteHome, VV_REMOTE_CSS};
+use super::vv_remote::{self, ModeSwitch, VvOverlay, VvRemoteHome, VvTitleActions, VV_REMOTE_CSS};
 
 fn start_window_resize(e: MouseEvent, direction: ResizeDirection) {
     e.stop_propagation();
@@ -135,18 +135,15 @@ pub(super) fn App() -> Element {
         NavDirection::Back => "back",
     };
     let vv_mode = s.vv.is_vv_remote();
-    let data_piu_theme = if vv_mode {
-        "light"
-    } else {
-        match s.matte_theme {
-            settings::MatteTheme::Light => "light",
-            settings::MatteTheme::Dark => "dark",
-            settings::MatteTheme::System => {
-                if settings::system_prefers_dark() {
-                    "dark"
-                } else {
-                    "light"
-                }
+    let client_locked = s.vv.client_locked;
+    let data_piu_theme = match s.matte_theme {
+        settings::MatteTheme::Light => "light",
+        settings::MatteTheme::Dark => "dark",
+        settings::MatteTheme::System => {
+            if settings::system_prefers_dark() {
+                "dark"
+            } else {
+                "light"
             }
         }
     };
@@ -183,14 +180,29 @@ pub(super) fn App() -> Element {
         style { "{VV_REMOTE_CSS}" }
         div {
             id: "piulink-demo",
-            class: if vv_mode { "{root_classes} is-vv-mode" } else { "{root_classes}" },
+            class: {
+                let mut classes = root_classes.clone();
+                if vv_mode {
+                    classes.push_str(" is-vv-mode");
+                }
+                if client_locked {
+                    classes.push_str(" is-client-locked");
+                }
+                classes
+            },
             "data-piu-theme": "{data_piu_theme}",
             tabindex: "-1",
             onclick: move |_| {
-                if state.read().menu_open || state.read().settings_menu_open {
+                if state.read().menu_open
+                    || state.read().settings_menu_open
+                    || state.read().vv.account_menu_open
+                    || state.read().vv.more_menu_open
+                {
                     let mut st = state.write();
                     st.menu_open = false;
                     st.settings_menu_open = false;
+                    st.vv.account_menu_open = false;
+                    st.vv.more_menu_open = false;
                 }
             },
             onkeydown: move |e| {
@@ -200,12 +212,21 @@ pub(super) fn App() -> Element {
                         return;
                     }
                     let has_modal = state.read().modal != ModalKind::None;
-                    let has_menu = state.read().menu_open || state.read().settings_menu_open;
+                    let has_menu = state.read().menu_open
+                        || state.read().settings_menu_open
+                        || state.read().vv.account_menu_open
+                        || state.read().vv.more_menu_open
+                        || state.read().vv.more_page.is_some()
+                        || state.read().vv.lock_setup_open;
                     let connecting = state.read().connecting;
                     if has_menu {
                         let mut st = state.write();
                         st.menu_open = false;
                         st.settings_menu_open = false;
+                        st.vv.account_menu_open = false;
+                        st.vv.more_menu_open = false;
+                        st.vv.more_page = None;
+                        st.vv.lock_setup_open = false;
                     } else if has_modal {
                         let current_modal = state.read().modal.clone();
                         if current_modal == ModalKind::AuthPrompt {
@@ -405,6 +426,9 @@ pub(super) fn App() -> Element {
                             }
                             }
                         }
+                        if vv_mode {
+                            VvTitleActions { state }
+                        }
                         div {
                             class: "v6-win-controls",
                             onmousedown: move |e| e.stop_propagation(),
@@ -507,6 +531,10 @@ pub(super) fn App() -> Element {
 
                     if (modal_open && !vv_mode) || vv_modal {
                         ModalOverlay { state }
+                    }
+
+                    if vv_mode || client_locked {
+                        VvOverlay { state }
                     }
 
                     if approval_pending {
