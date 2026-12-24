@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProductMode {
@@ -81,9 +82,16 @@ pub(crate) struct VvRemoteState {
     pub(crate) favorites: Vec<String>,
     pub(crate) user_picked: bool,
     pub(crate) settings_tab: VvSettingsTab,
-    pub(crate) settings_unlocked: bool,
     pub(crate) client_lock_enabled: bool,
+    pub(crate) client_lock_configured: bool,
     pub(crate) lock_expanded: bool,
+    pub(crate) lock_on_assist: bool,
+    pub(crate) lock_on_startup: bool,
+    pub(crate) lock_on_minimize: bool,
+    pub(crate) lock_setup_then_lock: bool,
+    pub(crate) lock_change_open: bool,
+    pub(crate) lock_disable_open: bool,
+    pub(crate) assist_lock_hold: bool,
     pub(crate) lock_password: String,
     pub(crate) lock_password_confirm: String,
     pub(crate) lock_current: String,
@@ -118,6 +126,12 @@ pub(crate) struct VvRemoteState {
     pub(crate) client_lock_draft: String,
     pub(crate) lock_setup_open: bool,
     pub(crate) lock_error: String,
+    pub(crate) lock_fail_count: u32,
+    pub(crate) lock_account_offer: bool,
+    pub(crate) lock_account_mode: bool,
+    pub(crate) lock_account_draft: String,
+    pub(crate) lock_account_visible: bool,
+    pub(crate) lock_account_busy: bool,
 }
 
 impl VvRemoteState {
@@ -142,9 +156,16 @@ impl VvRemoteState {
             favorites: load_favorites(),
             user_picked: false,
             settings_tab: VvSettingsTab::General,
-            settings_unlocked: !client_lock_enabled(),
             client_lock_enabled: client_lock_enabled(),
-            lock_expanded: false,
+            client_lock_configured: client_lock_configured(),
+            lock_expanded: client_lock_enabled(),
+            lock_on_assist: client_lock_prefs().lock_on_assist,
+            lock_on_startup: client_lock_prefs().lock_on_startup,
+            lock_on_minimize: client_lock_prefs().lock_on_minimize,
+            lock_setup_then_lock: false,
+            lock_change_open: false,
+            lock_disable_open: false,
+            assist_lock_hold: false,
             lock_password: String::new(),
             lock_password_confirm: String::new(),
             lock_current: String::new(),
@@ -173,12 +194,18 @@ impl VvRemoteState {
             account_menu_open: false,
             more_menu_open: false,
             more_page: None,
-            client_locked: client_lock_enabled(),
+            client_locked: client_lock_enabled() && client_lock_prefs().lock_on_startup,
             lock_unlocking: false,
             lock_password_visible: false,
             client_lock_draft: String::new(),
             lock_setup_open: false,
             lock_error: String::new(),
+            lock_fail_count: unlock_fail_count(),
+            lock_account_offer: unlock_fail_count() >= 3,
+            lock_account_mode: false,
+            lock_account_draft: String::new(),
+            lock_account_visible: false,
+            lock_account_busy: false,
         }
     }
 
@@ -270,25 +297,203 @@ fn save_favorites(favorites: &[String]) {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct ClientLockFile {
     enabled: bool,
     salt: String,
     hash: String,
+    #[serde(default = "default_true")]
+    lock_on_assist: bool,
+    #[serde(default)]
+    lock_on_startup: bool,
+    #[serde(default)]
+    lock_on_minimize: bool,
+    #[serde(default)]
+    unlock_failures: u32,
+    #[serde(default)]
+    unlock_retry_at: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ClientLockPrefs {
+    pub(crate) lock_on_assist: bool,
+    pub(crate) lock_on_startup: bool,
+    pub(crate) lock_on_minimize: bool,
 }
 
 fn client_lock_path() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("VVYC").join("client-lock.json"))
 }
 
-fn load_client_lock() -> Option<ClientLockFile> {
+fn lock_cache() -> &'static Mutex<Option<ClientLockFile>> {
+    static CACHE: OnceLock<Mutex<Option<ClientLockFile>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn read_json_lock() -> Option<ClientLockFile> {
     client_lock_path()
         .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|text| serde_json::from_str(&text).ok())
 }
 
+fn lock_secret_eq(left: &ClientLockFile, right: &ClientLockFile) -> bool {
+    left.enabled == right.enabled
+        && left.salt == right.salt
+        && left.hash == right.hash
+        && left.lock_on_assist == right.lock_on_assist
+        && left.lock_on_startup == right.lock_on_startup
+        && left.lock_on_minimize == right.lock_on_minimize
+}
+
+fn merge_lock_failures(trusted: &ClientLockFile, other: &ClientLockFile) -> ClientLockFile {
+    let mut merged = trusted.clone();
+    merged.unlock_failures = trusted.unlock_failures.max(other.unlock_failures);
+    merged.unlock_retry_at = trusted.unlock_retry_at.max(other.unlock_retry_at);
+    merged
+}
+
+fn bootstrap_client_lock() -> Option<ClientLockFile> {
+    let sealed = read_sealed_lock();
+    let json = read_json_lock();
+    match (sealed, json) {
+        (Some(seal), Some(json)) if lock_secret_eq(&seal, &json) => {
+            Some(merge_lock_failures(&seal, &json))
+        }
+        (Some(seal), _) => Some(seal),
+        (None, Some(json)) => Some(json),
+        (None, None) => None,
+    }
+}
+
+fn load_client_lock() -> Option<ClientLockFile> {
+    reconcile_client_lock();
+    lock_cache()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone()
+}
+
+pub(crate) fn reconcile_client_lock() {
+    let mut cache = lock_cache().lock().unwrap_or_else(|err| err.into_inner());
+    if cache.is_none() {
+        *cache = bootstrap_client_lock();
+    }
+    let Some(trusted) = cache.clone() else {
+        return;
+    };
+    let json = read_json_lock();
+    let restored = match json {
+        Some(disk) if lock_secret_eq(&disk, &trusted) => merge_lock_failures(&trusted, &disk),
+        _ => trusted,
+    };
+    let json_ok = read_json_lock().is_some_and(|disk| {
+        lock_secret_eq(&disk, &restored)
+            && disk.unlock_failures == restored.unlock_failures
+            && disk.unlock_retry_at == restored.unlock_retry_at
+    });
+    let seal_ok = read_sealed_lock().is_some_and(|seal| lock_secret_eq(&seal, &restored));
+    if !json_ok || !seal_ok {
+        let _ = write_lock_stores(&restored);
+    }
+    *cache = Some(restored);
+}
+
+pub(crate) fn persist_client_lock_on_exit() {
+    reconcile_client_lock();
+    if let Some(lock) = lock_cache()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone()
+    {
+        let _ = write_lock_stores(&lock);
+    }
+}
+
 pub(crate) fn client_lock_enabled() -> bool {
     load_client_lock().is_some_and(|lock| lock.enabled && !lock.hash.is_empty())
+}
+
+pub(crate) fn client_lock_configured() -> bool {
+    load_client_lock().is_some_and(|lock| !lock.hash.is_empty())
+}
+
+pub(crate) fn client_lock_prefs() -> ClientLockPrefs {
+    let lock = load_client_lock();
+    ClientLockPrefs {
+        lock_on_assist: lock.as_ref().map(|item| item.lock_on_assist).unwrap_or(true),
+        lock_on_startup: lock.as_ref().is_some_and(|item| item.lock_on_startup),
+        lock_on_minimize: lock.as_ref().is_some_and(|item| item.lock_on_minimize),
+    }
+}
+
+fn lock_file_or_default() -> ClientLockFile {
+    load_client_lock().unwrap_or(ClientLockFile {
+        enabled: false,
+        salt: String::new(),
+        hash: String::new(),
+        lock_on_assist: true,
+        lock_on_startup: false,
+        lock_on_minimize: false,
+        unlock_failures: 0,
+        unlock_retry_at: 0,
+    })
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_secs())
+        .unwrap_or(0)
+}
+
+pub(crate) fn unlock_fail_count() -> u32 {
+    load_client_lock().map(|lock| lock.unlock_failures).unwrap_or(0)
+}
+
+pub(crate) fn unlock_retry_remaining() -> u64 {
+    let retry_at = load_client_lock().map(|lock| lock.unlock_retry_at).unwrap_or(0);
+    retry_at.saturating_sub(now_secs())
+}
+
+pub(crate) fn record_unlock_failure() -> u32 {
+    let mut lock = lock_file_or_default();
+    lock.unlock_failures = lock.unlock_failures.saturating_add(1);
+    let wait = if lock.unlock_failures >= 3 { 8 } else { 2 };
+    lock.unlock_retry_at = now_secs().saturating_add(wait);
+    let failures = lock.unlock_failures;
+    let _ = write_client_lock(&lock);
+    failures
+}
+
+pub(crate) fn clear_unlock_failures() {
+    let mut lock = lock_file_or_default();
+    if lock.unlock_failures == 0 && lock.unlock_retry_at == 0 {
+        return;
+    }
+    lock.unlock_failures = 0;
+    lock.unlock_retry_at = 0;
+    let _ = write_client_lock(&lock);
+}
+
+pub(crate) fn save_client_lock_prefs(prefs: ClientLockPrefs) -> Result<(), String> {
+    let mut lock = lock_file_or_default();
+    lock.lock_on_assist = prefs.lock_on_assist;
+    lock.lock_on_startup = prefs.lock_on_startup;
+    lock.lock_on_minimize = prefs.lock_on_minimize;
+    write_client_lock(&lock)
+}
+
+pub(crate) fn set_client_lock_enabled(enabled: bool) -> Result<(), String> {
+    let mut lock = lock_file_or_default();
+    if lock.hash.is_empty() {
+        return Err("请先设置安全密码。".into());
+    }
+    lock.enabled = enabled;
+    write_client_lock(&lock)
 }
 
 fn hash_lock_password(salt: &str, password: &str) -> String {
@@ -307,12 +512,210 @@ fn hash_lock_password(salt: &str, password: &str) -> String {
 }
 
 fn write_client_lock(lock: &ClientLockFile) -> Result<(), String> {
+    write_lock_stores(lock)?;
+    *lock_cache().lock().unwrap_or_else(|err| err.into_inner()) = Some(lock.clone());
+    Ok(())
+}
+
+fn write_lock_stores(lock: &ClientLockFile) -> Result<(), String> {
     let path = client_lock_path().ok_or_else(|| "无法定位本地配置目录。".to_string())?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }
     let text = serde_json::to_string_pretty(lock).map_err(|err| err.to_string())?;
-    std::fs::write(path, text).map_err(|err| err.to_string())
+    std::fs::write(&path, &text).map_err(|err| err.to_string())?;
+    let sealed = seal_lock_bytes(text.as_bytes())?;
+    let seal_path = path.with_file_name("client-lock.seal");
+    std::fs::write(seal_path, &sealed).map_err(|err| err.to_string())?;
+    let _ = write_registry_seal(&sealed);
+    Ok(())
+}
+
+fn client_lock_seal_path() -> Option<PathBuf> {
+    client_lock_path().map(|path| path.with_file_name("client-lock.seal"))
+}
+
+fn read_sealed_lock() -> Option<ClientLockFile> {
+    let candidates = [
+        client_lock_seal_path().and_then(|path| std::fs::read(path).ok()),
+        read_registry_seal(),
+    ];
+    for bytes in candidates.into_iter().flatten() {
+        let Ok(plain) = unseal_lock_bytes(&bytes) else {
+            continue;
+        };
+        if let Ok(lock) = serde_json::from_slice(&plain) {
+            return Some(lock);
+        }
+    }
+    None
+}
+
+const LOCK_SEAL_ENTROPY: &[u8] = b"VVYC/client-lock/1";
+const LOCK_REGISTRY_KEY: &str = r"Software\VVYC\Windows";
+const LOCK_REGISTRY_VALUE: &str = "ClientLockSeal";
+
+fn seal_lock_bytes(plain: &[u8]) -> Result<Vec<u8>, String> {
+    dpapi_lock(plain, true)
+}
+
+fn unseal_lock_bytes(sealed: &[u8]) -> Result<Vec<u8>, String> {
+    dpapi_lock(sealed, false)
+}
+
+fn dpapi_lock(bytes: &[u8], protect: bool) -> Result<Vec<u8>, String> {
+    use std::ptr::null;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{
+        CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+    if bytes.is_empty() || bytes.len() > 16 * 1024 {
+        return Err("锁定配置长度无效。".into());
+    }
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: bytes.len() as u32,
+        pbData: bytes.as_ptr().cast_mut(),
+    };
+    let entropy = CRYPT_INTEGER_BLOB {
+        cbData: LOCK_SEAL_ENTROPY.len() as u32,
+        pbData: LOCK_SEAL_ENTROPY.as_ptr().cast_mut(),
+    };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    let ok = unsafe {
+        if protect {
+            CryptProtectData(
+                &input,
+                null(),
+                &entropy,
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        } else {
+            CryptUnprotectData(
+                &input,
+                std::ptr::null_mut(),
+                &entropy,
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        }
+    };
+    if ok == 0 || output.pbData.is_null() {
+        return Err("锁定配置加密封失败。".into());
+    }
+    let sealed = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
+    unsafe {
+        LocalFree(output.pbData.cast());
+    }
+    Ok(sealed)
+}
+
+fn wide_lock(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn write_registry_seal(sealed: &[u8]) -> Result<(), String> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE,
+        REG_BINARY, REG_OPTION_NON_VOLATILE,
+    };
+    let path = wide_lock(LOCK_REGISTRY_KEY);
+    let name = wide_lock(LOCK_REGISTRY_VALUE);
+    let mut key: HKEY = null_mut();
+    let created = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            path.as_ptr(),
+            0,
+            null_mut(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            null(),
+            &mut key,
+            null_mut(),
+        )
+    };
+    if created != ERROR_SUCCESS || key.is_null() {
+        return Err("无法保存锁定配置。".into());
+    }
+    let written = unsafe {
+        RegSetValueExW(
+            key,
+            name.as_ptr(),
+            0,
+            REG_BINARY,
+            sealed.as_ptr(),
+            sealed.len() as u32,
+        )
+    };
+    unsafe {
+        RegCloseKey(key);
+    }
+    if written == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err("无法保存锁定配置。".into())
+    }
+}
+
+fn read_registry_seal() -> Option<Vec<u8>> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_BINARY,
+    };
+    let path = wide_lock(LOCK_REGISTRY_KEY);
+    let name = wide_lock(LOCK_REGISTRY_VALUE);
+    let mut key: HKEY = null_mut();
+    let opened = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_READ, &mut key) };
+    if opened != ERROR_SUCCESS || key.is_null() {
+        return None;
+    }
+    let mut bytes = 0u32;
+    let sized = unsafe {
+        RegGetValueW(
+            key,
+            null(),
+            name.as_ptr(),
+            RRF_RT_REG_BINARY,
+            null_mut(),
+            null_mut(),
+            &mut bytes,
+        )
+    };
+    if sized != ERROR_SUCCESS || bytes == 0 || bytes > 32 * 1024 {
+        unsafe {
+            RegCloseKey(key);
+        }
+        return None;
+    }
+    let mut buf = vec![0u8; bytes as usize];
+    let read = unsafe {
+        RegGetValueW(
+            key,
+            null(),
+            name.as_ptr(),
+            RRF_RT_REG_BINARY,
+            null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    unsafe {
+        RegCloseKey(key);
+    }
+    if read == ERROR_SUCCESS {
+        buf.truncate(bytes as usize);
+        Some(buf)
+    } else {
+        None
+    }
 }
 
 pub(crate) fn verify_client_lock(password: &str) -> bool {
@@ -329,26 +732,32 @@ pub(crate) fn enable_client_lock(password: &str, confirm: &str) -> Result<(), St
         return Err("两次输入的锁定密码不一致。".into());
     }
     let salt = uuid::Uuid::new_v4().to_string();
-    write_client_lock(&ClientLockFile {
-        enabled: true,
-        hash: hash_lock_password(&salt, password),
-        salt,
-    })
+    let mut lock = lock_file_or_default();
+    if lock.hash.is_empty() {
+        lock.enabled = true;
+    }
+    lock.hash = hash_lock_password(&salt, password);
+    lock.salt = salt;
+    write_client_lock(&lock)
 }
 
 pub(crate) fn disable_client_lock(password: &str) -> Result<(), String> {
-    if !verify_client_lock(password) {
+    if !client_lock_configured() {
+        return Err("还没有设置安全密码。".into());
+    }
+    let lock = lock_file_or_default();
+    if hash_lock_password(&lock.salt, password) != lock.hash {
         return Err("锁定密码不正确。".into());
     }
-    write_client_lock(&ClientLockFile {
-        enabled: false,
-        salt: String::new(),
-        hash: String::new(),
-    })
+    set_client_lock_enabled(false)
 }
 
 pub(crate) fn change_client_lock(current: &str, password: &str, confirm: &str) -> Result<(), String> {
-    if !verify_client_lock(current) {
+    if !client_lock_configured() {
+        return Err("还没有设置安全密码。".into());
+    }
+    let lock = lock_file_or_default();
+    if hash_lock_password(&lock.salt, current) != lock.hash {
         return Err("当前锁定密码不正确。".into());
     }
     enable_client_lock(password, confirm)

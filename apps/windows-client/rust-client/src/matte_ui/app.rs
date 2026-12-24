@@ -2,7 +2,7 @@ use dioxus::desktop::tao::platform::windows::WindowExtWindows;
 use dioxus::desktop::tao::window::ResizeDirection;
 use dioxus::desktop::window;
 use dioxus::html::input_data::MouseButton;
-use windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow;
+use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, ShowWindow};
 use dioxus::prelude::*;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -66,9 +66,21 @@ pub(super) fn App() -> Element {
         }
         install_activation_handler(current_hwnd(), tx_hook.clone());
         spawn_load_devices(state);
+        vv_remote::ensure_presence_loop(state);
         if crate::vvyc::load_session().is_some() {
             vv_remote::spawn_account_sync(state);
         }
+        spawn(async move {
+            let mut was_minimized = false;
+            loop {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                let minimized = unsafe { IsIconic(current_hwnd()) != 0 };
+                if minimized && !was_minimized {
+                    vv_remote::handle_event(state, vv_remote::VvRemoteEvent::WindowMinimized);
+                }
+                was_minimized = minimized;
+            }
+        });
         if open_host_on_start {
             spawn_load_authorized_devices(state);
             spawn_load_host_languages(state);
@@ -473,6 +485,7 @@ pub(super) fn App() -> Element {
                                         state.write().cancel_active_work();
                                         state.write().stop_receiver();
                                         state.write().disconnect_ssh();
+                                        crate::matte_ui::persist_client_lock_on_exit();
                                         window().close();
                                     }
                                 },

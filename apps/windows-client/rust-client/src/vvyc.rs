@@ -119,6 +119,19 @@ pub fn default_server() -> String {
         .unwrap_or_else(configured_server)
 }
 
+pub fn verify_account_password(server: &str, email: &str, password: &str) -> Result<(), String> {
+    if email.trim().is_empty() || password.is_empty() {
+        return Err("请填写账号密码。".into());
+    }
+    let _: AuthReply = post_json(
+        server,
+        "/v1/auth/login",
+        None,
+        &serde_json::json!({ "email": email, "password": password }),
+    )?;
+    Ok(())
+}
+
 pub fn authenticate(server: &str, email: &str, password: &str, register: bool) -> Result<Session, String> {
     if email.trim().is_empty() || password.is_empty() {
         return Err("请填写邮箱和密码。".into());

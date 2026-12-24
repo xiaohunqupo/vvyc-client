@@ -108,6 +108,7 @@ pub(crate) fn show_main_window(open_host: bool) {
 }
 
 fn close_main_window() {
+    crate::matte_ui::persist_client_lock_on_exit();
     EXIT_REQUESTED.store(true, Ordering::Release);
     let raw = TRAY_HWND.swap(0, Ordering::AcqRel);
     if raw != 0 {
@@ -127,9 +128,11 @@ fn close_main_window() {
             .name("piulink-exit-watchdog".into())
             .spawn(|| {
                 thread::sleep(std::time::Duration::from_millis(2500));
+                crate::matte_ui::persist_client_lock_on_exit();
                 std::process::exit(0);
             });
     } else {
+        crate::matte_ui::persist_client_lock_on_exit();
         std::process::exit(0);
     }
 }

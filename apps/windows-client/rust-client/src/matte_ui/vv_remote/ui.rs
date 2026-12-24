@@ -9,7 +9,7 @@ use super::actions::{
     cancel_custom_assist_code, choose_assist_verify_mode, save_custom_assist_code,
     lock_vv_client, set_assist_refresh_policy, spawn_publish_self, spawn_reveal_host_password,
     spawn_refresh_network, spawn_rotate_assist_code, spawn_vv_check_update, spawn_vv_install_update,
-    submit_vv_lock_setup, unlock_vv_client,
+    submit_vv_lock_setup, unlock_vv_client, unlock_vv_with_account,
     spawn_rotate_piu_invite, spawn_save_client_port, spawn_save_engine_network,
     spawn_save_host_port, spawn_save_rendezvous, spawn_set_assist_access, spawn_set_lan_stealth,
     spawn_set_host_password, spawn_set_public_access, spawn_shared_autostart,
@@ -114,12 +114,12 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
     let has_password = s.local_host.has_password;
     let public_enabled = s.local_host.public_enabled;
     let settings_tab = s.vv.settings_tab;
-    let settings_unlocked = s.vv.settings_unlocked;
     let client_lock_enabled = s.vv.client_lock_enabled;
+    let client_lock_configured = s.vv.client_lock_configured;
     let lock_expanded = s.vv.lock_expanded;
-    let lock_password = s.vv.lock_password.clone();
-    let lock_password_confirm = s.vv.lock_password_confirm.clone();
-    let lock_current = s.vv.lock_current.clone();
+    let lock_on_assist = s.vv.lock_on_assist;
+    let lock_on_startup = s.vv.lock_on_startup;
+    let lock_on_minimize = s.vv.lock_on_minimize;
     let host_password_current = s.vv.host_password_current.clone();
     let host_password_new = s.vv.host_password_new.clone();
     let revealed_password = s.vv.revealed_password.clone();
@@ -406,9 +406,7 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                             p { class: "vv-banner", "{status}" }
                         }
                         if pane == VvPane::Settings {
-                            if client_lock_enabled && !settings_unlocked {
-                                VvSettingsUnlock { state, lock_current }
-                            } else if settings_tab == VvSettingsTab::Keyboard {
+                            if settings_tab == VvSettingsTab::Keyboard {
                                 VvKeyboardSettings { state }
                             } else if settings_tab == VvSettingsTab::Network {
                                 VvNetworkSettings {
@@ -446,10 +444,11 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                     share_clipboard,
                                     virtual_file_drag,
                                     client_lock_enabled,
+                                    client_lock_configured,
                                     lock_expanded,
-                                    lock_password,
-                                    lock_password_confirm,
-                                    lock_current,
+                                    lock_on_assist,
+                                    lock_on_startup,
+                                    lock_on_minimize,
                                     host_password_current,
                                     host_password_new,
                                     revealed_password,
@@ -1578,51 +1577,6 @@ fn VvSettingsTabs(mut state: Signal<MatteUiState>, active: VvSettingsTab) -> Ele
 }
 
 #[component]
-fn VvSettingsUnlock(mut state: Signal<MatteUiState>, lock_current: String) -> Element {
-    rsx! {
-        div { class: "vv-settings",
-            h1 { "设置" }
-            div { class: "vv-set-card",
-                div { class: "vv-set-row is-stack",
-                    Icon { kind: IconKind::Shield, size: 18 }
-                    div { class: "vv-set-copy",
-                        strong { "客户端已锁定" }
-                        small { "输入锁定密码后才能查看和修改设置" }
-                        input {
-                            id: "vv-lock-unlock",
-                            class: "vv-field",
-                            r#type: "password",
-                            placeholder: "锁定密码",
-                            value: "{lock_current}",
-                            oninput: move |e| state.write().vv.lock_current = e.value(),
-                        }
-                    }
-                }
-                button {
-                    r#type: "button",
-                    class: "vv-btn vv-btn-primary",
-                    onclick: move |_| {
-                        spawn(async move {
-                            let fallback = state.read().vv.lock_current.clone();
-                            let password = read_dom_field("vv-lock-unlock", fallback).await;
-                            if super::state::verify_client_lock(&password) {
-                                let mut st = state.write();
-                                st.vv.settings_unlocked = true;
-                                st.vv.lock_current.clear();
-                                st.vv.status.clear();
-                            } else {
-                                state.write().vv.status = "锁定密码不正确。".into();
-                            }
-                        });
-                    },
-                    "解锁"
-                }
-            }
-        }
-    }
-}
-
-#[component]
 fn VvSecuritySettings(
     mut state: Signal<MatteUiState>,
     busy: bool,
@@ -1634,10 +1588,11 @@ fn VvSecuritySettings(
     share_clipboard: bool,
     virtual_file_drag: bool,
     client_lock_enabled: bool,
+    client_lock_configured: bool,
     lock_expanded: bool,
-    lock_password: String,
-    lock_password_confirm: String,
-    lock_current: String,
+    lock_on_assist: bool,
+    lock_on_startup: bool,
+    lock_on_minimize: bool,
     host_password_current: String,
     host_password_new: String,
     revealed_password: String,
@@ -1761,129 +1716,127 @@ fn VvSecuritySettings(
                         },
                     }
                 }
-                div { class: "vv-set-row is-stack",
+                div { class: if lock_expanded { "vv-lock-card is-open" } else { "vv-lock-card" },
+                div { class: "vv-set-row",
                     Icon { kind: IconKind::Shield, size: 18 }
                     div { class: "vv-set-copy",
-                        strong { "客户端锁定" }
-                        small { "防止客户端设置被修改" }
-                        div { class: "vv-lock-head",
-                            span { class: "vv-set-state", if client_lock_enabled { "开" } else { "关" } }
-                            input {
-                                class: "vv-switch",
-                                r#type: "checkbox",
-                                checked: client_lock_enabled,
-                                onchange: move |e| {
-                                    let mut st = state.write();
-                                    st.vv.lock_expanded = true;
-                                    if !e.checked() {
-                                        st.vv.status = "关闭锁定前请输入当前锁定密码。".into();
+                        strong { "安全锁定" }
+                        small { "防止客户端设置被修改，保障数据与使用安全" }
+                    }
+                    span { class: "vv-set-state", if client_lock_enabled { "开" } else { "关" } }
+                    input {
+                        class: "vv-switch",
+                        r#type: "checkbox",
+                        checked: client_lock_enabled,
+                        onchange: move |e| {
+                            let enabled = e.checked();
+                            let mut st = state.write();
+                            st.vv.lock_expanded = true;
+                            if enabled {
+                                if st.vv.client_lock_configured {
+                                    match super::state::set_client_lock_enabled(true) {
+                                        Ok(()) => {
+                                            st.vv.client_lock_enabled = true;
+                                            st.vv.status.clear();
+                                        }
+                                        Err(err) => st.vv.status = err,
                                     }
-                                },
+                                } else {
+                                    st.vv.lock_setup_open = true;
+                                    st.vv.lock_setup_then_lock = false;
+                                    st.vv.lock_password.clear();
+                                    st.vv.lock_password_confirm.clear();
+                                    st.vv.lock_error.clear();
+                                }
+                            } else if st.vv.client_lock_configured {
+                                st.vv.lock_disable_open = true;
+                                st.vv.lock_current.clear();
+                                st.vv.lock_error.clear();
                             }
-                            button {
-                                r#type: "button",
-                                class: "vv-icon-btn",
-                                onclick: move |_| {
-                                    let mut st = state.write();
-                                    st.vv.lock_expanded = !st.vv.lock_expanded;
-                                },
-                                Icon { kind: if lock_expanded { IconKind::ChevronDown } else { IconKind::ChevronRight }, size: 16 }
-                            }
+                        },
+                    }
+                    button {
+                        r#type: "button",
+                        class: "vv-icon-btn",
+                        onclick: move |_| {
+                            let mut st = state.write();
+                            st.vv.lock_expanded = !st.vv.lock_expanded;
+                        },
+                        Icon { kind: if lock_expanded { IconKind::ChevronDown } else { IconKind::ChevronRight }, size: 16 }
+                    }
+                }
+                if lock_expanded {
+                    div { class: "vv-lock-details",
+                    div { class: "vv-set-row",
+                        div { class: "vv-set-copy",
+                            strong { "安全密码" }
                         }
-                        if lock_expanded {
-                            if client_lock_enabled {
-                                input {
-                                    id: "vv-lock-current",
-                                    class: "vv-field",
-                                    r#type: "password",
-                                    placeholder: "当前锁定密码",
-                                    value: "{lock_current}",
-                                    oninput: move |e| state.write().vv.lock_current = e.value(),
+                        if client_lock_configured {
+                            span { class: "vv-lock-set", "已设置" }
+                        } else {
+                            span { class: "vv-set-state", "未设置" }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "vv-btn",
+                            onclick: move |_| {
+                                let mut st = state.write();
+                                st.vv.lock_error.clear();
+                                st.vv.lock_password.clear();
+                                st.vv.lock_password_confirm.clear();
+                                st.vv.lock_current.clear();
+                                if st.vv.client_lock_configured {
+                                    st.vv.lock_change_open = true;
+                                } else {
+                                    st.vv.lock_setup_open = true;
+                                    st.vv.lock_setup_then_lock = false;
                                 }
-                            }
-                            input {
-                                id: "vv-lock-password",
-                                class: "vv-field",
-                                r#type: "password",
-                                placeholder: if client_lock_enabled { "新的锁定密码" } else { "设置锁定密码" },
-                                value: "{lock_password}",
-                                oninput: move |e| state.write().vv.lock_password = e.value(),
-                            }
-                            input {
-                                id: "vv-lock-password-confirm",
-                                class: "vv-field",
-                                r#type: "password",
-                                placeholder: "再次输入锁定密码",
-                                value: "{lock_password_confirm}",
-                                oninput: move |e| state.write().vv.lock_password_confirm = e.value(),
-                            }
-                            div { class: "vv-assist-actions",
-                                button {
-                                    r#type: "button",
-                                    class: "vv-btn vv-btn-primary",
-                                    onclick: move |_| {
-                                        spawn(async move {
-                                            let (enabled, current_fallback, password_fallback, confirm_fallback) = {
-                                                let st = state.read();
-                                                (
-                                                    st.vv.client_lock_enabled,
-                                                    st.vv.lock_current.clone(),
-                                                    st.vv.lock_password.clone(),
-                                                    st.vv.lock_password_confirm.clone(),
-                                                )
-                                            };
-                                            let current = read_dom_field("vv-lock-current", current_fallback).await;
-                                            let password = read_dom_field("vv-lock-password", password_fallback).await;
-                                            let confirm = read_dom_field("vv-lock-password-confirm", confirm_fallback).await;
-                                            let result = if enabled {
-                                                super::state::change_client_lock(&current, &password, &confirm)
-                                            } else {
-                                                super::state::enable_client_lock(&password, &confirm)
-                                            };
-                                            let mut st = state.write();
-                                            match result {
-                                                Ok(()) => {
-                                                    st.vv.client_lock_enabled = true;
-                                                    st.vv.settings_unlocked = true;
-                                                    st.vv.lock_password.clear();
-                                                    st.vv.lock_password_confirm.clear();
-                                                    st.vv.lock_current.clear();
-                                                    st.vv.status = "已开启客户端锁定。".into();
-                                                }
-                                                Err(err) => st.vv.status = err,
-                                            }
-                                        });
-                                    },
-                                    if client_lock_enabled { "更新锁定密码" } else { "开启锁定" }
-                                }
-                                if client_lock_enabled {
-                                    button {
-                                        r#type: "button",
-                                        class: "vv-btn",
-                                        onclick: move |_| {
-                                            spawn(async move {
-                                                let fallback = state.read().vv.lock_current.clone();
-                                                let current = read_dom_field("vv-lock-current", fallback).await;
-                                                match super::state::disable_client_lock(&current) {
-                                                    Ok(()) => {
-                                                        let mut st = state.write();
-                                                        st.vv.client_lock_enabled = false;
-                                                        st.vv.settings_unlocked = true;
-                                                        st.vv.lock_current.clear();
-                                                        st.vv.lock_password.clear();
-                                                        st.vv.lock_password_confirm.clear();
-                                                        st.vv.status = "已关闭客户端锁定。".into();
-                                                    }
-                                                    Err(err) => state.write().vv.status = err,
-                                                }
-                                            });
-                                        },
-                                        "关闭锁定"
-                                    }
-                                }
-                            }
+                            },
+                            if client_lock_configured { "修改" } else { "设置" }
                         }
                     }
+                    label { class: "vv-set-row",
+                        div { class: "vv-set-copy",
+                            strong { "远程协助本设备期间，自动锁定客户端" }
+                            small { "远程协助结束后，客户端将自动解锁" }
+                        }
+                        span { class: "vv-set-state", if lock_on_assist { "开" } else { "关" } }
+                        input {
+                            class: "vv-switch",
+                            r#type: "checkbox",
+                            disabled: !client_lock_enabled,
+                            checked: lock_on_assist,
+                            onchange: move |e| save_lock_pref(state, Some(e.checked()), None, None),
+                        }
+                    }
+                    label { class: "vv-set-row",
+                        div { class: "vv-set-copy",
+                            strong { "启动时自动锁定客户端" }
+                        }
+                        span { class: "vv-set-state", if lock_on_startup { "开" } else { "关" } }
+                        input {
+                            class: "vv-switch",
+                            r#type: "checkbox",
+                            disabled: !client_lock_enabled,
+                            checked: lock_on_startup,
+                            onchange: move |e| save_lock_pref(state, None, Some(e.checked()), None),
+                        }
+                    }
+                    label { class: "vv-set-row",
+                        div { class: "vv-set-copy",
+                            strong { "最小化时自动锁定客户端" }
+                        }
+                        span { class: "vv-set-state", if lock_on_minimize { "开" } else { "关" } }
+                        input {
+                            class: "vv-switch",
+                            r#type: "checkbox",
+                            disabled: !client_lock_enabled,
+                            checked: lock_on_minimize,
+                            onchange: move |e| save_lock_pref(state, None, None, Some(e.checked())),
+                        }
+                    }
+                    }
+                }
                 }
             }
         }
@@ -2674,10 +2627,19 @@ pub(crate) fn VvOverlay(mut state: Signal<MatteUiState>) -> Element {
     let visible = state.read().vv.lock_password_visible;
     let draft = state.read().vv.client_lock_draft.clone();
     let setup_open = state.read().vv.lock_setup_open;
+    let setup_then_lock = state.read().vv.lock_setup_then_lock;
+    let change_open = state.read().vv.lock_change_open;
+    let disable_open = state.read().vv.lock_disable_open;
     let lock_password = state.read().vv.lock_password.clone();
     let lock_confirm = state.read().vv.lock_password_confirm.clone();
+    let lock_current = state.read().vv.lock_current.clone();
     let email = mask_account(&state.read().vv.email);
     let status = state.read().vv.lock_error.clone();
+    let account_offer = state.read().vv.lock_account_offer;
+    let account_mode = state.read().vv.lock_account_mode;
+    let account_visible = state.read().vv.lock_account_visible;
+    let account_draft = state.read().vv.lock_account_draft.clone();
+    let account_busy = state.read().vv.lock_account_busy;
     let page = state.read().vv.more_page;
     let update_busy = state.read().update_busy;
     let update_status = state.read().update_status.clone();
@@ -2744,6 +2706,57 @@ pub(crate) fn VvOverlay(mut state: Signal<MatteUiState>) -> Element {
                             onclick: move |_| unlock_vv_client(state),
                             "确定解锁"
                         }
+                        if account_offer {
+                            if !account_mode {
+                                button {
+                                    r#type: "button",
+                                    class: "vv-lock-alt",
+                                    onclick: move |_| {
+                                        let mut st = state.write();
+                                        st.vv.lock_account_mode = true;
+                                        st.vv.lock_account_draft.clear();
+                                        st.vv.lock_account_visible = false;
+                                        if st.vv.lock_error.starts_with("锁定密码不正确") {
+                                            st.vv.lock_error.clear();
+                                        }
+                                    },
+                                    "使用账号密码解锁"
+                                }
+                            } else {
+                                div { class: "vv-lock-field is-account",
+                                    input {
+                                        id: "vv-account-unlock",
+                                        r#type: if account_visible { "text" } else { "password" },
+                                        placeholder: "账号密码",
+                                        value: "{account_draft}",
+                                        autofocus: true,
+                                        oninput: move |e| state.write().vv.lock_account_draft = e.value(),
+                                        onkeydown: move |e| {
+                                            if e.key() == Key::Enter {
+                                                unlock_vv_with_account(state);
+                                            }
+                                        },
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "vv-lock-eye",
+                                        title: if account_visible { "隐藏密码" } else { "显示密码" },
+                                        onclick: move |_| {
+                                            let mut st = state.write();
+                                            st.vv.lock_account_visible = !st.vv.lock_account_visible;
+                                        },
+                                        Icon { kind: if account_visible { IconKind::EyeOff } else { IconKind::Eye }, size: 16 }
+                                    }
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "vv-lock-primary",
+                                    disabled: account_busy,
+                                    onclick: move |_| unlock_vv_with_account(state),
+                                    if account_busy { "正在验证…" } else { "账号密码解锁" }
+                                }
+                            }
+                        }
                     }
                 } else {
                     button {
@@ -2753,6 +2766,10 @@ pub(crate) fn VvOverlay(mut state: Signal<MatteUiState>) -> Element {
                             let mut st = state.write();
                             st.vv.lock_unlocking = true;
                             st.vv.client_lock_draft.clear();
+                            st.vv.lock_fail_count = super::state::unlock_fail_count();
+                            st.vv.lock_account_offer = st.vv.lock_fail_count >= 3;
+                            st.vv.lock_account_mode = false;
+                            st.vv.lock_account_draft.clear();
                             st.vv.lock_error.clear();
                         },
                         "立即解锁"
@@ -2765,6 +2782,7 @@ pub(crate) fn VvOverlay(mut state: Signal<MatteUiState>) -> Element {
                 onclick: move |_| {
                     let mut st = state.write();
                     st.vv.lock_setup_open = false;
+                    st.vv.lock_setup_then_lock = false;
                     st.vv.lock_error.clear();
                     st.vv.lock_password.clear();
                     st.vv.lock_password_confirm.clear();
@@ -2773,7 +2791,13 @@ pub(crate) fn VvOverlay(mut state: Signal<MatteUiState>) -> Element {
                     class: "vv-more-dialog",
                     onclick: move |e| e.stop_propagation(),
                     strong { "安全锁定" }
-                    p { "设置锁定密码后，客户端会立即锁定。之后需要这组密码才能继续使用。" }
+                    p {
+                        if setup_then_lock {
+                            "这是第一次设置安全密码。设置后，客户端会立即锁定，之后需要这组密码才能继续使用。"
+                        } else {
+                            "安全密码只需设置一次。之后可在更多菜单里使用安全锁定。"
+                        }
+                    }
                     input {
                         id: "vv-lock-setup-password",
                         class: "vv-field",
@@ -2803,7 +2827,7 @@ pub(crate) fn VvOverlay(mut state: Signal<MatteUiState>) -> Element {
                             r#type: "button",
                             class: "vv-btn vv-btn-primary",
                             onclick: move |_| submit_vv_lock_setup(state),
-                            "开启并锁定"
+                            if setup_then_lock { "开启并锁定" } else { "保存" }
                         }
                         button {
                             r#type: "button",
@@ -2811,10 +2835,99 @@ pub(crate) fn VvOverlay(mut state: Signal<MatteUiState>) -> Element {
                             onclick: move |_| {
                                 let mut st = state.write();
                                 st.vv.lock_setup_open = false;
+                                st.vv.lock_setup_then_lock = false;
                                 st.vv.lock_error.clear();
                                 st.vv.lock_password.clear();
                                 st.vv.lock_password_confirm.clear();
                             },
+                            "取消"
+                        }
+                    }
+                }
+            }
+        } else if change_open {
+            div {
+                class: "vv-more-mask",
+                onclick: move |_| close_lock_change(state),
+                div {
+                    class: "vv-more-dialog",
+                    onclick: move |e| e.stop_propagation(),
+                    strong { "修改安全密码" }
+                    p { "输入当前安全密码后，设置新的安全密码。" }
+                    input {
+                        id: "vv-lock-change-current",
+                        class: "vv-field",
+                        r#type: "password",
+                        placeholder: "当前安全密码",
+                        value: "{lock_current}",
+                        oninput: move |e| state.write().vv.lock_current = e.value(),
+                    }
+                    input {
+                        id: "vv-lock-change-password",
+                        class: "vv-field",
+                        r#type: "password",
+                        placeholder: "新的安全密码",
+                        value: "{lock_password}",
+                        oninput: move |e| state.write().vv.lock_password = e.value(),
+                    }
+                    input {
+                        id: "vv-lock-change-confirm",
+                        class: "vv-field",
+                        r#type: "password",
+                        placeholder: "再次输入新的安全密码",
+                        value: "{lock_confirm}",
+                        oninput: move |e| state.write().vv.lock_password_confirm = e.value(),
+                    }
+                    if !status.is_empty() {
+                        p { class: "vv-lock-error", "{status}" }
+                    }
+                    div { class: "vv-code-actions",
+                        button {
+                            r#type: "button",
+                            class: "vv-btn vv-btn-primary",
+                            onclick: move |_| submit_lock_change(state),
+                            "保存"
+                        }
+                        button {
+                            r#type: "button",
+                            class: "vv-btn",
+                            onclick: move |_| close_lock_change(state),
+                            "取消"
+                        }
+                    }
+                }
+            }
+        } else if disable_open {
+            div {
+                class: "vv-more-mask",
+                onclick: move |_| close_lock_disable(state),
+                div {
+                    class: "vv-more-dialog",
+                    onclick: move |e| e.stop_propagation(),
+                    strong { "关闭安全锁定" }
+                    p { "关闭前请输入当前安全密码。密码会保留，下次开启时不用重新设置。" }
+                    input {
+                        id: "vv-lock-disable-current",
+                        class: "vv-field",
+                        r#type: "password",
+                        placeholder: "当前安全密码",
+                        value: "{lock_current}",
+                        oninput: move |e| state.write().vv.lock_current = e.value(),
+                    }
+                    if !status.is_empty() {
+                        p { class: "vv-lock-error", "{status}" }
+                    }
+                    div { class: "vv-code-actions",
+                        button {
+                            r#type: "button",
+                            class: "vv-btn vv-btn-primary",
+                            onclick: move |_| submit_lock_disable(state),
+                            "关闭"
+                        }
+                        button {
+                            r#type: "button",
+                            class: "vv-btn",
+                            onclick: move |_| close_lock_disable(state),
                             "取消"
                         }
                     }
@@ -2899,6 +3012,86 @@ pub(crate) fn VvOverlay(mut state: Signal<MatteUiState>) -> Element {
             }
         }
     }
+}
+
+fn save_lock_pref(
+    mut state: Signal<MatteUiState>,
+    assist: Option<bool>,
+    startup: Option<bool>,
+    minimize: Option<bool>,
+) {
+    let prefs = {
+        let st = state.read();
+        super::state::ClientLockPrefs {
+            lock_on_assist: assist.unwrap_or(st.vv.lock_on_assist),
+            lock_on_startup: startup.unwrap_or(st.vv.lock_on_startup),
+            lock_on_minimize: minimize.unwrap_or(st.vv.lock_on_minimize),
+        }
+    };
+    match super::state::save_client_lock_prefs(prefs) {
+        Ok(()) => {
+            let mut st = state.write();
+            st.vv.lock_on_assist = prefs.lock_on_assist;
+            st.vv.lock_on_startup = prefs.lock_on_startup;
+            st.vv.lock_on_minimize = prefs.lock_on_minimize;
+            st.vv.status.clear();
+        }
+        Err(err) => state.write().vv.status = err,
+    }
+}
+
+fn close_lock_change(mut state: Signal<MatteUiState>) {
+    let mut st = state.write();
+    st.vv.lock_change_open = false;
+    st.vv.lock_error.clear();
+    st.vv.lock_current.clear();
+    st.vv.lock_password.clear();
+    st.vv.lock_password_confirm.clear();
+}
+
+fn close_lock_disable(mut state: Signal<MatteUiState>) {
+    let mut st = state.write();
+    st.vv.lock_disable_open = false;
+    st.vv.lock_error.clear();
+    st.vv.lock_current.clear();
+}
+
+fn submit_lock_change(mut state: Signal<MatteUiState>) {
+    spawn(async move {
+        let (current_fallback, password_fallback, confirm_fallback) = {
+            let st = state.read();
+            (
+                st.vv.lock_current.clone(),
+                st.vv.lock_password.clone(),
+                st.vv.lock_password_confirm.clone(),
+            )
+        };
+        let current = read_dom_field("vv-lock-change-current", current_fallback).await;
+        let password = read_dom_field("vv-lock-change-password", password_fallback).await;
+        let confirm = read_dom_field("vv-lock-change-confirm", confirm_fallback).await;
+        match super::state::change_client_lock(&current, &password, &confirm) {
+            Ok(()) => close_lock_change(state),
+            Err(err) => state.write().vv.lock_error = err,
+        }
+    });
+}
+
+fn submit_lock_disable(mut state: Signal<MatteUiState>) {
+    spawn(async move {
+        let fallback = state.read().vv.lock_current.clone();
+        let current = read_dom_field("vv-lock-disable-current", fallback).await;
+        match super::state::disable_client_lock(&current) {
+            Ok(()) => {
+                let mut st = state.write();
+                st.vv.client_lock_enabled = false;
+                st.vv.lock_disable_open = false;
+                st.vv.lock_error.clear();
+                st.vv.lock_current.clear();
+                st.vv.status.clear();
+            }
+            Err(err) => state.write().vv.lock_error = err,
+        }
+    });
 }
 
 fn open_more_page(mut state: Signal<MatteUiState>, page: VvMorePage) {
@@ -3832,6 +4025,37 @@ pub(crate) const VV_REMOTE_CSS: &str = r#"
     gap: 8px;
     margin-top: 4px;
 }
+#piulink-demo .vv-lock-set {
+    color: #2f6fed;
+    font-size: 13px;
+    font-weight: 650;
+}
+#piulink-demo .vv-lock-card {
+    border: 1px solid #e7edf3;
+    border-radius: 14px;
+    background: #fff;
+    overflow: hidden;
+}
+#piulink-demo .vv-lock-card > .vv-set-row {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+}
+#piulink-demo .vv-lock-details {
+    border-top: 1px solid #eef2f6;
+    background: #f8fafc;
+    padding: 2px 0 4px;
+}
+#piulink-demo .vv-lock-details .vv-set-row {
+    min-height: 52px;
+    padding: 10px 16px 10px 46px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+}
+#piulink-demo .vv-lock-details .vv-set-row + .vv-set-row {
+    border-top: 1px solid #eef2f6;
+}
 #piulink-demo .vv-set-copy .vv-assist-actions { margin-top: 4px; }
 #piulink-demo .vv-set-copy {
     flex: 1;
@@ -4197,6 +4421,7 @@ pub(crate) const VV_REMOTE_CSS: &str = r#"
     width: 0;
     height: 0;
 }
+#piulink-demo .vv-lock-field.is-account input { letter-spacing: 0.02em; }
 #piulink-demo .vv-lock-eye {
     width: 32px;
     height: 32px;
@@ -4218,6 +4443,14 @@ pub(crate) const VV_REMOTE_CSS: &str = r#"
     cursor: pointer;
 }
 #piulink-demo .vv-lock-error { color: #b42318 !important; }
+#piulink-demo .vv-lock-alt {
+    border: 0;
+    background: transparent;
+    color: #2f6fed;
+    font-size: 14px;
+    cursor: pointer;
+    min-height: 32px;
+}
 #piulink-demo .vv-more-mask {
     position: fixed;
     inset: 0;
@@ -4359,6 +4592,17 @@ pub(crate) const VV_REMOTE_CSS: &str = r#"
 #piulink-demo[data-piu-theme="dark"] .vv-more-theme {
     border-color: #2a3441;
 }
+#piulink-demo[data-piu-theme="dark"] .vv-lock-card {
+    background: #1b232d;
+    border-color: #334155;
+}
+#piulink-demo[data-piu-theme="dark"] .vv-lock-details {
+    background: #171e27;
+    border-top-color: #2a3441;
+}
+#piulink-demo[data-piu-theme="dark"] .vv-lock-details .vv-set-row + .vv-set-row {
+    border-top-color: #2a3441;
+}
 #piulink-demo[data-piu-theme="dark"] .vv-login-card,
 #piulink-demo[data-piu-theme="dark"] .vv-set-row,
 #piulink-demo[data-piu-theme="dark"] .vv-key-card,
@@ -4458,5 +4702,6 @@ pub(crate) const VV_REMOTE_CSS: &str = r#"
 }
 #piulink-demo[data-piu-theme="dark"] .vv-lock-field { border-bottom-color: #334155; }
 #piulink-demo[data-piu-theme="dark"] .vv-lock-field input { color: #e6edf5; }
+#piulink-demo[data-piu-theme="dark"] .vv-lock-alt { color: #8cb4ff; }
 #piulink-demo[data-piu-theme="dark"] .vv-switch { background: #3b4756; }
 "#;

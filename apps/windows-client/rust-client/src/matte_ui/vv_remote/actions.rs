@@ -52,6 +52,10 @@ pub(crate) enum VvRemoteEvent {
     AssistCodeRotated {
         code: String,
     },
+    AssistSessionBusy {
+        busy: bool,
+    },
+    WindowMinimized,
 }
 
 static PRESENCE_LOOP: AtomicBool = AtomicBool::new(false);
@@ -308,7 +312,7 @@ pub(crate) fn open_settings(mut state: Signal<MatteUiState>) {
     close_vv_title_menus(&mut st);
     st.vv.pane = super::state::VvPane::Settings;
     st.vv.client_lock_enabled = super::state::client_lock_enabled();
-    st.vv.settings_unlocked = !st.vv.client_lock_enabled;
+    st.vv.client_lock_configured = super::state::client_lock_configured();
     st.vv.lock_current.clear();
     st.vv.revealed_password.clear();
     st.draft_settings = crate::devices::load_default_stream_settings();
@@ -543,6 +547,17 @@ pub(crate) fn ensure_presence_loop(state: Signal<MatteUiState>) {
         let mut last_publish = std::time::Instant::now();
         loop {
             std::thread::sleep(Duration::from_secs(2));
+            super::state::reconcile_client_lock();
+            if let Some(busy) = crate::vvyc::local_assist_session_busy() {
+                if tx
+                    .send(super::super::types::UiEvent::Vv(
+                        VvRemoteEvent::AssistSessionBusy { busy },
+                    ))
+                    .is_err()
+                {
+                    break;
+                }
+            }
             if crate::vvyc::load_session().is_none() {
                 session_busy = false;
                 continue;
@@ -1024,29 +1039,64 @@ pub(crate) fn lock_vv_client(mut state: Signal<MatteUiState>) {
     st.vv.more_page = None;
     st.error.clear();
     st.vv.lock_error.clear();
-    if !st.vv.client_lock_enabled {
+    if !st.vv.client_lock_configured {
         st.vv.lock_setup_open = true;
+        st.vv.lock_setup_then_lock = true;
         st.vv.lock_password.clear();
         st.vv.lock_password_confirm.clear();
         st.vv.status.clear();
         return;
     }
+    if !st.vv.client_lock_enabled {
+        if let Err(err) = super::state::set_client_lock_enabled(true) {
+            st.vv.status = err;
+            return;
+        }
+        st.vv.client_lock_enabled = true;
+    }
     st.vv.lock_setup_open = false;
     st.vv.client_locked = true;
-    st.vv.settings_unlocked = false;
     st.vv.lock_unlocking = false;
     st.vv.lock_password_visible = false;
     st.vv.client_lock_draft.clear();
+    st.vv.lock_fail_count = super::state::unlock_fail_count();
+    st.vv.lock_account_offer = st.vv.lock_fail_count >= 3;
+    st.vv.lock_account_mode = false;
+    st.vv.lock_account_draft.clear();
+    st.vv.lock_account_visible = false;
+    st.vv.lock_account_busy = false;
     st.vv.status.clear();
+}
+
+fn finish_client_unlock(st: &mut MatteUiState) {
+    super::state::clear_unlock_failures();
+    st.vv.client_locked = false;
+    st.vv.assist_lock_hold = false;
+    st.vv.lock_unlocking = false;
+    st.vv.lock_password_visible = false;
+    st.vv.client_lock_draft.clear();
+    st.vv.lock_error.clear();
+    st.vv.lock_fail_count = 0;
+    st.vv.lock_account_offer = false;
+    st.vv.lock_account_mode = false;
+    st.vv.lock_account_draft.clear();
+    st.vv.lock_account_visible = false;
+    st.vv.lock_account_busy = false;
+    st.vv.status.clear();
+}
+
+fn retry_wait_message(remaining: u64) -> String {
+    format!("请 {remaining} 秒后再试。")
 }
 
 pub(crate) fn submit_vv_lock_setup(mut state: Signal<MatteUiState>) {
     spawn(async move {
-        let (password_fallback, confirm_fallback) = {
+        let (password_fallback, confirm_fallback, then_lock) = {
             let st = state.read();
             (
                 st.vv.lock_password.clone(),
                 st.vv.lock_password_confirm.clone(),
+                st.vv.lock_setup_then_lock,
             )
         };
         let password = read_dom_field("vv-lock-setup-password", password_fallback).await;
@@ -1055,12 +1105,14 @@ pub(crate) fn submit_vv_lock_setup(mut state: Signal<MatteUiState>) {
             Ok(()) => {
                 let mut st = state.write();
                 st.vv.client_lock_enabled = true;
+                st.vv.client_lock_configured = true;
                 st.vv.lock_setup_open = false;
+                st.vv.lock_setup_then_lock = false;
+                st.vv.lock_expanded = true;
                 st.vv.lock_password.clear();
                 st.vv.lock_password_confirm.clear();
                 st.vv.lock_error.clear();
-                st.vv.client_locked = true;
-                st.vv.settings_unlocked = false;
+                st.vv.client_locked = then_lock;
                 st.vv.lock_unlocking = false;
                 st.vv.lock_password_visible = false;
                 st.vv.client_lock_draft.clear();
@@ -1074,21 +1126,100 @@ pub(crate) fn submit_vv_lock_setup(mut state: Signal<MatteUiState>) {
 
 pub(crate) fn unlock_vv_client(mut state: Signal<MatteUiState>) {
     spawn(async move {
+        let remaining = super::state::unlock_retry_remaining();
+        if remaining > 0 {
+            let mut st = state.write();
+            st.vv.client_lock_draft.clear();
+            st.vv.lock_error = retry_wait_message(remaining);
+            return;
+        }
         let fallback = state.read().vv.client_lock_draft.clone();
         let password = read_dom_field("vv-client-unlock", fallback).await;
+        if password.is_empty() {
+            state.write().vv.lock_error = "请输入锁定密码。".into();
+            return;
+        }
         if super::state::verify_client_lock(&password) {
-            let mut st = state.write();
-            st.vv.client_locked = false;
-            st.vv.settings_unlocked = true;
-            st.vv.lock_unlocking = false;
-            st.vv.lock_password_visible = false;
-            st.vv.client_lock_draft.clear();
-            st.vv.lock_error.clear();
-            st.vv.status.clear();
+            finish_client_unlock(&mut state.write());
         } else {
+            let failures = super::state::record_unlock_failure();
+            let wait = super::state::unlock_retry_remaining();
             let mut st = state.write();
             st.vv.client_lock_draft.clear();
-            st.vv.lock_error = "锁定密码不正确。".into();
+            st.vv.lock_fail_count = failures;
+            st.vv.lock_account_offer = failures >= 3;
+            st.vv.lock_error = if failures >= 3 {
+                format!("锁定密码不正确。可使用账号密码解锁，请 {wait} 秒后再试。")
+            } else {
+                format!("锁定密码不正确。请 {wait} 秒后再试。")
+            };
+        }
+    });
+}
+
+pub(crate) fn unlock_vv_with_account(mut state: Signal<MatteUiState>) {
+    if state.read().vv.lock_account_busy {
+        return;
+    }
+    spawn(async move {
+        if !state.read().vv.lock_account_offer {
+            return;
+        }
+        let remaining = super::state::unlock_retry_remaining();
+        if remaining > 0 {
+            let mut st = state.write();
+            st.vv.lock_account_draft.clear();
+            st.vv.lock_error = retry_wait_message(remaining);
+            return;
+        }
+        let (logged_in, server, email, fallback) = {
+            let st = state.read();
+            (
+                st.vv.logged_in,
+                st.vv.server.clone(),
+                st.vv.email.clone(),
+                st.vv.lock_account_draft.clone(),
+            )
+        };
+        if !logged_in || email.trim().is_empty() {
+            state.write().vv.lock_error = "当前未登录账号，无法使用账号密码解锁。".into();
+            return;
+        }
+        let password = read_dom_field("vv-account-unlock", fallback).await;
+        if password.is_empty() {
+            state.write().vv.lock_error = "请输入账号密码。".into();
+            return;
+        }
+        {
+            let mut st = state.write();
+            st.vv.lock_account_busy = true;
+            st.vv.lock_error = "正在验证账号密码…".into();
+        }
+        let result = tokio::task::spawn_blocking(move || {
+            crate::vvyc::verify_account_password(&server, &email, &password)
+        })
+        .await;
+        match result {
+            Ok(Ok(())) => finish_client_unlock(&mut state.write()),
+            Ok(Err(err)) => {
+                let credential_failed = err.contains("邮箱或密码不正确");
+                if credential_failed {
+                    let _ = super::state::record_unlock_failure();
+                }
+                let mut st = state.write();
+                st.vv.lock_account_busy = false;
+                st.vv.lock_account_draft.clear();
+                st.vv.lock_error = if credential_failed {
+                    "账号密码不正确。".into()
+                } else {
+                    err
+                };
+            }
+            Err(_) => {
+                let mut st = state.write();
+                st.vv.lock_account_busy = false;
+                st.vv.lock_error = "账号密码验证失败，请稍后重试。".into();
+            }
         }
     });
 }
@@ -1300,6 +1431,35 @@ pub(crate) fn handle_event(mut state: Signal<MatteUiState>, event: VvRemoteEvent
             } else if let Some(password) = password {
                 st.vv.revealed_password = password;
                 st.vv.status = "已显示本机连接密码。".into();
+            }
+        }
+        VvRemoteEvent::AssistSessionBusy { busy } => {
+            let mut st = state.write();
+            if busy {
+                if st.vv.client_lock_enabled && st.vv.lock_on_assist && !st.vv.client_locked {
+                    st.vv.client_locked = true;
+                    st.vv.assist_lock_hold = true;
+                    st.vv.lock_unlocking = false;
+                    st.vv.client_lock_draft.clear();
+                    st.vv.lock_fail_count = super::state::unlock_fail_count();
+                    st.vv.lock_account_offer = st.vv.lock_fail_count >= 3;
+                    st.vv.lock_account_mode = false;
+                    st.vv.lock_account_draft.clear();
+                }
+            } else if st.vv.assist_lock_hold {
+                finish_client_unlock(&mut st);
+            }
+        }
+        VvRemoteEvent::WindowMinimized => {
+            let mut st = state.write();
+            if st.vv.client_lock_enabled && st.vv.lock_on_minimize && !st.vv.client_locked {
+                st.vv.client_locked = true;
+                st.vv.lock_unlocking = false;
+                st.vv.client_lock_draft.clear();
+                st.vv.lock_fail_count = super::state::unlock_fail_count();
+                st.vv.lock_account_offer = st.vv.lock_fail_count >= 3;
+                st.vv.lock_account_mode = false;
+                st.vv.lock_account_draft.clear();
             }
         }
         VvRemoteEvent::AssistCodeRotated { code } => {

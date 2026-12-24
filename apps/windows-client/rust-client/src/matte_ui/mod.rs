@@ -18,6 +18,10 @@ mod v66_css;
 mod vv_remote;
 pub(crate) mod window;
 
+pub(crate) fn persist_client_lock_on_exit() {
+    vv_remote::persist_client_lock_on_exit();
+}
+
 #[cfg(test)]
 mod tests_cockpit;
 #[cfg(test)]

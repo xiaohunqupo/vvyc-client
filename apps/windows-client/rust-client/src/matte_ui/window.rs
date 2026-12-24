@@ -263,6 +263,7 @@ pub fn run_matte_window() {
     dioxus::LaunchBuilder::desktop()
         .with_cfg(cfg)
         .launch(App);
+    crate::matte_ui::persist_client_lock_on_exit();
     crate::tray::stop();
 }
 
