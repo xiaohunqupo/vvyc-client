@@ -780,7 +780,6 @@ mod imp {
         started: bool,
         muted: bool,
         is_bluetooth: bool,
-        force_perf_mode_none: bool,
         last_xrun_count: i32,
         xrun_check_counter: u32,
         next_reopen_at: Option<Instant>,
@@ -796,7 +795,6 @@ mod imp {
             src_sample_rate: i32,
             channel_count: i32,
             is_bluetooth: bool,
-            force_perf_mode_none: bool,
         ) -> Result<(*mut AAudioStream, i32, usize, i32, Option<Box<CallbackContext>>), String> {
             if src_sample_rate <= 0 || channel_count <= 0 || channel_count > 2 {
                 return Err(format!(
@@ -822,15 +820,11 @@ mod imp {
                     set_ct(builder, AAUDIO_CONTENT_TYPE_MOVIE);
                 }
 
-                // AND-6: Tiered target latency & performance mode.
-                // Prefer LOW_LATENCY on wired/speaker unless XRun fallback triggered; use NONE on Bluetooth.
-                let use_low_latency = !is_bluetooth && !force_perf_mode_none;
-                let perf_mode = if use_low_latency {
-                    AAUDIO_PERFORMANCE_MODE_LOW_LATENCY
-                } else {
-                    AAUDIO_PERFORMANCE_MODE_NONE
-                };
-                let base_cushion_ms = if is_bluetooth { 80 } else { 35 };
+                // Default to NONE (shared mixer) on all output routes to avoid crackling/popping
+                // caused by tiny MMAP/FastMixer bursts on Android phones and tablets.
+                // (Restores the fix from bafd3a05 / e841987f that ce5842ed regressed.)
+                let perf_mode = AAUDIO_PERFORMANCE_MODE_NONE;
+                let base_cushion_ms = if is_bluetooth { 85 } else { 60 };
                 (api.set_performance_mode)(builder, perf_mode);
 
                 let mut callback_ctx: Option<Box<CallbackContext>> = None;
@@ -911,7 +905,7 @@ mod imp {
                     };
                     let _ = (api.set_buffer_size_in_frames)(stream, target_buffer_frames);
                 } else if burst > 0 {
-                    let mult = if use_low_latency { 2 } else { 4 };
+                    let mult = if perf_mode == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY { 2 } else { 4 };
                     let _ = (api.set_buffer_size_in_frames)(stream, burst.saturating_mul(mult));
                 }
 
@@ -936,7 +930,7 @@ mod imp {
                     .unwrap_or_else(|| "AAudio unavailable".into()));
             };
             let (stream, actual_rate, actual_channels, burst, callback_ctx) =
-                Self::open_raw_stream(api, sample_rate, channel_count, is_bluetooth, false)?;
+                Self::open_raw_stream(api, sample_rate, channel_count, is_bluetooth)?;
             let last_xrun_count = api
                 .get_xrun_count
                 .map(|f| unsafe { f(stream) }.max(0))
@@ -951,7 +945,6 @@ mod imp {
                 started: false,
                 muted: false,
                 is_bluetooth,
-                force_perf_mode_none: false,
                 last_xrun_count,
                 xrun_check_counter: 0,
                 next_reopen_at: None,
@@ -1025,7 +1018,6 @@ mod imp {
                 self.src_sample_rate,
                 self.channel_count as i32,
                 self.is_bluetooth,
-                self.force_perf_mode_none,
             ) {
                 Ok((stream, actual_rate, actual_channels, burst, callback_ctx)) => {
                     self.stream = stream;
@@ -1108,14 +1100,15 @@ mod imp {
             if self.stream.is_null() && !self.try_reopen_if_due() {
                 return;
             }
-            // AND-6: Periodically monitor XRuns; expand buffer or fall back to PERFORMANCE_MODE_NONE.
+            // AND-6: Periodically monitor XRuns and expand buffer up to capacity.
+            // Performance mode is already unified on PERFORMANCE_MODE_NONE, so do not
+            // tear down and reopen the stream on underruns (avoids pops/silence).
             if !self.stream.is_null() && self.callback_ctx.is_some() {
                 self.xrun_check_counter = self.xrun_check_counter.wrapping_add(1);
                 if self.xrun_check_counter % 64 == 0 {
                     if let Some(get_xruns) = self.api.get_xrun_count {
                         let xruns = unsafe { get_xruns(self.stream) };
                         if xruns > self.last_xrun_count {
-                            let delta = xruns - self.last_xrun_count;
                             self.last_xrun_count = xruns;
                             if self.frames_per_burst > 0 {
                                 let cap = self
@@ -1132,12 +1125,6 @@ mod imp {
                                         );
                                     }
                                 }
-                            }
-                            if delta >= 4 && !self.force_perf_mode_none && !self.is_bluetooth {
-                                self.force_perf_mode_none = true;
-                                self.close_stream();
-                                self.next_reopen_at = Some(Instant::now());
-                                return;
                             }
                         }
                     }

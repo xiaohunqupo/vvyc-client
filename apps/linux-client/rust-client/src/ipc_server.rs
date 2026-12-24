@@ -82,6 +82,12 @@ impl Drop for IpcServerHandle {
     }
 }
 
+#[derive(Default)]
+struct FileQueueWorker {
+    running: AtomicBool,
+    store_lock: Mutex<()>,
+}
+
 struct ServerState {
     paths: ClientPaths,
     token: String,
@@ -89,8 +95,117 @@ struct ServerState {
     verify_all_buttons: bool,
     players: PlayerManager,
     active_p2p_tunnels: Mutex<HashMap<String, p2p_tunnel::P2pTunnelHandle>>,
+    file_queue: Arc<FileQueueWorker>,
     smoke_ack: Arc<Mutex<Option<SmokeAck>>>,
     on_smoke_ack: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>,
+}
+
+fn trigger_file_queue_drainer(paths: ClientPaths, worker: Arc<FileQueueWorker>) {
+    if worker
+        .running
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    thread::spawn(move || {
+        loop {
+            let next_item = {
+                let _guard = worker.store_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let mut store =
+                    files::FileTransferStore::load(&paths.files_file()).unwrap_or_default();
+                let found = store
+                    .items
+                    .iter()
+                    .find(|i| {
+                        i.direction == files::TransferDirection::Send
+                            && i.state == files::TransferState::Queued
+                    })
+                    .cloned();
+                if let Some(ref item) = found {
+                    store.mark_in_progress(&item.id);
+                    let _ = store.save(&paths.files_file());
+                }
+                found
+            };
+
+            let Some(item) = next_item else {
+                worker.running.store(false, Ordering::Release);
+                // Guard against an item enqueued just before we released `running`.
+                let has_more = {
+                    let _guard = worker.store_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    files::FileTransferStore::load(&paths.files_file())
+                        .ok()
+                        .is_some_and(|s| {
+                            s.items.iter().any(|i| {
+                                i.direction == files::TransferDirection::Send
+                                    && i.state == files::TransferState::Queued
+                            })
+                        })
+                };
+                if has_more
+                    && worker
+                        .running
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                {
+                    continue;
+                }
+                break;
+            };
+
+            let upload_res: Result<u64> = (|| {
+                let reg = load_registry(&paths)?;
+                let (host, companion_port) = if let Some(rec) = reg.get_by_uuid(&item.host_uuid) {
+                    let h = rec
+                        .preferred_address()
+                        .ok_or_else(|| anyhow::anyhow!("host '{}' has no address", rec.name))?;
+                    (
+                        h.to_string(),
+                        rec.companion_port.unwrap_or(DEFAULT_COMPANION_PORT),
+                    )
+                } else {
+                    (item.host_uuid.clone(), DEFAULT_COMPANION_PORT)
+                };
+                if local_host::is_self_host_address(&host) {
+                    anyhow::bail!("不能连接本机作为远程主机。");
+                }
+                let identity = gamestream::ClientIdentity::load_or_create(&paths.identity_dir())?;
+                let uploaded = companion::upload_transfer_file(
+                    &host,
+                    companion_port,
+                    &identity,
+                    &PathBuf::from(&item.local_path),
+                    Duration::from_secs(60),
+                )?;
+                Ok(uploaded.size_bytes)
+            })();
+
+            {
+                let _guard = worker.store_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let mut store =
+                    files::FileTransferStore::load(&paths.files_file()).unwrap_or_default();
+                let was_cancelled = store
+                    .items
+                    .iter()
+                    .find(|i| i.id == item.id)
+                    .is_some_and(|i| i.state == files::TransferState::Cancelled);
+                if !was_cancelled {
+                    match upload_res {
+                        Ok(bytes) => store.mark_completed(&item.id, bytes),
+                        Err(err) => {
+                            crate::append_client_log(&format!(
+                                "file-queue upload failed for {}: {err}",
+                                item.local_path
+                            ));
+                            store.mark_failed(&item.id, err.to_string());
+                        }
+                    }
+                    let _ = store.save(&paths.files_file());
+                }
+            }
+        }
+    });
 }
 
 impl ServerState {
@@ -145,16 +260,96 @@ pub fn start_ipc_server_with_options(
     let smoke_ack = Arc::new(Mutex::new(None));
     let on_smoke_ack: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>> = Arc::new(Mutex::new(None));
 
+    let players = PlayerManager::new();
+    let drop_paths = paths.clone();
+    players.set_drop_handler(Arc::new(move |ev| {
+        let host = ev
+            .host_uuid
+            .as_deref()
+            .and_then(|uuid| {
+                load_registry(&drop_paths)
+                    .ok()
+                    .and_then(|reg| reg.get_by_uuid(uuid).and_then(|r| r.preferred_address().map(str::to_owned)))
+            })
+            .unwrap_or_else(|| {
+                let raw = ev.endpoint.trim();
+                raw.rsplit_once(':')
+                    .filter(|(_, port)| port.parse::<u16>().is_ok())
+                    .map(|(h, _)| h.trim_matches(['[', ']']).to_owned())
+                    .unwrap_or_else(|| raw.to_owned())
+            });
+        if host.is_empty() || local_host::is_self_host_address(&host) {
+            return;
+        }
+        let Ok(identity) = gamestream::ClientIdentity::load_or_create(&drop_paths.identity_dir()) else {
+            return;
+        };
+        let host_uuid = ev.host_uuid.unwrap_or_else(|| host.clone());
+        for raw_path in ev.paths {
+            let local_path = PathBuf::from(&raw_path);
+            let mut store = files::FileTransferStore::load(&drop_paths.files_file()).unwrap_or_default();
+            let item_id = store.enqueue_send(&host_uuid, &local_path).ok().map(|item| {
+                store.mark_in_progress(&item.id);
+                let _ = store.save(&drop_paths.files_file());
+                item.id
+            });
+            match companion::upload_dropped_transfer_file(
+                &host,
+                DEFAULT_COMPANION_PORT,
+                &identity,
+                &local_path,
+                ev.drop_nx,
+                ev.drop_ny,
+                Duration::from_secs(15),
+            ) {
+                Ok(uploaded) => {
+                    if let Some(id) = item_id {
+                        store.mark_completed(&id, uploaded.size_bytes);
+                        let _ = store.save(&drop_paths.files_file());
+                    }
+                    crate::append_client_log(&format!(
+                        "drop-upload[{}] ok: {} ({} bytes)",
+                        ev.session_id, uploaded.file_name, uploaded.size_bytes
+                    ));
+                }
+                Err(err) => {
+                    if let Some(id) = item_id {
+                        store.mark_failed(&id, err.to_string());
+                        let _ = store.save(&drop_paths.files_file());
+                    }
+                    crate::append_client_log(&format!(
+                        "drop-upload[{}] failed for {}: {err}",
+                        ev.session_id,
+                        local_path.display()
+                    ));
+                }
+            }
+        }
+    }));
+
+    let file_queue = Arc::new(FileQueueWorker::default());
     let state = Arc::new(ServerState {
-        paths,
+        paths: paths.clone(),
         token: token.clone(),
         smoke_mode,
         verify_all_buttons,
-        players: PlayerManager::new(),
+        players,
         active_p2p_tunnels: Mutex::new(HashMap::new()),
+        file_queue: file_queue.clone(),
         smoke_ack: smoke_ack.clone(),
         on_smoke_ack: on_smoke_ack.clone(),
     });
+    if files::FileTransferStore::load(&paths.files_file())
+        .ok()
+        .is_some_and(|s| {
+            s.items.iter().any(|i| {
+                i.direction == files::TransferDirection::Send
+                    && i.state == files::TransferState::Queued
+            })
+        })
+    {
+        trigger_file_queue_drainer(paths, file_queue);
+    }
     let shutdown_clone = shutdown.clone();
     let url = format!("http://127.0.0.1:{port}/?token={token}");
 
@@ -296,16 +491,29 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) -> Result<()> {
     Ok(())
 }
 
+fn parse_valid_port(value: Option<&Value>, field: &str) -> Result<Option<u16>> {
+    let Some(v) = value else {
+        return Ok(None);
+    };
+    if v.is_null() {
+        return Ok(None);
+    }
+    let Some(p) = v.as_u64() else {
+        anyhow::bail!("{field} must be an integer between 1 and 65535");
+    };
+    if p == 0 || p > u16::MAX as u64 {
+        anyhow::bail!("{field} must be between 1 and 65535");
+    }
+    Ok(Some(p as u16))
+}
+
 fn resolve_transfer_target(
     state: &ServerState,
     body: &Value,
     query: &str,
 ) -> Result<(String, String, u16)> {
-    let companion_port = body
-        .get("companionPort")
-        .and_then(Value::as_u64)
-        .map(|p| p as u16)
-        .unwrap_or(DEFAULT_COMPANION_PORT);
+    let companion_port =
+        parse_valid_port(body.get("companionPort"), "companionPort")?.unwrap_or(DEFAULT_COMPANION_PORT);
 
     if let Some(direct_host) = body
         .get("host")
@@ -403,27 +611,39 @@ fn dispatch_api(
                 ui.capture_system_keys = v;
             }
             crate::save_ui_prefs(&state.paths, &ui)?;
+            let mut ipc_notes: Vec<String> = Vec::new();
             if let Some(enabled) = body.get("privacyScreen").and_then(Value::as_bool) {
-                let _ = state.players.send_stream_ipc_command(
+                if let Err(err) = state.players.send_stream_ipc_command(
                     None,
                     &json!({
                         "protocolVersion": 1,
                         "command": "setPrivacyScreen",
                         "enabled": enabled,
                     }),
-                );
+                ) {
+                    ipc_notes.push(format!("privacyScreen: {err}"));
+                }
             }
             if let Some(enabled) = body.get("lockOnDisconnect").and_then(Value::as_bool) {
-                let _ = state.players.send_stream_ipc_command(
+                if let Err(err) = state.players.send_stream_ipc_command(
                     None,
                     &json!({
                         "protocolVersion": 1,
                         "command": "setLockOnDisconnect",
                         "enabled": enabled,
                     }),
-                );
+                ) {
+                    ipc_notes.push(format!("lockOnDisconnect: {err}"));
+                }
             }
-            Ok(serde_json::to_value(ui)?)
+            let mut out = serde_json::to_value(ui)?;
+            if !ipc_notes.is_empty() {
+                if let Some(obj) = out.as_object_mut() {
+                    obj.insert("ipcDeferred".into(), json!(true));
+                    obj.insert("ipcNote".into(), json!(ipc_notes.join("; ")));
+                }
+            }
+            Ok(out)
         }
         "onboarding/status" => {
             let pending = if state.smoke_mode || state.verify_all_buttons {
@@ -495,7 +715,7 @@ fn dispatch_api(
                         .and_then(|reg| reg.get_by_address(address).map(|r| r.uuid.clone()))
                 })
                 .unwrap_or_else(|| Uuid::new_v4().to_string());
-            let port = body["port"].as_u64().map(|p| p as u16);
+            let port = parse_valid_port(body.get("port"), "port")?;
             let mac = body["mac"]
                 .as_str()
                 .filter(|s| !s.is_empty())
@@ -519,9 +739,14 @@ fn dispatch_api(
                     match p2p_tunnel::resolve_presence_concurrent(&parsed, &configured_servers) {
                         Ok((winner, presence)) => {
                             let best_ip = presence.addresses.first().cloned().unwrap_or_default();
+                            if best_ip.trim().is_empty() {
+                                anyhow::bail!("邀请链接未解析到可用主机地址，请确认被控端在线或改用局域网地址");
+                            }
                             (best_ip, None, Some(winner), presence.addresses)
                         }
-                        Err(_) => (String::new(), None, None, Vec::new()),
+                        Err(err) => {
+                            anyhow::bail!("邀请链接解析失败，未能获取主机地址: {err}");
+                        }
                     }
                 };
             let rec = save_host_record(&state.paths, &parsed.host_id, &name, &addr, port, None)?;
@@ -644,10 +869,8 @@ fn dispatch_api(
         }
         "hosts/authorize" => {
             let uuid = body["uuid"].as_str().unwrap_or("");
-            let port = body["port"]
-                .as_u64()
-                .map(|p| p as u16)
-                .unwrap_or(DEFAULT_COMPANION_PORT);
+            let port =
+                parse_valid_port(body.get("port"), "port")?.unwrap_or(DEFAULT_COMPANION_PORT);
             let password = body.get("password").and_then(Value::as_str);
             let invitation = body.get("invitation").and_then(Value::as_str);
             let request_approval = body
@@ -751,22 +974,29 @@ fn dispatch_api(
             if local_host::is_self_host_address(host) {
                 anyhow::bail!("不能连接本机作为远程主机。");
             }
-            let prefs = load_prefs(&state.paths)?;
+            let global_prefs = load_prefs(&state.paths)?;
+            let prefs = rec.effective_stream_prefs(&global_prefs);
+            let ui_prefs = crate::load_ui_prefs(&state.paths);
+            let smart_super_screen = rec
+                .smart_super_screen
+                .unwrap_or(ui_prefs.smart_super_screen);
             let identity = gamestream::ClientIdentity::load_or_create(&state.paths.identity_dir())?;
             let pinned_fp = rec
                 .server_cert_pem
                 .as_deref()
                 .and_then(gamestream::cert_pem_fingerprint_bytes);
+            let companion_port = rec.companion_port.unwrap_or(DEFAULT_COMPANION_PORT);
             let prepared_id =
                 crate::device_access::DeviceKey::load_or_create(&state.paths.identity_dir())
                     .ok()
                     .and_then(|dev_key| {
                         companion::prepare_host_display_select(
                             host,
-                            DEFAULT_COMPANION_PORT,
+                            companion_port,
                             &identity,
                             &dev_key,
                             prefs.preferred_display_id.as_deref(),
+                            smart_super_screen,
                             None,
                             Duration::from_secs(10),
                         )
@@ -780,7 +1010,7 @@ fn dispatch_api(
                 .and_then(|(w, h)| {
                     Some((u32::try_from(w).ok()?, u32::try_from(h).ok()?))
                 });
-            let cfg = gamestream::negotiate_stream_launch_with_client_size(
+            let mut cfg = gamestream::negotiate_stream_launch_with_client_size(
                 host,
                 rec.http_port,
                 rec.https_port,
@@ -793,6 +1023,32 @@ fn dispatch_api(
                 prepared_id.as_deref(),
                 Duration::from_secs(8),
             )?;
+            cfg.smart_super_screen = smart_super_screen;
+            cfg.privacy_screen = rec.privacy_screen.unwrap_or(ui_prefs.privacy_screen);
+            cfg.lock_on_disconnect = rec
+                .lock_on_disconnect
+                .unwrap_or(ui_prefs.lock_on_disconnect);
+            cfg.capture_system_keys = rec
+                .capture_system_keys
+                .unwrap_or(ui_prefs.capture_system_keys);
+            if let Some(raw_range) = body
+                .get("colorRange")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let normalized = raw_range.to_ascii_lowercase();
+                if matches!(normalized.as_str(), "auto" | "limited" | "full") {
+                    cfg.color_range = normalized;
+                } else {
+                    anyhow::bail!("invalid colorRange '{raw_range}', expected auto|limited|full");
+                }
+            } else if let Ok(env_range) = std::env::var("PIULINK_COLOR_RANGE") {
+                let normalized = env_range.trim().to_ascii_lowercase();
+                if matches!(normalized.as_str(), "auto" | "limited" | "full") {
+                    cfg.color_range = normalized;
+                }
+            }
             let session = state
                 .players
                 .launch_for_host(&cfg, Some(uuid.to_string()))?;
@@ -857,7 +1113,31 @@ fn dispatch_api(
                 return Ok(json!({ "ok": true, "command": command }));
             }
             send_res?;
-            persist_stream_control_pref(&state.paths, command, body)?;
+            let host_uuid = body
+                .get("hostUuid")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    let sessions = state.players.list();
+                    if let Some(sid) = session_id {
+                        sessions
+                            .into_iter()
+                            .find(|s| s.session_id == sid)
+                            .and_then(|s| s.host_uuid)
+                    } else {
+                        sessions
+                            .into_iter()
+                            .find(|s| s.running)
+                            .and_then(|s| s.host_uuid)
+                    }
+                });
+            persist_stream_control_pref_for_host(
+                &state.paths,
+                host_uuid.as_deref(),
+                command,
+                body,
+            )?;
             Ok(json!({ "ok": true, "command": command }))
         }
         "shortcuts" => {
@@ -950,11 +1230,12 @@ fn dispatch_api(
         }
         "ssh/save" => {
             let mut store = ssh::SshStore::load(&state.paths.ssh_file())?;
+            let ssh_port = parse_valid_port(body.get("port"), "port")?.unwrap_or(22);
             let prof = store.upsert(
                 body.get("id").and_then(Value::as_str).map(str::to_string),
                 body["name"].as_str().unwrap_or("").to_string(),
                 body["host"].as_str().unwrap_or("").to_string(),
-                body["port"].as_u64().unwrap_or(22) as u16,
+                ssh_port,
                 body["username"].as_str().unwrap_or("").to_string(),
                 body.get("identityFile")
                     .and_then(Value::as_str)
@@ -1065,7 +1346,9 @@ fn dispatch_api(
                 &PathBuf::from(&downloaded.local_path),
                 downloaded.size_bytes,
             );
-            let _ = store.save(&state.paths.files_file());
+            if let Err(err) = store.save(&state.paths.files_file()) {
+                crate::append_client_log(&format!("[WARN] files/download store save failed: {err}"));
+            }
             Ok(json!({
                 "ok": true,
                 "download": downloaded,
@@ -1085,7 +1368,9 @@ fn dispatch_api(
             let mut store = files::FileTransferStore::load(&state.paths.files_file())?;
             let item = store.enqueue_send(&host_uuid, &local_path)?;
             store.mark_in_progress(&item.id);
-            let _ = store.save(&state.paths.files_file());
+            if let Err(err) = store.save(&state.paths.files_file()) {
+                crate::append_client_log(&format!("[WARN] files/upload store save failed: {err}"));
+            }
 
             match companion::upload_transfer_file(
                 &host,
@@ -1096,7 +1381,9 @@ fn dispatch_api(
             ) {
                 Ok(uploaded) => {
                     store.mark_completed(&item.id, uploaded.size_bytes);
-                    let _ = store.save(&state.paths.files_file());
+                    if let Err(err) = store.save(&state.paths.files_file()) {
+                        crate::append_client_log(&format!("[WARN] files/upload completion save failed: {err}"));
+                    }
                     let updated = store
                         .items
                         .iter()
@@ -1111,27 +1398,114 @@ fn dispatch_api(
                 }
                 Err(err) => {
                     store.mark_failed(&item.id, err.to_string());
-                    let _ = store.save(&state.paths.files_file());
+                    if let Err(save_err) = store.save(&state.paths.files_file()) {
+                        crate::append_client_log(&format!("[WARN] files/upload failure save failed: {save_err}"));
+                    }
                     Err(err)
                 }
             }
         }
+        "files/drop-upload" => {
+            let paths: Vec<PathBuf> = body
+                .get("paths")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(PathBuf::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if paths.is_empty() {
+                anyhow::bail!("paths is required");
+            }
+            let drop_nx = body
+                .get("dropNx")
+                .and_then(Value::as_f64)
+                .map(|v| (v as f32).clamp(0.0, 1.0))
+                .unwrap_or(-1.0);
+            let drop_ny = body
+                .get("dropNy")
+                .and_then(Value::as_f64)
+                .map(|v| (v as f32).clamp(0.0, 1.0))
+                .unwrap_or(-1.0);
+            let (host_uuid, host, companion_port) = resolve_transfer_target(state, body, query)?;
+            let identity = gamestream::ClientIdentity::load_or_create(&state.paths.identity_dir())?;
+            let mut store = files::FileTransferStore::load(&state.paths.files_file())?;
+            let mut uploads = Vec::new();
+            for local_path in paths {
+                let item = store.enqueue_send(&host_uuid, &local_path)?;
+                store.mark_in_progress(&item.id);
+                if let Err(err) = store.save(&state.paths.files_file()) {
+                    crate::append_client_log(&format!("[WARN] files/drop-upload store save failed: {err}"));
+                }
+                match companion::upload_dropped_transfer_file(
+                    &host,
+                    companion_port,
+                    &identity,
+                    &local_path,
+                    drop_nx,
+                    drop_ny,
+                    Duration::from_secs(15),
+                ) {
+                    Ok(uploaded) => {
+                        store.mark_completed(&item.id, uploaded.size_bytes);
+                        if let Err(err) = store.save(&state.paths.files_file()) {
+                            crate::append_client_log(&format!("[WARN] files/drop-upload completion save failed: {err}"));
+                        }
+                        uploads.push(uploaded);
+                    }
+                    Err(err) => {
+                        store.mark_failed(&item.id, err.to_string());
+                        if let Err(save_err) = store.save(&state.paths.files_file()) {
+                            crate::append_client_log(&format!("[WARN] files/drop-upload failure save failed: {save_err}"));
+                        }
+                        return Err(err);
+                    }
+                }
+            }
+            Ok(json!({
+                "ok": true,
+                "uploads": uploads,
+            }))
+        }
         "files/enqueue" => {
             let host_uuid = body["hostUuid"].as_str().unwrap_or("");
             let local_path = PathBuf::from(body["localPath"].as_str().unwrap_or(""));
-            let mut store = files::FileTransferStore::load(&state.paths.files_file())?;
-            let item = store.enqueue_send(host_uuid, &local_path)?;
-            store.save(&state.paths.files_file())?;
+            let item = {
+                let _guard = state
+                    .file_queue
+                    .store_lock
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let mut store = files::FileTransferStore::load(&state.paths.files_file())?;
+                let item = store.enqueue_send(host_uuid, &local_path)?;
+                store.save(&state.paths.files_file())?;
+                item
+            };
+            trigger_file_queue_drainer(state.paths.clone(), state.file_queue.clone());
             Ok(serde_json::to_value(item)?)
         }
         "files/cancel" => {
             let id = body["id"].as_str().unwrap_or("");
+            let _guard = state
+                .file_queue
+                .store_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let mut store = files::FileTransferStore::load(&state.paths.files_file())?;
             let ok = store.cancel(id);
             store.save(&state.paths.files_file())?;
             Ok(json!({ "id": id, "cancelled": ok }))
         }
         "files/clear" => {
+            let _guard = state
+                .file_queue
+                .store_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let mut store = files::FileTransferStore::load(&state.paths.files_file())?;
             let removed = store.clear_finished();
             store.save(&state.paths.files_file())?;
@@ -1148,27 +1522,18 @@ fn dispatch_api(
         "prefs/save" => {
             let mut prefs = load_prefs(&state.paths)?;
             let prev_bitrate = prefs.bitrate_kbps;
+            if let Some(v) = body.get("width").and_then(Value::as_u64) {
+                prefs.width =
+                    u32::try_from(v).map_err(|_| anyhow::anyhow!("width out of range"))?;
+            }
+            if let Some(v) = body.get("height").and_then(Value::as_u64) {
+                prefs.height =
+                    u32::try_from(v).map_err(|_| anyhow::anyhow!("height out of range"))?;
+            }
             if let Some(v) = body.get("resolutionMode").and_then(Value::as_str) {
                 prefs.resolution_mode = match v.to_ascii_lowercase().as_str() {
                     "match_client" | "match-client" | "matchclient" => ResolutionMode::MatchClient,
                     "match_host" | "match-host" | "matchhost" => ResolutionMode::MatchHost,
-                    _ => ResolutionMode::Fixed,
-                };
-            }
-            if prefs.resolution_mode == ResolutionMode::Fixed {
-                if let Some(v) = body.get("width").and_then(Value::as_u64) {
-                    prefs.width =
-                        u32::try_from(v).map_err(|_| anyhow::anyhow!("width out of range"))?;
-                }
-                if let Some(v) = body.get("height").and_then(Value::as_u64) {
-                    prefs.height =
-                        u32::try_from(v).map_err(|_| anyhow::anyhow!("height out of range"))?;
-                }
-            }
-            if let Some(v) = body.get("resolutionMode").and_then(Value::as_str) {
-                prefs.resolution_mode = match v.to_ascii_lowercase().as_str() {
-                    "match_client" | "match-client" => ResolutionMode::MatchClient,
-                    "match_host" | "match-host" => ResolutionMode::MatchHost,
                     _ => ResolutionMode::Fixed,
                 };
             }
@@ -1331,9 +1696,8 @@ fn write_notices_state_atomic(path: &std::path::Path, saved: &Value) -> Result<(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(saved)?)?;
-    std::fs::rename(&tmp, path)?;
+    let json = serde_json::to_string_pretty(saved)?;
+    piulink_client_app::write_file_atomic(path, json.as_bytes())?;
     Ok(())
 }
 
@@ -1362,8 +1726,60 @@ fn write_http(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u
     Ok(())
 }
 
-/// Persists in-stream control changes back into the single authoritative local prefs stores
-/// (`stream-prefs.json` and `ui-prefs.json`) so global Settings and live controls never diverge.
+/// Persists in-stream control changes. When a `host_uuid` is present and registered in
+/// `hosts.json`, updates ONLY that host's per-host settings override so live adjustments never
+/// bleed across hosts or clobber global defaults. Falls back to global prefs only when no host
+/// context is available.
+fn persist_stream_control_pref_for_host(
+    paths: &ClientPaths,
+    host_uuid: Option<&str>,
+    command: &str,
+    body: &Value,
+) -> Result<()> {
+    if let Some(uuid) = host_uuid.filter(|u| !u.trim().is_empty()) {
+        if let Ok(mut reg) = load_registry(paths) {
+            if let Some(rec) = reg.get_by_uuid_mut(uuid) {
+                match command {
+                    "setBitrateKbps" => {
+                        if let Some(v) = body.get("value").and_then(Value::as_i64) {
+                            if v <= 0 {
+                                anyhow::bail!("bitrateKbps must be positive");
+                            }
+                            let mut prefs = match rec.stream_prefs.clone() {
+                                Some(existing) => existing,
+                                None => load_prefs(paths)?,
+                            };
+                            prefs.bitrate_kbps = u32::try_from(v)
+                                .map_err(|_| anyhow::anyhow!("bitrateKbps out of range"))?;
+                            prefs.validate()?;
+                            rec.stream_prefs = Some(prefs);
+                            save_registry(paths, &reg)?;
+                        }
+                        return Ok(());
+                    }
+                    "setPrivacyScreen" => {
+                        if let Some(enabled) = body.get("enabled").and_then(Value::as_bool) {
+                            rec.privacy_screen = Some(enabled);
+                            save_registry(paths, &reg)?;
+                        }
+                        return Ok(());
+                    }
+                    "setLockOnDisconnect" => {
+                        if let Some(enabled) = body.get("enabled").and_then(Value::as_bool) {
+                            rec.lock_on_disconnect = Some(enabled);
+                            save_registry(paths, &reg)?;
+                        }
+                        return Ok(());
+                    }
+                    _ => return Ok(()),
+                }
+            }
+        }
+    }
+    persist_stream_control_pref(paths, command, body)
+}
+
+/// Persists global fallback stream control changes when no per-host session UUID is available.
 fn persist_stream_control_pref(paths: &ClientPaths, command: &str, body: &Value) -> Result<()> {
     match command {
         "setBitrateKbps" => {
@@ -1448,6 +1864,7 @@ mod tests {
             verify_all_buttons: false,
             players: PlayerManager::new(),
             active_p2p_tunnels: Mutex::new(HashMap::new()),
+            file_queue: Arc::new(FileQueueWorker::default()),
             smoke_ack: Arc::new(Mutex::new(None)),
             on_smoke_ack: Arc::new(Mutex::new(None)),
         };
@@ -1473,6 +1890,61 @@ mod tests {
         assert_eq!(reloaded.bitrate_kbps, 45000);
         assert_eq!(reloaded.preferred_display_id.as_deref(), Some("DP-1"));
         assert!(reloaded.play_audio_on_host);
+
+        let _ = std::fs::remove_dir_all(&paths.data_dir);
+    }
+
+    #[test]
+    fn stream_control_for_host_isolates_per_host_without_polluting_globals() {
+        use piulink_client_app::{ComputerRecord, ComputerRegistry};
+        let paths = test_paths("per-host-isolation");
+        let mut reg = ComputerRegistry::new();
+        reg.upsert(ComputerRecord::new("host-a", "Host A", "192.168.1.10"))
+            .unwrap();
+        reg.upsert(ComputerRecord::new("host-b", "Host B", "192.168.1.20"))
+            .unwrap();
+        save_registry(&paths, &reg).unwrap();
+
+        let global_before = load_prefs(&paths).unwrap();
+        let ui_before = crate::load_ui_prefs(&paths);
+
+        persist_stream_control_pref_for_host(
+            &paths,
+            Some("host-b"),
+            "setBitrateKbps",
+            &json!({ "value": 12000 }),
+        )
+        .unwrap();
+        persist_stream_control_pref_for_host(
+            &paths,
+            Some("host-b"),
+            "setPrivacyScreen",
+            &json!({ "enabled": true }),
+        )
+        .unwrap();
+        persist_stream_control_pref_for_host(
+            &paths,
+            Some("host-b"),
+            "setLockOnDisconnect",
+            &json!({ "enabled": true }),
+        )
+        .unwrap();
+
+        // Global defaults must remain untouched.
+        assert_eq!(load_prefs(&paths).unwrap().bitrate_kbps, global_before.bitrate_kbps);
+        assert_eq!(crate::load_ui_prefs(&paths).privacy_screen, ui_before.privacy_screen);
+        assert_eq!(crate::load_ui_prefs(&paths).lock_on_disconnect, ui_before.lock_on_disconnect);
+
+        // Host B has its isolated overrides; Host A remains clean.
+        let reloaded = load_registry(&paths).unwrap();
+        let a = reloaded.get_by_uuid("host-a").unwrap();
+        let b = reloaded.get_by_uuid("host-b").unwrap();
+        assert!(a.stream_prefs.is_none());
+        assert!(a.privacy_screen.is_none());
+        assert!(a.lock_on_disconnect.is_none());
+        assert_eq!(b.stream_prefs.as_ref().unwrap().bitrate_kbps, 12000);
+        assert_eq!(b.privacy_screen, Some(true));
+        assert_eq!(b.lock_on_disconnect, Some(true));
 
         let _ = std::fs::remove_dir_all(&paths.data_dir);
     }

@@ -5,10 +5,13 @@ use super::{
     NEW_FRAME,
 };
 use crate::{chrome::Chrome, ipc::MicrophoneState};
-use piulink_windows_player::{Packed444Format, VideoSurface};
+use piulink_windows_player::{Packed444Format, PresentOutcome, VideoSurface};
 use std::{
     ptr::null_mut,
-    sync::{atomic::Ordering, Arc},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
@@ -136,11 +139,11 @@ impl State {
         let hwnd = window as usize;
         handle.set_callbacks(
             Arc::new(move |_serial, elapsed| {
-                controls.first_presented.store(true, Ordering::Release);
-                if let Ok(mut render) = controls.render_measurement.lock() {
-                    render.0 = render.0.saturating_add(1);
-                    render.1 += elapsed;
-                }
+                record_present_outcome(
+                    &controls.first_presented,
+                    &controls.render_measurement,
+                    PresentOutcome::Presented(elapsed),
+                );
             }),
             Arc::new(move || unsafe {
                 PostMessageW(hwnd as HWND, NEW_FRAME, 0, 0);
@@ -266,8 +269,7 @@ impl State {
             .map(|skin| skin.fullscreen_panel(viewport));
         let stats_panel = self
             .controls
-            .stats
-            .load(Ordering::Relaxed)
+            .hud_visible()
             .then(|| chrome.as_ref()?.performance_panel(viewport, toolbar))
             .flatten();
         let mic_panel = self
@@ -304,15 +306,24 @@ impl State {
         } else if let Ok(mut hud) = self.stats_hud.try_borrow_mut() {
             hud.hide();
         }
+        let drop_hover_panel = self
+            .drop_hover
+            .get()
+            .and_then(|_| chrome.as_ref()?.drop_hover_panel(viewport));
         let guide_panel = chrome
             .as_ref()
-            .filter(|_| self.show_guide.get())
+            .filter(|_| drop_hover_panel.is_none() && self.show_guide.get())
             .and_then(|skin| skin.guide_panel(viewport, fullscreen, toolbar));
-        let toast_panel = guide_panel.is_none().then(|| {
+        let toast_panel = (drop_hover_panel.is_none() && guide_panel.is_none()).then(|| {
             crate::stream_bar::current_hot_apply_toast()
                 .and_then(|_| chrome.as_ref()?.toast_panel(viewport))
         }).flatten();
-        let overlays = [toolbar, None, mic_panel, guide_panel.or(toast_panel)];
+        let overlays = [
+            toolbar,
+            None,
+            mic_panel,
+            drop_hover_panel.or(guide_panel).or(toast_panel),
+        ];
         let layout = ChromeLayout {
             client: rect_key(rect),
             viewport: rect_key(viewport),
@@ -347,8 +358,7 @@ impl State {
             .map(|skin| skin.fullscreen_panel(viewport));
         let stats = self
             .controls
-            .stats
-            .load(Ordering::Relaxed)
+            .hud_visible()
             .then(|| {
                 let skin = chrome.as_ref()?;
                 let frame = frame.as_ref()?;
@@ -394,11 +404,15 @@ impl State {
                 hud.hide();
             }
         }
+        let drop_hover = self
+            .drop_hover
+            .get()
+            .and_then(|hover| Some((hover, chrome.as_ref()?.drop_hover_panel(viewport)?)));
         let guide_panel = chrome
             .as_ref()
-            .filter(|_| self.show_guide.get())
+            .filter(|_| drop_hover.is_none() && self.show_guide.get())
             .and_then(|skin| skin.guide_panel(viewport, fullscreen, toolbar));
-        let toast = if guide_panel.is_none() {
+        let toast = if drop_hover.is_none() && guide_panel.is_none() {
             crate::stream_bar::current_hot_apply_toast()
                 .and_then(|msg| Some((msg, chrome.as_ref()?.toast_panel(viewport)?)))
         } else {
@@ -412,7 +426,10 @@ impl State {
                 stats.as_ref().map(|(panel, _)| *panel)
             },
             microphone.map(|(_, rect)| rect),
-            guide_panel.or_else(|| toast.as_ref().map(|(_, rect)| *rect)),
+            drop_hover
+                .map(|(_, rect)| rect)
+                .or(guide_panel)
+                .or_else(|| toast.as_ref().map(|(_, rect)| *rect)),
         ];
         let now = Instant::now();
         let presenting = print_dc.is_null() && self.controls.painting.load(Ordering::Relaxed);
@@ -477,7 +494,8 @@ impl State {
                     && frame
                         .bitmap
                         .get_or_init(|| Bitmap::from_frame(&frame, self.full_color_range))
-                        .draw(dc, target));
+                        .as_ref()
+                        .is_some_and(|bitmap| bitmap.draw(dc, target)));
             if !on_gpu && presenting && painted && frame.serial != self.presented.replace(frame.serial) {
                 self.controls.first_presented.store(true, Ordering::Release);
                 if let Ok(mut render) = self.controls.render_measurement.lock() {
@@ -497,7 +515,9 @@ impl State {
                 if let Some((label, panel)) = microphone {
                     skin.paint_microphone(dc, panel, label);
                 }
-                if let Some(panel) = guide_panel {
+                if let Some((hover, panel)) = drop_hover {
+                    skin.paint_drop_hover(dc, panel, hover.file_count);
+                } else if let Some(panel) = guide_panel {
                     skin.paint_guide(dc, panel, fullscreen, self.hovered.get());
                 } else if let Some((msg, panel)) = toast.as_ref() {
                     skin.paint_toast(dc, *panel, msg);
@@ -522,6 +542,9 @@ impl State {
                     self.tick.get(),
                     self.hovered.get(),
                 );
+                if let Some((hover, panel)) = drop_hover {
+                    skin.paint_drop_hover(dc, panel, hover.file_count);
+                }
             }
             if print_dc.is_null() {
                 self.last_chrome_layout.set(None);
@@ -585,10 +608,17 @@ impl Bitmap {
         ) > 0
     }
 
-    fn from_frame(frame: &Picture, full_range: bool) -> Self {
+    fn from_frame(frame: &Picture, full_range: bool) -> Option<Self> {
+        if frame.format.hdr() {
+            return None;
+        }
         let width = frame.width as usize;
         let height = frame.height as usize;
-        let mut pixels = Vec::with_capacity(width * height);
+        let total_pixels = width.checked_mul(height)?;
+        if total_pixels == 0 {
+            return None;
+        }
+        let mut pixels = Vec::with_capacity(total_pixels);
         let (offset, gain, red, green_cb, green_cr, blue) = if full_range {
             (0, 256, 403, 48, 120, 475)
         } else {
@@ -606,7 +636,7 @@ impl Bitmap {
         };
         match frame.format {
             PictureFormat::Nv12 => {
-                let y_len = width.saturating_mul(height);
+                let y_len = width.checked_mul(height)?;
                 if frame.bytes.len() >= y_len {
                     let (y, uv) = frame.bytes.split_at(y_len);
                     let chroma_rows = if width > 0 { uv.len() / width } else { 0 };
@@ -629,12 +659,28 @@ impl Bitmap {
                         .map(|ayuv| convert(ayuv[2], ayuv[1], ayuv[0])),
                 );
             }
-            _ => unreachable!("HDR frames are drawn with D3D11"),
+            PictureFormat::P010 | PictureFormat::Chroma444(Packed444Format::Y410) => {
+                return None;
+            }
         }
-        Self {
+        Some(Self {
             width: frame.width as i32,
             height: frame.height as i32,
             pixels,
+        })
+    }
+}
+
+fn record_present_outcome(
+    first_presented: &AtomicBool,
+    render_measurement: &Mutex<(u32, Duration)>,
+    outcome: PresentOutcome,
+) {
+    if let PresentOutcome::Presented(elapsed) = outcome {
+        first_presented.store(true, Ordering::Release);
+        if let Ok(mut render) = render_measurement.lock() {
+            render.0 = render.0.saturating_add(1);
+            render.1 += elapsed;
         }
     }
 }
@@ -758,6 +804,40 @@ mod render_tests {
             bitmap: std::sync::OnceLock::new(),
         };
         let bitmap = Bitmap::from_frame(&zero_copy_picture, false);
-        assert!(!bitmap.has_complete_pixels());
+        assert!(bitmap.as_ref().is_none_or(|b| !b.has_complete_pixels()));
+
+        let hdr_picture = Picture {
+            width: 1920,
+            height: 1080,
+            bytes: Vec::new(),
+            gpu_frame: None,
+            serial: 2,
+            format: PictureFormat::P010,
+            bitmap: std::sync::OnceLock::new(),
+        };
+        assert!(Bitmap::from_frame(&hdr_picture, false).is_none());
+    }
+
+    #[test]
+    fn skipped_present_outcome_does_not_advance_first_presented_or_render_stats() {
+        let first_presented = AtomicBool::new(false);
+        let render_measurement = Mutex::new((0u32, Duration::ZERO));
+
+        record_present_outcome(&first_presented, &render_measurement, PresentOutcome::Skipped);
+        assert!(!first_presented.load(Ordering::Acquire));
+        assert_eq!(*render_measurement.lock().unwrap(), (0, Duration::ZERO));
+
+        let blit = Duration::from_millis(2);
+        record_present_outcome(
+            &first_presented,
+            &render_measurement,
+            PresentOutcome::Presented(blit),
+        );
+        assert!(first_presented.load(Ordering::Acquire));
+        assert_eq!(*render_measurement.lock().unwrap(), (1, blit));
+
+        // Subsequent Skipped must not increment rendered counters or alter accumulated time.
+        record_present_outcome(&first_presented, &render_measurement, PresentOutcome::Skipped);
+        assert_eq!(*render_measurement.lock().unwrap(), (1, blit));
     }
 }

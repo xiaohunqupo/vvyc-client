@@ -81,28 +81,114 @@ fn player_display_modes_file() -> Option<PathBuf> {
         })
 }
 
+fn player_hud_modes_file() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .map(|base| {
+            base.join("PiuLink")
+                .join("Client")
+                .join("player-hud-modes.json")
+        })
+}
+
+fn is_valid_hud_mode(mode: &str) -> bool {
+    matches!(mode, "off" | "simple" | "detailed")
+}
+
 fn is_valid_display_mode(mode: &str) -> bool {
     matches!(mode, "fullscreen" | "windowed" | "borderless")
 }
 
-fn take_player_display_mode_at(path: &std::path::Path, profile_id: Uuid) -> Option<String> {
+struct JsonModesLock(PathBuf);
+
+impl JsonModesLock {
+    fn acquire(target: &std::path::Path) -> Option<Self> {
+        let lock_path = target.with_extension("json.lock");
+        if let Some(parent) = lock_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+        loop {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)
+            {
+                Ok(_) => return Some(Self(lock_path)),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if let Ok(meta) = fs::metadata(&lock_path) {
+                        if let Ok(modified) = meta.modified() {
+                            if modified.elapsed().unwrap_or_default()
+                                > std::time::Duration::from_secs(5)
+                            {
+                                let _ = fs::remove_file(&lock_path);
+                                continue;
+                            }
+                        }
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return None;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+}
+
+impl Drop for JsonModesLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn peek_player_display_mode_at(path: &std::path::Path, profile_id: Uuid) -> Option<String> {
+    let _lock = JsonModesLock::acquire(path)?;
     let text = fs::read_to_string(path).ok()?;
-    let mut map = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text).ok()?;
+    let map = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text).ok()?;
     let key = profile_id.to_string().to_ascii_lowercase();
-    let mode = map
-        .remove(&key)
-        .or_else(|| map.remove(&profile_id.to_string()))
+    map.get(&key)
+        .or_else(|| map.get(&profile_id.to_string()))
         .and_then(|v| v.as_str().map(str::to_owned))
-        .filter(|mode| is_valid_display_mode(mode));
-    if mode.is_some() {
+        .filter(|mode| is_valid_display_mode(mode))
+}
+
+fn remove_player_display_mode_if_matches_at(
+    path: &std::path::Path,
+    profile_id: Uuid,
+    expected_mode: &str,
+) {
+    let Some(_lock) = JsonModesLock::acquire(path) else {
+        return;
+    };
+    let Ok(text) = fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(mut map) =
+        serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text)
+    else {
+        return;
+    };
+    let exact = profile_id.to_string();
+    let key = exact.to_ascii_lowercase();
+    let current = map
+        .get(&key)
+        .or_else(|| map.get(&exact))
+        .and_then(|v| v.as_str());
+    if current == Some(expected_mode) {
+        map.remove(&key);
+        map.remove(&exact);
         if let Ok(updated) = serde_json::to_string_pretty(&map) {
             let _ = write_text_atomic(path, &updated);
         }
     }
-    mode
 }
 
 fn clear_player_display_mode_at(path: &std::path::Path, profile_id: Uuid) {
+    let Some(_lock) = JsonModesLock::acquire(path) else {
+        return;
+    };
     let Ok(text) = fs::read_to_string(path) else {
         return;
     };
@@ -132,27 +218,35 @@ fn sync_player_display_mode_in(
     modes_path: &std::path::Path,
     profile_id: Uuid,
 ) -> Option<String> {
-    let mode = take_player_display_mode_at(modes_path, profile_id)?;
+    let mode = peek_player_display_mode_at(modes_path, profile_id)?;
     let cancel = AtomicBool::new(false);
-    let _ = repo.mutate(&cancel, |profiles| {
+    let mut applied = false;
+    let result = repo.mutate(&cancel, |profiles| {
         let Some(profile) = profiles
             .iter_mut()
             .find(|profile| profile.id() == Some(profile_id))
         else {
             return Ok(());
         };
-        let mut settings = profile
-            .device()
-            .ok()
-            .and_then(|d| d.stream_settings)
-            .unwrap_or_else(load_default_stream_settings);
+        let existing_settings = profile.device().ok().and_then(|d| d.stream_settings);
+        let had_initialized = existing_settings
+            .as_ref()
+            .is_some_and(|s| !s.display_uninitialized);
+        let mut settings = existing_settings.unwrap_or_else(load_default_stream_settings);
         settings.display_mode = mode.clone();
+        settings.display_uninitialized = !had_initialized;
         if validate_settings(&settings).is_ok() {
             profile.configure(&settings);
+            applied = true;
         }
         Ok(())
     });
-    Some(mode)
+    if result.is_ok() && applied {
+        remove_player_display_mode_if_matches_at(modes_path, profile_id, &mode);
+        Some(mode)
+    } else {
+        None
+    }
 }
 
 /// Applies a pending player-toggled display mode recorded specifically for `profile_id`.
@@ -162,6 +256,149 @@ pub(crate) fn sync_player_display_mode(profile_id: Uuid) -> Option<String> {
     let modes_path = player_display_modes_file()?;
     let repo = Repository::local().ok()?;
     sync_player_display_mode_in(&repo, &modes_path, profile_id)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingHudEntry {
+    mode: String,
+    last_active: Option<String>,
+}
+
+fn parse_pending_hud_entry(value: &serde_json::Value) -> Option<PendingHudEntry> {
+    match value {
+        serde_json::Value::String(s) if is_valid_hud_mode(s) => Some(PendingHudEntry {
+            mode: s.clone(),
+            last_active: None,
+        }),
+        serde_json::Value::Object(obj) => {
+            let mode = obj
+                .get("hudMode")
+                .and_then(|v| v.as_str())
+                .filter(|m| is_valid_hud_mode(m))?
+                .to_owned();
+            let last_active = obj
+                .get("lastActiveHudMode")
+                .and_then(|v| v.as_str())
+                .filter(|m| matches!(*m, "simple" | "detailed"))
+                .map(str::to_owned);
+            Some(PendingHudEntry { mode, last_active })
+        }
+        _ => None,
+    }
+}
+
+fn peek_player_hud_mode_at(path: &std::path::Path, profile_id: Uuid) -> Option<PendingHudEntry> {
+    let _lock = JsonModesLock::acquire(path)?;
+    let text = fs::read_to_string(path).ok()?;
+    let map = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text).ok()?;
+    let key = profile_id.to_string().to_ascii_lowercase();
+    map.get(&key)
+        .or_else(|| map.get(&profile_id.to_string()))
+        .and_then(parse_pending_hud_entry)
+}
+
+fn remove_player_hud_mode_if_matches_at(
+    path: &std::path::Path,
+    profile_id: Uuid,
+    expected: &PendingHudEntry,
+) {
+    let Some(_lock) = JsonModesLock::acquire(path) else {
+        return;
+    };
+    let Ok(text) = fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(mut map) =
+        serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text)
+    else {
+        return;
+    };
+    let exact = profile_id.to_string();
+    let key = exact.to_ascii_lowercase();
+    let current = map
+        .get(&key)
+        .or_else(|| map.get(&exact))
+        .and_then(parse_pending_hud_entry);
+    if current.as_ref() == Some(expected) {
+        map.remove(&key);
+        map.remove(&exact);
+        if let Ok(updated) = serde_json::to_string_pretty(&map) {
+            let _ = write_text_atomic(path, &updated);
+        }
+    }
+}
+
+fn clear_player_hud_mode_at(path: &std::path::Path, profile_id: Uuid) {
+    let Some(_lock) = JsonModesLock::acquire(path) else {
+        return;
+    };
+    let Ok(text) = fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(mut map) =
+        serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text)
+    else {
+        return;
+    };
+    let key = profile_id.to_string().to_ascii_lowercase();
+    let removed_lower = map.remove(&key).is_some();
+    let removed_exact = map.remove(&profile_id.to_string()).is_some();
+    if removed_lower || removed_exact {
+        if let Ok(updated) = serde_json::to_string_pretty(&map) {
+            let _ = write_text_atomic(path, &updated);
+        }
+    }
+}
+
+fn clear_player_hud_mode(profile_id: Uuid) {
+    if let Some(path) = player_hud_modes_file() {
+        clear_player_hud_mode_at(&path, profile_id);
+    }
+}
+
+fn sync_player_hud_mode_in(
+    repo: &Repository,
+    modes_path: &std::path::Path,
+    profile_id: Uuid,
+) -> Option<String> {
+    let entry = peek_player_hud_mode_at(modes_path, profile_id)?;
+    let cancel = AtomicBool::new(false);
+    let mut applied = false;
+    let result = repo.mutate(&cancel, |profiles| {
+        let Some(profile) = profiles
+            .iter_mut()
+            .find(|profile| profile.id() == Some(profile_id))
+        else {
+            return Ok(());
+        };
+        let existing_settings = profile.device().ok().and_then(|d| d.stream_settings);
+        let had_initialized = existing_settings
+            .as_ref()
+            .is_some_and(|s| !s.display_uninitialized);
+        let mut settings = existing_settings.unwrap_or_else(load_default_stream_settings);
+        if let Some(ref last_active) = entry.last_active {
+            settings.extras.last_active_hud_mode = last_active.clone();
+        }
+        settings.display_uninitialized = !had_initialized;
+        if settings.extras.set_hud_mode(&entry.mode) && validate_settings(&settings).is_ok() {
+            profile.configure(&settings);
+            applied = true;
+        }
+        Ok(())
+    });
+    if result.is_ok() && applied {
+        remove_player_hud_mode_if_matches_at(modes_path, profile_id, &entry);
+        Some(entry.mode)
+    } else {
+        None
+    }
+}
+
+/// Applies a pending player-selected tri-state HUD mode recorded for `profile_id`.
+pub(crate) fn sync_player_hud_mode(profile_id: Uuid) -> Option<String> {
+    let modes_path = player_hud_modes_file()?;
+    let repo = Repository::local().ok()?;
+    sync_player_hud_mode_in(&repo, &modes_path, profile_id)
 }
 
 fn rendezvous_servers_file() -> Option<PathBuf> {
@@ -403,8 +640,10 @@ pub(crate) fn set_custom_port(port: Option<u16>) -> Result<(), String> {
         write_text_atomic(&path, &format!("{p}\n")).map_err(|_| "无法保存自定义端口。".to_owned())?;
         CUSTOM_PORT_CACHE.store(p, Ordering::Release);
     } else {
-        if path.exists() {
-            let _ = fs::remove_file(&path);
+        if let Err(err) = fs::remove_file(&path) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("无法清除自定义端口配置：{err}"));
+            }
         }
         CUSTOM_PORT_CACHE.store(u16::MAX, Ordering::Release);
     }
@@ -653,7 +892,8 @@ fn handle_device_action(action: Action, cancelled: &AtomicBool) -> Result<Reply,
             let input = Zeroizing::new(input);
             save(&name, &input, cancelled).map_err(SaveError::message)
         }
-        Action::Configure(id, settings, display) => {
+        Action::Configure(id, mut settings, display) => {
+            settings.display_uninitialized = false;
             validate_settings(&settings)?;
             if display
                 .as_deref()
@@ -664,16 +904,31 @@ fn handle_device_action(action: Action, cancelled: &AtomicBool) -> Result<Reply,
             let id = id
                 .parse::<Uuid>()
                 .map_err(|_| repository::MISSING.to_owned())?;
+            let mut display_mode_changed = false;
+            let mut hud_mode_changed = false;
             let configured = Repository::local()?.mutate(cancelled, |profiles| {
                 let profile = profiles
                     .iter_mut()
                     .find(|profile| profile.id() == Some(id))
                     .ok_or(repository::MISSING)?;
+                let prev = profile
+                    .device()
+                    .ok()
+                    .and_then(|d| d.stream_settings)
+                    .unwrap_or_else(load_default_stream_settings);
+                display_mode_changed = prev.display_mode != settings.display_mode;
+                hud_mode_changed = prev.extras.effective_hud_mode()
+                    != settings.extras.effective_hud_mode();
                 profile.configure(&settings);
                 profile.set_display(display);
                 profile.device().map(Reply::Configured)
             })?;
-            clear_player_display_mode(id);
+            if display_mode_changed {
+                clear_player_display_mode(id);
+            }
+            if hud_mode_changed {
+                clear_player_hud_mode(id);
+            }
             Ok(configured)
         }
         Action::SetAppFavorite {
@@ -787,6 +1042,12 @@ fn save_device(name: &str, input: &str, cancelled: &AtomicBool) -> Result<Reply,
     store_device(name, &endpoint, link, cancelled).map_err(Into::into)
 }
 
+pub(crate) fn is_placeholder_device_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    matches!(trimmed, "" | "受邀电脑" | "新电脑" | "localhost")
+        || trimmed.parse::<std::net::IpAddr>().is_ok()
+}
+
 pub(crate) fn save_invite_route(
     name: &str,
     link: &str,
@@ -799,13 +1060,17 @@ pub(crate) fn save_invite_route(
         if invite.host_id != route.host_id() {
             return Err("该连接与邀请中的主机不符。".into());
         }
+        if network::is_self_host_invite(&invite) {
+            return Err("不能连接本机作为远程主机。".into());
+        }
         let endpoint = Endpoint::parse_persisted(route.address())?;
-        store_device(
-            validate_name(name)?,
-            &endpoint,
-            Some(link.trim()),
-            cancelled,
-        )
+        let validated = validate_name(name)?;
+        let resolved_name = if is_placeholder_device_name(validated) {
+            network::read_host_name(&endpoint, cancelled).unwrap_or_else(|| validated.to_owned())
+        } else {
+            validated.to_owned()
+        };
+        store_device(&resolved_name, &endpoint, Some(link.trim()), cancelled)
     })();
     match result {
         Err(ref error) if error == CANCELLED => Ok(Reply::Cancelled),
@@ -995,12 +1260,17 @@ pub(crate) fn validate_settings(settings: &StreamSettings) -> Result<(), String>
             && !value.starts_with('0')
             && matches!(value.parse::<u32>(), Ok(v) if (min..=max).contains(&v) && v % 2 == 0)
     };
-    if !settings
-        .resolution
-        .split_once('x')
-        .is_some_and(|(width, height)| {
-            valid_dimension(width, 320, 8192) && valid_dimension(height, 240, 8192)
-        })
+    let is_sentinel_resolution = matches!(
+        settings.resolution.as_str(),
+        "match_client" | "match_host"
+    );
+    if !is_sentinel_resolution
+        && !settings
+            .resolution
+            .split_once('x')
+            .is_some_and(|(width, height)| {
+                valid_dimension(width, 320, 8192) && valid_dimension(height, 240, 8192)
+            })
     {
         return Err("分辨率请使用偶数 WIDTHxHEIGHT 格式（宽 320–8192，高 240–8192），例如 1920x1080。".into());
     }
@@ -1009,12 +1279,13 @@ pub(crate) fn validate_settings(settings: &StreamSettings) -> Result<(), String>
     {
         return Err("帧率须为 15–480，码率须为 500–500000 Kbps。".into());
     }
+    let codec_lower = settings.video_codec.to_ascii_lowercase();
     if !matches!(
         settings.auto_bitrate_preference.as_str(),
         "balanced" | "stable" | "quality"
     ) || !matches!(
-        settings.video_codec.as_str(),
-        "auto" | "H.264" | "HEVC" | "AV1"
+        codec_lower.as_str(),
+        "auto" | "h.264" | "h264" | "hevc" | "av1"
     ) || !matches!(
         settings.display_mode.as_str(),
         "fullscreen" | "windowed" | "borderless"
@@ -1043,6 +1314,25 @@ pub(crate) fn set_custom_port_for_test(port: u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validate_settings_accepts_match_sentinels_and_case_insensitive_codecs() {
+        for res in ["match_client", "match_host", "1920x1080"] {
+            for codec in ["auto", "H.264", "h264", "HEVC", "hevc", "AV1", "av1"] {
+                let s = StreamSettings {
+                    resolution: res.into(),
+                    video_codec: codec.into(),
+                    ..StreamSettings::default()
+                };
+                assert!(validate_settings(&s).is_ok(), "failed for res={res} codec={codec}");
+            }
+        }
+        let bad_res = StreamSettings {
+            resolution: "invalid".into(),
+            ..StreamSettings::default()
+        };
+        assert!(validate_settings(&bad_res).is_err());
+    }
 
     #[test]
     fn accepts_endpoint_format_with_default_and_custom_ports() {
@@ -1532,6 +1822,101 @@ mod tests {
         assert_eq!(
             sync_player_display_mode_in(&repo, &modes_path, id_b).as_deref(),
             Some("fullscreen")
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn player_hud_mode_sync_updates_both_representations_and_is_isolated() {
+        let dir = std::env::temp_dir().join(format!(
+            "piulink-player-hud-sync-{}-{}",
+            std::process::id(),
+            Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let hosts_path = dir.join("hosts.json");
+        let modes_path = dir.join("player-hud-modes.json");
+        let repo = Repository::for_test(hosts_path);
+        let cancel = AtomicBool::new(false);
+
+        let mut settings_a = StreamSettings::default();
+        settings_a.extras.set_hud_mode("off");
+        let mut settings_b = StreamSettings::default();
+        settings_b.extras.set_hud_mode("simple");
+
+        let (id_a, id_b) = repo
+            .mutate(&cancel, |profiles| {
+                let mut a = repository::Profile::new("DevA", "192.168.1.10:48989", None, None)?;
+                a.configure(&settings_a);
+                let id_a = a.id().unwrap();
+                let mut b = repository::Profile::new("DevB", "192.168.1.11:48989", None, None)?;
+                b.configure(&settings_b);
+                let id_b = b.id().unwrap();
+                profiles.push(a);
+                profiles.push(b);
+                Ok((id_a, id_b))
+            })
+            .unwrap();
+
+        let mut map = serde_json::Map::new();
+        map.insert(id_a.to_string(), serde_json::Value::String("detailed".into()));
+        write_text_atomic(&modes_path, &serde_json::to_string_pretty(&map).unwrap()).unwrap();
+
+        assert_eq!(sync_player_hud_mode_in(&repo, &modes_path, id_b), None);
+        assert_eq!(
+            sync_player_hud_mode_in(&repo, &modes_path, id_a).as_deref(),
+            Some("detailed")
+        );
+        assert_eq!(sync_player_hud_mode_in(&repo, &modes_path, id_a), None);
+
+        let loaded = repo.load().unwrap();
+        let dev_a = loaded
+            .iter()
+            .find(|p| p.id() == Some(id_a))
+            .unwrap()
+            .device()
+            .unwrap();
+        let dev_b = loaded
+            .iter()
+            .find(|p| p.id() == Some(id_b))
+            .unwrap()
+            .device()
+            .unwrap();
+        let extras_a = dev_a.stream_settings.unwrap().extras;
+        let extras_b = dev_b.stream_settings.unwrap().extras;
+        assert_eq!(extras_a.effective_hud_mode(), "detailed");
+        assert!(extras_a.show_performance_overlay);
+        assert_eq!(extras_b.effective_hud_mode(), "simple");
+        assert!(extras_b.show_performance_overlay);
+
+        let mut map = serde_json::Map::new();
+        map.insert(id_b.to_string(), serde_json::Value::String("off".into()));
+        write_text_atomic(&modes_path, &serde_json::to_string_pretty(&map).unwrap()).unwrap();
+        assert_eq!(
+            sync_player_hud_mode_in(&repo, &modes_path, id_b).as_deref(),
+            Some("off")
+        );
+        let loaded = repo.load().unwrap();
+        let dev_b = loaded
+            .iter()
+            .find(|p| p.id() == Some(id_b))
+            .unwrap()
+            .device()
+            .unwrap();
+        let extras_b = dev_b.stream_settings.unwrap().extras;
+        assert_eq!(extras_b.effective_hud_mode(), "off");
+        assert!(!extras_b.show_performance_overlay);
+
+        let mut map = serde_json::Map::new();
+        map.insert(id_a.to_string(), serde_json::Value::String("simple".into()));
+        map.insert(id_b.to_string(), serde_json::Value::String("detailed".into()));
+        write_text_atomic(&modes_path, &serde_json::to_string_pretty(&map).unwrap()).unwrap();
+        clear_player_hud_mode_at(&modes_path, id_a);
+        assert_eq!(sync_player_hud_mode_in(&repo, &modes_path, id_a), None);
+        assert_eq!(
+            sync_player_hud_mode_in(&repo, &modes_path, id_b).as_deref(),
+            Some("detailed")
         );
 
         let _ = fs::remove_dir_all(&dir);

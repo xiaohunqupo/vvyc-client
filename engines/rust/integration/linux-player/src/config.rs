@@ -50,6 +50,16 @@ pub struct PlayerConfig {
     pub audio_channels: u8,
     #[serde(default = "default_display_mode")]
     pub display_mode: String,
+    #[serde(default = "default_frame_pacing")]
+    pub frame_pacing: String,
+    #[serde(default = "default_true")]
+    pub smart_super_screen: bool,
+    #[serde(default)]
+    pub privacy_screen: bool,
+    #[serde(default)]
+    pub lock_on_disconnect: bool,
+    #[serde(default = "default_true")]
+    pub capture_system_keys: bool,
     #[serde(default = "default_true")]
     pub desktop_mouse_mode: bool,
     #[serde(default = "default_app_version")]
@@ -58,6 +68,8 @@ pub struct PlayerConfig {
     pub hdr: bool,
     #[serde(default)]
     pub enable_yuv444: bool,
+    #[serde(default = "default_color_range")]
+    pub color_range: String,
     #[serde(default)]
     pub show_performance_overlay: bool,
     #[serde(default)]
@@ -96,8 +108,14 @@ fn default_bitrate_kbps() -> u32 {
 fn default_audio_channels() -> u8 {
     2
 }
+fn default_frame_pacing() -> String {
+    "balanced".to_string()
+}
 fn default_display_mode() -> String {
     "windowed".to_string()
+}
+fn default_color_range() -> String {
+    "auto".to_string()
 }
 fn default_true() -> bool {
     true
@@ -126,10 +144,16 @@ impl Default for PlayerConfig {
             bitrate_kbps: default_bitrate_kbps(),
             audio_channels: default_audio_channels(),
             display_mode: default_display_mode(),
+            frame_pacing: default_frame_pacing(),
+            smart_super_screen: true,
+            privacy_screen: false,
+            lock_on_disconnect: false,
+            capture_system_keys: true,
             desktop_mouse_mode: true,
             app_version: default_app_version(),
             hdr: false,
             enable_yuv444: false,
+            color_range: default_color_range(),
             show_performance_overlay: false,
             title: None,
             headless: false,
@@ -236,6 +260,42 @@ impl PlayerConfig {
                     self.ipc_socket = Some(PathBuf::from(env_sock.trim()));
                 }
             }
+        }
+        if self.color_range.trim().is_empty() || self.color_range.trim().eq_ignore_ascii_case("auto") {
+            if let Ok(env_range) = std::env::var("PIULINK_COLOR_RANGE") {
+                let normalized = env_range.trim().to_ascii_lowercase();
+                if matches!(normalized.as_str(), "auto" | "limited" | "full") {
+                    self.color_range = normalized;
+                }
+            }
+        } else {
+            let normalized = self.color_range.trim().to_ascii_lowercase();
+            if !matches!(normalized.as_str(), "auto" | "limited" | "full") {
+                return Err(format!(
+                    "invalid color_range '{}', expected auto|limited|full",
+                    self.color_range
+                ));
+            }
+            self.color_range = normalized;
+        }
+        if self.frame_pacing.trim().is_empty() {
+            self.frame_pacing = default_frame_pacing();
+        } else {
+            let normalized = self.frame_pacing.trim().to_ascii_lowercase();
+            self.frame_pacing = match normalized.as_str() {
+                "lowest_latency" | "lowest-latency" | "lowestlatency" => {
+                    "lowest_latency".to_string()
+                }
+                "smoothest_video" | "smoothest-video" | "smoothestvideo" | "smoothest" => {
+                    "smoothest_video".to_string()
+                }
+                "balanced" => "balanced".to_string(),
+                other => {
+                    return Err(format!(
+                        "invalid frame_pacing '{other}', expected balanced|lowest_latency|smoothest_video"
+                    ))
+                }
+            };
         }
         Ok(())
     }
@@ -454,6 +514,21 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliAction, String> {
                     .ok_or("--display-mode requires windowed|fullscreen|borderless")?
                     .to_string();
             }
+            "--frame-pacing" => {
+                i += 1;
+                cfg.frame_pacing = args
+                    .get(i)
+                    .ok_or("--frame-pacing requires balanced|lowest_latency|smoothest_video")?
+                    .to_string();
+            }
+            "--smart-super-screen" => cfg.smart_super_screen = true,
+            "--no-smart-super-screen" => cfg.smart_super_screen = false,
+            "--privacy-screen" => cfg.privacy_screen = true,
+            "--no-privacy-screen" => cfg.privacy_screen = false,
+            "--lock-on-disconnect" => cfg.lock_on_disconnect = true,
+            "--no-lock-on-disconnect" => cfg.lock_on_disconnect = false,
+            "--capture-system-keys" => cfg.capture_system_keys = true,
+            "--no-capture-system-keys" => cfg.capture_system_keys = false,
             "--title" => {
                 i += 1;
                 cfg.title = Some(args.get(i).ok_or("--title requires a value")?.to_string());
@@ -462,6 +537,13 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliAction, String> {
             "--relative-mouse" => cfg.desktop_mouse_mode = false,
             "--hdr" => cfg.hdr = true,
             "--yuv444" => cfg.enable_yuv444 = true,
+            "--color-range" => {
+                i += 1;
+                cfg.color_range = args
+                    .get(i)
+                    .ok_or("--color-range requires auto|limited|full")?
+                    .to_string();
+            }
             "--stats-overlay" => cfg.show_performance_overlay = true,
             "--headless" | "--headless-smoke" => cfg.headless = true,
             "--headless-frames" => {
@@ -636,5 +718,31 @@ mod tests {
             ..Default::default()
         };
         assert!(cfg.normalize_and_validate().is_err());
+    }
+
+    #[test]
+    fn preserves_session_preference_fields_in_json() {
+        let raw = br#"{
+            "endpoint": "192.168.1.30:47989",
+            "framePacing": "lowest_latency",
+            "smartSuperScreen": false,
+            "privacyScreen": true,
+            "lockOnDisconnect": true,
+            "captureSystemKeys": false
+        }"#;
+        let cfg = PlayerConfig::from_json_slice(raw).expect("json");
+        assert_eq!(cfg.frame_pacing, "lowest_latency");
+        assert!(!cfg.smart_super_screen);
+        assert!(cfg.privacy_screen);
+        assert!(cfg.lock_on_disconnect);
+        assert!(!cfg.capture_system_keys);
+
+        let defaults = PlayerConfig::from_json_slice(br#"{"endpoint":"192.168.1.30:47989"}"#)
+            .expect("defaults");
+        assert_eq!(defaults.frame_pacing, "balanced");
+        assert!(defaults.smart_super_screen);
+        assert!(!defaults.privacy_screen);
+        assert!(!defaults.lock_on_disconnect);
+        assert!(defaults.capture_system_keys);
     }
 }

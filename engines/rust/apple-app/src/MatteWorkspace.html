@@ -696,6 +696,9 @@ function loadCustomShortcuts() {
 }
 function saveCustomShortcuts(list) {
   try { localStorage.setItem(SHORTCUT_STORAGE_KEY, JSON.stringify(list)); } catch (_) {}
+  try {
+    if (typeof msg === 'function') msg('saveCustomShortcuts', { shortcuts: list });
+  } catch (_) {}
 }
 let customShortcuts = loadCustomShortcuts();
 function secRow(title, desc, bodyHtml) {
@@ -754,8 +757,21 @@ function getSelfCheckStats() {
   const hostRunning = hs.running !== false && summary.running !== false;
   const rvCount = (state.rendezvousServers || []).length;
   const netOk = hostRunning && rvCount > 0;
+  const appTranslocated = !!hs.appTranslocated;
+  const installWarning = hs.appInstallWarning || '';
   const okCount = [screenOk, inputOk, hostRunning, netOk].filter(Boolean).length;
-  return { screenOk, inputOk, hostRunning, netOk, rvCount, okCount, total: 4, allOk: okCount === 4 };
+  return {
+    screenOk,
+    inputOk,
+    hostRunning,
+    netOk,
+    appTranslocated,
+    installWarning,
+    rvCount,
+    okCount,
+    total: 4,
+    allOk: okCount === 4 && !appTranslocated,
+  };
 }
 function hostHomeCard() {
   const hs = state.hostSummary || {};
@@ -780,23 +796,30 @@ function hostHomeCard() {
     : !changing && running && hs.inviteStatus && !inviteLink
       ? '<div class="p-banner" role="status" style="margin:8px 0 0">' + glyph('CircleAlert') + '<span>' + esc(hs.inviteStatus) + '</span></div>'
       : '';
-  const permMissing = state.isMac && (hs.inputAccessAllowed === false || hs.screenAccessAllowed === false);
+  const hostSettings = state.hostSettings || {};
+  const appTranslocated = state.isMac && !!hostSettings.appTranslocated;
+  const permMissing = state.isMac && (hs.inputAccessAllowed === false || hs.screenAccessAllowed === false || appTranslocated);
   const permBannerHtml = permMissing
-    ? '<div class="p-banner is-warning" role="alert" style="margin:8px 0 0">' +
+    ? '<div class="p-banner ' + (appTranslocated ? 'p-error' : 'is-warning') + '" role="alert" style="margin:8px 0 0">' +
       '<span><strong>' +
-      (hs.screenAccessAllowed === false && hs.inputAccessAllowed === false
-        ? '缺少录屏与辅助功能权限'
-        : hs.screenAccessAllowed === false
-          ? '未开启录屏权限'
-          : '未开启辅助功能权限') +
+      (appTranslocated
+        ? '请先将 PiuLink.app 移入「应用程序」目录后再授权'
+        : hs.screenAccessAllowed === false && hs.inputAccessAllowed === false
+          ? '缺少录屏与辅助功能权限'
+          : hs.screenAccessAllowed === false
+            ? '未开启录屏权限'
+            : '未开启辅助功能权限') +
       '</strong></span>' +
       '<div class="p-banner-actions">' +
-      (hs.screenAccessAllowed === false
-        ? '<button type="button" class="p-btn p-primary p-compact-pill" data-action="host-settings-cmd" data-cmd="open-screen-access">录屏设置</button>'
-        : '') +
-      (hs.inputAccessAllowed === false
-        ? '<button type="button" class="p-btn p-primary p-compact-pill" data-action="host-settings-cmd" data-cmd="request-input-access" ' + disabled(!!hs.checkingPermissions) + '>授权键鼠</button>'
-        : '') +
+      (appTranslocated
+        ? '<button type="button" class="p-btn p-primary p-compact-pill" data-action="open-self-check">查看修复方法</button>'
+        : (hs.screenAccessAllowed === false
+            ? '<button type="button" class="p-btn p-primary p-compact-pill" data-action="host-settings-cmd" data-cmd="open-screen-access">录屏设置</button>'
+            : '') +
+          (hs.inputAccessAllowed === false
+            ? '<button type="button" class="p-btn p-primary p-compact-pill" data-action="host-settings-cmd" data-cmd="request-input-access" ' + disabled(!!hs.checkingPermissions) + '>授权键鼠</button>'
+            : '') +
+          '<button type="button" class="p-btn p-secondary p-compact-pill" data-action="host-settings-cmd" data-cmd="reset-tcc-permissions">重置旧版权限</button>') +
       '<button type="button" class="p-btn p-ghost p-compact-pill" data-action="host-settings-cmd" data-cmd="recheck-permissions" ' + disabled(!!hs.checkingPermissions) + '>重检</button>' +
       '</div></div>'
     : '';
@@ -1068,8 +1091,8 @@ function renderHostSettingsBody() {
   const selfCheckBanner = '<section class="v6-mac-selfcheck-bar' + (sc.allOk ? '' : ' is-warn') + '" aria-label="本机状态自查">' +
     '<div class="v6-mac-selfcheck-left">' +
       glyph('Shield', 22) +
-      '<div><strong>本机状态自查 · ' + (sc.allOk ? '全部就绪' : ('已通过 ' + sc.okCount + '/' + sc.total + ' 项检测')) + '</strong>' +
-      '<small>' + (sc.allOk ? '已通过 4 项 macOS 核心检测' : '请授权缺失的 macOS 权限或启动被控服务') + '</small></div>' +
+      '<div><strong>本机状态自查 · ' + (sc.allOk ? '全部就绪' : sc.appTranslocated ? '安装路径异常' : ('已通过 ' + sc.okCount + '/' + sc.total + ' 项检测')) + '</strong>' +
+      '<small>' + (sc.allOk ? '已通过 4 项 macOS 核心检测' : sc.appTranslocated ? '请先将 PiuLink.app 移入 /Applications 并清除隔离属性后再授权' : '请授权缺失的 macOS 权限或启动被控服务') + '</small></div>' +
     '</div>' +
     '<div class="v6-mac-selfcheck-pills">' +
       '<span class="v6-sc-pill' + (sc.screenOk ? '' : ' is-warn') + '">' + (sc.screenOk ? '✓' : '⚠') + ' 屏幕录制权限</span>' +
@@ -1078,6 +1101,7 @@ function renderHostSettingsBody() {
       '<span class="v6-sc-pill' + (sc.netOk ? '' : ' is-warn') + '">' + (sc.netOk ? '✓' : '⚠') + ' 局域网/P2P 正常</span>' +
       (!sc.screenOk ? '<button type="button" class="p-btn p-primary p-compact-pill" data-action="host-settings-cmd" data-cmd="open-screen-access">录屏设置</button>' : '') +
       (!sc.inputOk ? '<button type="button" class="p-btn p-primary p-compact-pill" data-action="host-settings-cmd" data-cmd="request-input-access">授权键鼠</button>' : '') +
+      ((!sc.screenOk || !sc.inputOk) ? '<button type="button" class="p-btn p-secondary p-compact-pill" data-action="host-settings-cmd" data-cmd="reset-tcc-permissions">重置旧版权限</button>' : '') +
       '<button type="button" class="p-btn p-secondary p-compact-pill" data-action="host-settings-cmd" data-cmd="recheck-permissions">重新自查</button>' +
     '</div>' +
   '</section>';
@@ -1283,6 +1307,29 @@ function renderHostSettingsBody() {
   const errBanner = hs.error ? '<div class="p-banner p-error" role="alert" style="margin-bottom:14px">' + glyph('CircleAlert') + '<span>' + esc(hs.error) + '</span></div>' : '';
   return errBanner + selfCheckBanner + tabContent;
 }
+function resolveSettingsScope(srcState) {
+  const st = srcState || state || {};
+  const list = st.devices || [];
+  const raw = window.__settingsDeviceScope || '__global__';
+  if (raw === '__global__') {
+    window.__settingsDeviceScope = '__global__';
+    return '__global__';
+  }
+  if (list.some(d => d.id === raw)) {
+    return raw;
+  }
+  window.__settingsDeviceScope = '__global__';
+  return '__global__';
+}
+function draftForScope(srcState, targetScope) {
+  const st = srcState || state || {};
+  const sc = targetScope || resolveSettingsScope(st);
+  if (sc === '__global__') {
+    return { ...(st.stream || {}) };
+  }
+  const dev = (st.devices || []).find(d => d.id === sc);
+  return { ...((dev && dev.streamOverride) || st.stream || {}) };
+}
 function settings() {
   const defaultPort = state.defaultPort || 48989;
   const hostPortDisplay = (state.hostSettings && state.hostSettings.port) ? state.hostSettings.port : defaultPort;
@@ -1325,13 +1372,14 @@ function settings() {
   '</div>';
 
   const devices = state.devices || [];
-  const deviceScopeSelect = devices.length
-    ? '<select class="p-field" id="p-settings-device-scope" aria-label="当前配置设备作用域" style="min-width:140px;max-width:200px;height:34px;min-height:34px;padding:4px 24px 4px 10px">' +
-        devices.map(d => '<option value="' + esc(d.id) + '"' + (state.selected && d.id === state.selected.id ? ' selected' : '') + '>' + esc(d.name) + '</option>').join('') +
-      '</select>'
-    : '';
+  const activeScope = resolveSettingsScope(state);
+  const deviceScopeSelect = '<select class="p-field" id="p-settings-device-scope" aria-label="当前配置设备作用域" style="min-width:140px;max-width:200px;height:34px;min-height:34px;padding:4px 24px 4px 10px">' +
+      '<option value="__global__"' + (activeScope === '__global__' ? ' selected' : '') + '>全局默认</option>' +
+      devices.map(d => '<option value="' + esc(d.id) + '"' + (activeScope === d.id ? ' selected' : '') + '>' + esc(d.name) + '</option>').join('') +
+    '</select>';
 
-  const s = streamDraft || state.stream || {};
+  const scopedDevice = activeScope !== '__global__' ? devices.find(d => d.id === activeScope) : null;
+  const s = streamDraft || (scopedDevice && scopedDevice.streamOverride) || state.stream || {};
   const ls = state.liveStream || {};
   const isStreaming = !!(ls.active || ls.available);
   const reconfigBanner = isStreaming
@@ -1464,7 +1512,7 @@ function settings() {
       secRow('自定义连接与扫描端口', 'PiuLink 默认端口为 ' + defaultPort + '。未开启自定义时，局域网扫描和裸 IP 连接均优先使用默认端口。',
         '<label class="p-setting-row"><span>启用自定义发现端口<small>开启后将优先使用下方端口扫描局域网及解析未写端口号的地址</small></span><input class="p-switch" type="checkbox" id="p-custom-port-enabled" ' + (customPortEnabled ? 'checked' : '') + '></label>' +
         '<div class="v6-row-block">' + (customPortEnabled
-          ? '<div class="p-setting-row" style="padding:0 !important"><span>目标端口（1024–65514）<small>需与被控端 Host 监听端口一致</small></span><div class="p-inline-actions"><input class="p-field" id="p-custom-port-value" style="width:110px" inputmode="numeric" maxlength="5" value="' + esc(customPortDraft) + '"><button type="button" class="p-btn p-primary p-compact-pill" data-action="save-custom-port">应用端口</button></div></div>'
+          ? '<div class="p-setting-row" style="padding:0 !important"><span>目标端口（1029–65514）<small>需与被控端 Host 监听端口一致</small></span><div class="p-inline-actions"><input class="p-field" id="p-custom-port-value" style="width:110px" inputmode="numeric" maxlength="5" value="' + esc(customPortDraft) + '"><button type="button" class="p-btn p-primary p-compact-pill" data-action="save-custom-port">应用端口</button></div></div>'
           : (state.customPort
             ? '<div class="p-inline-actions" style="margin:0">' + withAction('save-custom-port','恢复默认端口 ' + defaultPort,null,'p-btn p-secondary p-compact-pill') + '</div>'
             : '<p class="p-note" style="margin:0">当前已使用默认端口 ' + esc(defaultPort) + '。</p>')) + '</div>') +
@@ -1518,9 +1566,10 @@ function settings() {
   }
 
   const showSaveBtn = ['stream','input'].includes(activeTab);
+  const isGlobalScope = activeScope === '__global__';
   const footerActions = showSaveBtn
     ? (isStreaming ? withAction('apply-live-reconfigure','串流中应用并重连','RefreshCw','p-btn p-secondary',disabled(state.busy)) : '') +
-      withAction('save-settings','保存并应用',null,'p-btn p-primary',disabled(!state.selected||state.busy))
+      withAction('save-settings','保存并应用',null,'p-btn p-primary',disabled((!isGlobalScope && !scopedDevice) || state.busy))
     : activeTab === 'appearance'
       ? withAction('export-skill','导出诊断 Skill','ArrowDownToLine','p-btn p-secondary') + withAction('about','关于 PiuLink')
       : '';
@@ -1647,26 +1696,37 @@ function selfCheckModal() {
       (actionHtml ? '<div class="v6-selfcheck-foot">' + actionHtml + '</div>' : '') +
     '</div>';
 
+  const installAlertHtml = sc.appTranslocated
+    ? '<div class="p-banner p-error" role="alert" style="margin-bottom:12px">' +
+        glyph('CircleAlert', 16) +
+        '<span><strong>安装路径异常（App Translocation）</strong>：' +
+          esc(sc.installWarning || '请先退出并将 PiuLink.app 拖入 /Applications 目录并清除隔离属性后再授权。') +
+        '</span></div>'
+    : '';
+
   return '<div class="p-modal-body">' +
-    '<p class="p-note" style="margin-top:0">实时检测 macOS 权限、VideoToolbox 硬件编码与局域网 / P2P 邀请通道健康度。</p>' +
+    '<p class="p-note" style="margin-top:0">实时检测 macOS 权限、VideoToolbox 硬件编码与局域网 / P2P 邀请通道健康度。若覆盖升级后系统设置开关已开但仍显示未授权，请先点击下方「重置旧版权限记录」。</p>' +
+    installAlertHtml +
     '<div class="v6-selfcheck-grid">' +
       checkCard('Monitor', '屏幕录制权限', sc.screenOk ? '已授权 · ScreenCaptureKit' : '未授权', sc.screenOk,
-        sc.screenOk ? '可正常采集 macOS 桌面与虚拟屏画面' : '未开启时远端连接将黑屏或无法采集桌面',
-        sc.screenOk ? '' : '<button type="button" class="p-btn p-primary p-compact-pill" data-action="host-settings-cmd" data-cmd="open-screen-access">打开隐私设置</button>') +
+        sc.screenOk ? '可正常采集 macOS 桌面与虚拟屏画面' : '未开启时远端连接将黑屏或无法采集桌面；开启后请点击系统提示的「退出并重新打开」',
+        sc.screenOk ? '' : '<button type="button" class="p-btn p-primary p-compact-pill" data-action="host-settings-cmd" data-cmd="open-screen-access" ' + disabled(sc.appTranslocated) + '>打开隐私设置</button>') +
       checkCard('Shield', '辅助功能权限', sc.inputOk ? '已授权 · 键鼠控制就绪' : '未授权', sc.inputOk,
         sc.inputOk ? '可正常接收远端键盘、鼠标与触控板控制' : '未开启时远端无法控制本机鼠标与键盘',
-        sc.inputOk ? '' : '<button type="button" class="p-btn p-primary p-compact-pill" data-action="host-settings-cmd" data-cmd="request-input-access">一键跳转授权</button>') +
+        sc.inputOk ? '' : '<button type="button" class="p-btn p-primary p-compact-pill" data-action="host-settings-cmd" data-cmd="request-input-access" ' + disabled(sc.appTranslocated) + '>一键跳转授权</button>') +
       checkCard('Sparkles', 'VideoToolbox 硬件编码', sc.hostRunning ? ('运行中 · ' + encMode) : '被控服务已暂停', sc.hostRunning,
         sc.hostRunning ? 'Apple Silicon / Intel VideoToolbox 编码通道就绪' : '启动被控服务后即可接收局域网与 P2P 串流',
         sc.hostRunning ? '' : '<button type="button" class="p-btn p-primary p-compact-pill" data-action="host-toggle-service">启动被控服务</button>') +
       checkCard('Globe', '局域网与 P2P 邀请通道', sc.netOk ? (lanText + ' · ' + sc.rvCount + ' 节点') : '需检查密码或节点', sc.netOk,
-        (hs.hasPassword ? '访问密码已设置 · ' : '尚未设置访问密码 · ') + (summary.inviteActive ? 'P2P 邀请已开启' : '局域网直连可用'),
-        hs.hasPassword ? '' : '<button type="button" class="p-btn p-secondary p-compact-pill" data-action="host-access">设置连接密码</button>') +
+        (hs.hasPassword ? '访问密码已设置 · ' : '尚未设置访问密码 · ') + (summary.inviteActive ? 'P2P 邀请已开启' : '局域网直连可用') + ' · macOS 15+ 请确认「隐私与安全性 → 本地网络」已允许 PiuLink',
+        (hs.hasPassword ? '' : '<button type="button" class="p-btn p-secondary p-compact-pill" data-action="host-access">设置连接密码</button> ') +
+        '<button type="button" class="p-btn p-ghost p-compact-pill" data-action="host-settings-cmd" data-cmd="open-local-network-settings">本地网络设置</button>') +
     '</div>' +
-    '<div class="p-summary-box" style="margin-top:12px">自查结果：' + sc.okCount + ' 项正常' + (sc.total - sc.okCount > 0 ? (' · ' + (sc.total - sc.okCount) + ' 项建议修复') : ' · 全部就绪') +
+    '<div class="p-summary-box" style="margin-top:12px">自查结果：' + sc.okCount + ' 项正常' + (sc.total - sc.okCount > 0 ? (' · ' + (sc.total - sc.okCount) + ' 项建议修复') : sc.appTranslocated ? ' · 需先移入 /Applications' : ' · 全部就绪') +
       (state.diagnosticsSummary ? ('<br>' + esc(state.diagnosticsSummary)) : '') + '</div>' +
   '</div>' +
   foot(
+    withAction('host-settings-cmd', '重置旧版权限记录', 'Shield', 'p-btn p-secondary', 'data-cmd="reset-tcc-permissions"') +
     withAction('host-settings-cmd', '重新自查', 'RefreshCw', 'p-btn p-secondary', 'data-cmd="recheck-permissions"') +
     withAction('export-skill', '导出诊断报告', 'ArrowDownToLine', 'p-btn p-secondary') +
     withAction('close-local-modal', '完成', null, 'p-btn p-primary')
@@ -1965,28 +2025,14 @@ function prompt() {
       withAction('answer-confirm', info.confirm || '确认', null, 'p-btn p-primary'));
 }
 let hostOnboardingStep = 0;
-let hostOnboardingCopied = false;
-function hostOnboardingBugTemplate() {
-  const machine = state.hostSummary?.machineName || state.machineName || 'Mac（请补充具体型号）';
-  return '【电脑与系统】' + machine + ' | 系统：macOS（请补充版本号与芯片，如 M4 / macOS 15.4）\n' +
-    '【显卡信息】Apple Silicon 核显 / 独显型号（请补充）\n' +
-    '【连接端设备】手机/平板/电脑型号与 PiuLink 版本（例如：iPad / 小米平板 / Android 0.3.x）\n' +
-    '【网络环境】局域网同 Wi-Fi / 异地 P2P / Tailscale（选一个）\n' +
-    '【执行的操作】我在执行什么操作时遇到了问题？（例如：点击启动主机 / 开始串流桌面 / 切换虚拟屏 / P2P 输入密码后）\n' +
-    '【遇到的问题】实际现象或报错提示是什么？（例如：一直转圈 / 黑屏但有声音 / 键鼠无响应）\n' +
-    '【AI诊断/日志】已使用 AI 诊断报告排查 / 已附带主机日志文件';
-}
 function hostOnboardingModal() {
-  const allowSkip = !!state.hostOnboardingAllowSkip;
-  const steps = ['1. 功能总览', '2. 局域网连接', '3. 异地 P2P', '4. AI 诊断工具', '5. 提 Bug 与日志'];
+  const steps = ['1. 功能总览', '2. 局域网连接', '3. 异地 P2P'];
   const nextLabels = [
-    '下一步：学习局域网连接 →',
-    '下一步：学习异地 P2P 连接 →',
-    '下一步：了解 AI 诊断工具 →',
-    '下一步：如何提 Bug 与上传日志 →',
+    '下一步：局域网连接 →',
+    '下一步：异地 P2P 连接 →',
     '我已了解，开始使用 PiuLink'
   ];
-  const s = Math.max(0, Math.min(4, hostOnboardingStep));
+  const s = Math.max(0, Math.min(2, hostOnboardingStep));
   const pills = '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px;">' +
     steps.map((label, i) => {
       const style = i === s
@@ -1996,10 +2042,7 @@ function hostOnboardingModal() {
           : 'background:transparent;color:var(--muted,#64748b);border:1px solid var(--line,rgba(128,128,128,0.22));';
       return '<span style="font-size:11.5px;padding:4px 9px;border-radius:9px;' + style + '">' + esc(label) + '</span>';
     }).join('') + '</div>';
-  const badge = '<div style="margin-bottom:12px;padding:9px 12px;border-radius:11px;font-size:12px;' +
-    (allowSkip
-      ? 'background:rgba(35,75,83,0.10);color:var(--ink);border:1px solid rgba(35,75,83,0.22);">随时可跳过 · 可在右上角「设置 → 新手使用引导」再次查看</div>'
-      : 'background:rgba(217,119,6,0.13);color:var(--pl-warn,#D97706);border:1px solid rgba(217,119,6,0.32);font-weight:600;">首次安装必读 · 请依次了解 5 步核心用法（完成后不再自动弹出）</div>');
+  const badge = '<div style="margin-bottom:12px;padding:9px 12px;border-radius:11px;font-size:12px;background:rgba(35,75,83,0.10);color:var(--ink);border:1px solid rgba(35,75,83,0.22);">随时可关闭或跳过 · 可在右上角「设置 → 新手使用引导」再次查看</div>';
   const card = (t, d, extra = '') =>
     '<div style="padding:12px 14px;border-radius:12px;margin-bottom:9px;background:var(--piu-glass-soft,rgba(255,255,255,0.06));border:1px solid var(--line,rgba(128,128,128,0.18));">' +
       '<div style="font-size:13.5px;font-weight:600;margin-bottom:4px;">' + t + '</div>' +
@@ -2007,57 +2050,29 @@ function hostOnboardingModal() {
     '</div>';
   let content = '';
   if (s === 0) {
-    content = '<p class="p-note" style="margin-top:0">这台 Mac 既可以做客户端，也可以做「被控端（Host）」。先花 30 秒了解被控端各个模块的作用：</p>' +
+    content = '<p class="p-note" style="margin-top:0">这台 Mac 既可以做客户端，也可以做「被控端（Host）」。先花 30 秒了解核心功能：</p>' +
       card('1. 串流引擎与 macOS 权限', '使用 ScreenCaptureKit 采集屏幕、VideoToolbox 硬件编码（H.264 / HEVC / HDR）。首次被控需要在系统设置中允许「屏幕录制」与「辅助功能」权限（后者用于远程键鼠控制）。') +
       card('2. 安全连接与设备授权（本机被控中心）', '设置「连接密码」或在新设备首次连接时通过弹窗确认，只有受信任设备可控制这台 Mac，随时可暂停或撤销。') +
       card('3. 虚拟屏幕与多屏切换', '支持串流物理屏幕或创建虚拟屏适配手机/平板比例，断开后自动清理临时虚拟屏并恢复原显示设置。') +
-      card('4. 文件传输、剪贴板、麦克风与远程唤醒', '支持局域网与 P2P 互传文件/文件夹（保存到「下载 → PiuLink」）、双向剪贴板同步、麦克风回传与远程唤醒。') +
-      card('5. 本机诊断与 AI 诊断报告', '遇到连不上、黑屏或键鼠失灵时，可在诊断面板一键检查权限与端口，并导出 AI 诊断报告快速定位。');
+      card('4. 文件传输、剪贴板、麦克风与远程唤醒', '支持局域网与 P2P 互传文件/文件夹（保存到「下载 → PiuLink」）、双向剪贴板同步、麦克风回传与远程唤醒。');
   } else if (s === 1) {
     content = card('为什么先试局域网（同 Wi-Fi）连接？', '手机和 Mac 连在同一个路由器/Wi-Fi 下延迟最低、最稳，建议新装后先在局域网跑通，再试异地连接。') +
-      card('第 1 步：确认主机已启动并授齐权限', '进入右上角「设置 → 本机被控中心」，确认主机处于运行状态，并在「macOS 权限」中允许「屏幕录制」与「辅助功能」。') +
+      card('第 1 步：确认主机已启动并授齐权限', '进入顶部「本机主机」，确认主机处于运行状态，并在「macOS 权限」中允许「屏幕录制」与「辅助功能」。') +
       card('第 2 步：客户端自动发现或填写本机地址', '同一 Wi-Fi 下客户端会自动发现这台 Mac；若未自动出现，在客户端输入本机局域网 IP（默认端口 ' + esc(state.defaultPort || 48989) + '）。') +
       card('第 3 步：完成连接授权', '输入你在 Mac 设置的「连接密码」，或在 Mac 弹出的「收到远程连接请求」窗口点击同意，即可选择 Desktop 开始串流。') +
-      card('小白避坑提示', '• 确保手机和 Mac 连的是同一个路由器（不要连访客 Wi-Fi 或开启 AP 隔离）。<br>• 如果 macOS 弹窗询问「本地网络」权限，请务必点「允许」。');
-  } else if (s === 2) {
+      card('连接小贴士', '• 确保手机和 Mac 连的是同一个路由器（不要连访客 Wi-Fi 或开启 AP 隔离）。<br>• 如果 macOS 弹窗询问「本地网络」权限，请务必点「允许」。');
+  } else {
     content = card('出门在外怎么连回家里的 Mac？用 P2P 打洞直连！', '无需公网 IP 和路由器映射，用手机 5G 或外地 Wi-Fi 即可通过 P2P 邀请链接/二维码建立加密直连。') +
-      card('第 1 步：先设置「连接密码」', '在「本机被控中心 → 安全与授权」设置连接密码，保障异地连接安全。') +
+      card('第 1 步：先设置「连接密码」', '在「本机主机 → 安全与授权」设置连接密码，保障异地连接安全。') +
       card('第 2 步：开启并复制 P2P 邀请链接 / 二维码', '开启外部 P2P 邀请后，复制邀请链接或展示二维码（链接支持随时刷新或关闭）。') +
       card('第 3 步：客户端粘贴或扫码打洞', '在客户端点击「粘贴邀请链接 / 扫码」，首次连接输入连接密码，两端会自动打洞建立直连。') +
       card('如果异地 P2P 偶尔不通怎么办？', '部分公司内网/校园网或严格对称 NAT 会限制 UDP 打洞。建议先用局域网或手机 5G 热点交叉验证，或在设置中核对打洞服务器。');
-  } else if (s === 3) {
-    content = '<div style="padding:13px 15px;border-radius:12px;margin-bottom:10px;background:rgba(22,163,74,0.14);border:1px solid rgba(22,163,74,0.35);">' +
-        '<div style="font-size:13.5px;font-weight:700;margin-bottom:4px;">⭐ 强烈推荐：遇到任何问题，优先使用 AI 诊断工具！</div>' +
-        '<div style="font-size:12.5px;line-height:1.65;">连不上、黑屏、没声音、键鼠不能动、P2P 失败……绝大多数问题把「AI 诊断报告」发给 AI 助手（Claude / Codex / Cursor / ChatGPT 等），1 分钟就能直接定位原因和修复步骤！</div>' +
-      '</div>' +
-      card('第一步：检查本机诊断与权限状态', '在「设置 → 诊断」与「本机被控中心 → macOS 权限」中确认屏幕录制、辅助功能、本地网络和 48989/48011 端口状态。') +
-      card('第二步：一键导出 AI 诊断报告', '导出脱敏后的系统、编码器、端口与近期运行日志，直接交给 AI 助手分析排查。',
-        '<div style="margin-top:10px;">' + withAction('export-skill', '立即导出 AI 诊断报告', null, 'p-btn p-secondary') + '</div>');
-  } else {
-    const tpl = hostOnboardingBugTemplate();
-    content = '<div style="padding:12px 14px;border-radius:12px;margin-bottom:10px;background:rgba(217,119,6,0.13);border:1px solid rgba(217,119,6,0.32);">' +
-        '<div style="font-size:13.5px;font-weight:700;margin-bottom:4px;">提问前请记住：只说「连不上 / 黑屏 / 闪退」完全无法排查！</div>' +
-        '<div style="font-size:12.5px;line-height:1.65;">如果 AI 诊断工具仍未解决，请先复制下面的标准提问模板说清楚你的电脑、系统、显卡、执行的操作和现象，并附上日志或诊断报告：</div>' +
-      '</div>' +
-      '<div style="margin-bottom:10px;">' +
-        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">' +
-          '<strong style="font-size:12.5px;">标准 Bug 提问模板</strong>' +
-          '<button type="button" class="p-btn p-secondary" data-action="host-onboarding-copy-template" style="padding:4px 10px;font-size:12px;">' + (hostOnboardingCopied ? '已复制模板 ✓' : '一键复制提问模板') + '</button>' +
-        '</div>' +
-        '<textarea id="p-onboarding-tpl" class="p-field" readonly rows="7" style="width:100%;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;line-height:1.55;">' + esc(tpl) + '</textarea>' +
-      '</div>' +
-      card('上传 / 查看日志与反馈入口', '反馈时请一并附上「导出 AI 诊断报告」或日志目录里的脱敏日志，方便开发者一眼定位。',
-        '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;">' +
-          withAction('open-log-dir', '打开日志目录', null, 'p-btn p-secondary') +
-          withAction('export-skill', '导出 AI 诊断报告', null, 'p-btn p-secondary') +
-          withAction('link', '加入 BUG 反馈群', null, 'p-btn p-secondary', 'data-index="1"') +
-        '</div>');
   }
-  const leftBtn = allowSkip ? withAction('close', '跳过引导', null, 'p-btn p-ghost') : '';
+  const leftBtn = withAction('close', '跳过引导', null, 'p-btn p-ghost');
   const prevBtn = s > 0 ? '<button type="button" class="p-btn p-secondary" data-action="host-onboarding-step" data-val="' + (s - 1) + '">← 上一步</button>' : '';
-  const nextBtn = s < 4
+  const nextBtn = s < 2
     ? '<button type="button" class="p-btn p-primary" data-action="host-onboarding-step" data-val="' + (s + 1) + '">' + esc(nextLabels[s]) + '</button>'
-    : '<button type="button" class="p-btn p-primary" data-action="host-onboarding-complete">' + esc(nextLabels[4]) + '</button>';
+    : '<button type="button" class="p-btn p-primary" data-action="host-onboarding-complete">' + esc(nextLabels[2]) + '</button>';
   return '<div class="p-modal-body">' + badge + pills + content + '</div>' +
     '<div class="p-modal-foot" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
       '<div>' + leftBtn + '</div>' +
@@ -2163,7 +2178,7 @@ function modal() {
     '<div class="p-empty-state">'+glyph('History',28)+'<p>暂无历史连接线路</p></div>')+formError()+'</div>'+foot(close());
   else return;
   const closeAction = localModal ? 'close-local-modal' : ((overlayMode === 'authorization' && state.prompt?.waiting) ? 'cancel-startup' : 'close');
-  const hideHeadClose = overlayMode === 'host-approval' || (overlayMode === 'host-onboarding' && !state.hostOnboardingAllowSkip);
+  const hideHeadClose = overlayMode === 'host-approval';
   const headCloseBtn = hideHeadClose ? '' : withAction(closeAction,'','X','p-icon-button','aria-label="关闭面板"');
   paint('#p-modal-content','<div class="p-modal-head"><h2>'+esc(title)+'</h2>'+headCloseBtn+'</div>'+body);
 }
@@ -2199,7 +2214,8 @@ window.PiuLinkRender = next => {
       tab=normalizeClientTab(next.settingsTab||'stream');
       hostTab=normalizeHostTab(next.hostTab||'overview');
       topView=(scope==='host'&&!next.appStore)?'host':'settings';
-      streamDraft={...next.stream};
+      const syncedScope = resolveSettingsScope(next);
+      streamDraft=draftForScope(next, syncedScope);
       customPortEnabled=!!next.customPort;
       customPortDraft=String(next.customPort||next.defaultPort||48989);
       hostPortCustom=!!next.hostSettings?.customPortEnabled;
@@ -2337,7 +2353,6 @@ document.addEventListener('click', event => {
       if (localModal) { localModal = ''; modal(); return; }
       const pendingApprovalOnly = (!state.modal || state.modal === 'settings') && !state.appStore && !!(state.hostSummary?.pendingApproval && state.hostSummary?.pendingApprovalId);
       if (pendingApprovalOnly) return;
-      if (state.modal === 'host-onboarding' && !state.hostOnboardingAllowSkip) return;
       const act=(state.modal==='authorization'&&state.prompt?.waiting)?'cancel-startup':'close';
       msg(act);
     }
@@ -2361,7 +2376,8 @@ document.addEventListener('click', event => {
     } else if (target === 'settings') {
       topView = 'settings';
       scope = 'client';
-      if (!streamDraft) streamDraft = { ...(state.stream || {}) };
+      const syncedScope = resolveSettingsScope(state);
+      streamDraft = draftForScope(state, syncedScope);
       msg('settings');
     }
     paintTitlebar();
@@ -2390,7 +2406,8 @@ document.addEventListener('click', event => {
       if (!streamDraft) streamDraft = { ...(state.stream || {}) };
       streamDraft[key] = val;
       if (state.liveStream?.active || state.liveStream?.available) streamSettingsDirty = true;
-      if (state.selected && !state.busy) msg('save-settings', { draft: streamDraft });
+      const curScope = resolveSettingsScope(state);
+      if ((curScope === '__global__' || state.selected) && !state.busy) msg('save-settings', { draft: streamDraft, scope: curScope });
       paintWorkspace();
     }
     return;
@@ -2413,7 +2430,7 @@ document.addEventListener('click', event => {
       streamDraft.resolution = val;
     }
     if (state.liveStream?.active || state.liveStream?.available) streamSettingsDirty = true;
-    if (state.selected && !state.busy) msg('save-settings', { draft: streamDraft });
+    if (state.selected && !state.busy) msg('save-settings', { draft: streamDraft, scope: window.__settingsDeviceScope || '__global__' });
     paintWorkspace();
     return;
   }
@@ -2426,7 +2443,6 @@ document.addEventListener('click', event => {
     if (Number.isInteger(rw) && Number.isInteger(rh)) {
       const spec = rw + 'x' + rh + '@' + fpsNum;
       msg('live-apply-mode', { width: rw, height: rh, fps: fpsNum, mode: spec });
-      msg('set-mode', { width: rw, height: rh, fps: fpsNum, mode: spec });
     }
     modal();
     return;
@@ -2439,21 +2455,12 @@ document.addEventListener('click', event => {
     const rw = Number(parts[0]) || 1920, rh = Number(parts[1]) || 1080;
     const spec = rw + 'x' + rh + '@' + fpsNum;
     msg('live-apply-mode', { width: rw, height: rh, fps: fpsNum, mode: spec });
-    msg('set-mode', { width: rw, height: rh, fps: fpsNum, mode: spec });
     modal();
     return;
   }
-  if(action==='host-onboarding-step') { hostOnboardingStep=Math.max(0,Math.min(4,Number(button.dataset.val||0))); modal(); return; }
-  if(action==='host-onboarding-copy-template') {
-    const text = hostOnboardingBugTemplate();
-    try { navigator.clipboard?.writeText(text); } catch(_) {}
-    hostOnboardingCopied = true;
-    modal();
-    toast('已复制标准提问模板，可直接粘贴到反馈群或 GitHub Issue');
-    return;
-  }
-  if(action==='host-onboarding-open') { hostOnboardingStep=0; hostOnboardingCopied=false; msg(action); return; }
-  if(action==='host-onboarding-complete') { hostOnboardingStep=0; hostOnboardingCopied=false; msg(action); return; }
+  if(action==='host-onboarding-step') { hostOnboardingStep=Math.max(0,Math.min(2,Number(button.dataset.val||0))); modal(); return; }
+  if(action==='host-onboarding-open') { hostOnboardingStep=0; msg(action); return; }
+  if(action==='host-onboarding-complete') { hostOnboardingStep=0; msg(action); return; }
   if(action==='settings-scope') { scope=button.dataset.scope==='host'?'host':'client'; topView=scope==='host'?'host':'settings'; msg('settings-scope',{scope}); paintTitlebar(); paintWorkspace(); return; }
   if(action==='host-tab') { hostTab=normalizeHostTab(button.dataset.tab||'overview'); paintWorkspace(); return; }
   if(action==='host-create-vdd') {
@@ -2488,10 +2495,14 @@ document.addEventListener('click', event => {
     return;
   }
   if(action==='apply-live-reconfigure') {
-    if (!streamDraft) streamDraft = { ...(state.stream || {}) };
+    const curScope = resolveSettingsScope(state);
+    if (!streamDraft) streamDraft = draftForScope(state, curScope);
     streamSettingsDirty = false;
-    msg('save-settings', { draft: streamDraft });
-    msg('apply-live-reconfigure', { draft: streamDraft });
+    msg('apply-live-reconfigure', {
+      draft: streamDraft,
+      scope: curScope,
+      ...(curScope !== '__global__' ? { deviceId: curScope } : {})
+    });
     toast('正在应用新设置并重连串流…');
     paintWorkspace();
     return;
@@ -2502,12 +2513,18 @@ document.addEventListener('click', event => {
     const host = hostObj.address || hostObj.id || hostObj.name;
     const id = hostObj.id || '';
     if (action === 'transfer-send-file') {
-      transferStatusLocal = '正在向 ' + hostObj.name + ' 发送文件…';
-      msg('send-file', { host, id });
+      const explicitPath = (button.dataset.path || '').trim();
+      transferStatusLocal = explicitPath
+        ? ('正在向 ' + hostObj.name + ' 发送文件…')
+        : ('正在选择要发送给 ' + hostObj.name + ' 的文件…');
+      msg('send-file', { host, id, path: explicitPath, directory: false });
       paintWorkspace();
     } else if (action === 'transfer-send-folder') {
-      transferStatusLocal = '正在向 ' + hostObj.name + ' 发送文件夹…';
-      msg('transfer-folder', { host, id });
+      const explicitPath = (button.dataset.path || '').trim();
+      transferStatusLocal = explicitPath
+        ? ('正在向 ' + hostObj.name + ' 发送文件夹…')
+        : ('正在选择要发送给 ' + hostObj.name + ' 的文件夹…');
+      msg('transfer-folder', { host, id, path: explicitPath, directory: true });
       paintWorkspace();
     } else if (action === 'transfer-roots') {
       transferPath = '';
@@ -2577,7 +2594,7 @@ document.addEventListener('click', event => {
   if(action==='set-theme') { msg('appearance',{key:'theme',value:button.dataset.tab||'light'});return; }
   if(action==='set-language') { msg('appearance',{key:'language',value:button.dataset.lang||'system'});return; }
   if(action==='app-filter') { filter=button.dataset.filter;modal();return; }
-  if(action==='save-settings') { msg(action,{draft:streamDraft});return; }
+  if(action==='save-settings') { msg(action,{draft:streamDraft,scope:window.__settingsDeviceScope||'__global__'});return; }
   if(action==='live-cmd') { msg('live-command',{cmd:button.dataset.cmd,value:button.dataset.val});return; }
   if(action==='live-display-mode') {
     const targetMode = button.dataset.val;
@@ -2653,7 +2670,7 @@ document.addEventListener('click', event => {
     if (!streamDraft) streamDraft = { ...(state.stream || {}) };
     streamDraft.resolution = val;
     streamSettingsDirty = true;
-    msg('save-settings', { draft: streamDraft });
+    msg('save-settings', { draft: streamDraft, scope: window.__settingsDeviceScope || '__global__' });
     toast('已应用自定义分辨率 ' + val);
     seen.delete($('#p-home-content'));
     paintWorkspace();
@@ -2668,7 +2685,7 @@ document.addEventListener('click', event => {
     if (!streamDraft) streamDraft = { ...(state.stream || {}) };
     streamDraft.fps = String(fps);
     streamSettingsDirty = true;
-    msg('save-settings', { draft: streamDraft });
+    msg('save-settings', { draft: streamDraft, scope: window.__settingsDeviceScope || '__global__' });
     toast('已应用自定义帧率 ' + fps + ' FPS');
     seen.delete($('#p-home-content'));
     paintWorkspace();
@@ -2690,7 +2707,6 @@ document.addEventListener('click', event => {
     liveResDraft = rw + 'x' + rh;
     liveFpsDraft = String(fpsNum);
     msg('live-apply-mode', { width: rw, height: rh, fps: fpsNum, mode: spec });
-    msg('set-mode', { width: rw, height: rh, fps: fpsNum, mode: spec });
     toast('已请求切换自定义画面 ' + spec);
     modal();
     return;
@@ -2710,14 +2726,13 @@ document.addEventListener('click', event => {
       toast('请输入偶数宽高（宽 320–8192，高 240–8192），例如 2880x1800 或 2880x1800@120');
       return;
     }
-    if (!Number.isInteger(fpsNum) || fpsNum < 24 || fpsNum > 240) {
-      toast('刷新率须在 24–240 FPS 之间');
+    if (!Number.isInteger(fpsNum) || fpsNum < 24 || fpsNum > 360) {
+      toast('刷新率须在 24–360 FPS 之间');
       return;
     }
     const spec = rw + 'x' + rh + '@' + fpsNum;
     liveResDraft = ''; liveFpsDraft = '';
     msg('live-apply-mode', { width: rw, height: rh, fps: fpsNum, mode: spec });
-    msg('set-mode', { width: rw, height: rh, fps: fpsNum, mode: spec });
     return;
   }
   if(action==='host-paired-toggle') { msg(action,{id:button.dataset.id,enabled:button.dataset.enabled==='1'});return; }
@@ -2758,7 +2773,15 @@ document.addEventListener('change', event => {
     return;
   }
   if(event.target.id==='p-settings-device-scope') {
-    msg('select', { id: event.target.value });
+    const nextScope = event.target.value || '__global__';
+    window.__settingsDeviceScope = nextScope;
+    const syncedScope = resolveSettingsScope(state);
+    streamDraft = draftForScope(state, syncedScope);
+    if (syncedScope !== '__global__') {
+      msg('select', { id: syncedScope });
+    }
+    streamSettingsDirty = false;
+    paintWorkspace();
     return;
   }
   if(event.target.id==='p-bitrate-slider') {
@@ -2771,7 +2794,8 @@ document.addEventListener('change', event => {
       streamSettingsDirty = true;
       paintWorkspace();
     }
-    if (state.selected && !state.busy) msg('save-settings', { draft: streamDraft });
+    const curScope = resolveSettingsScope(state);
+    if ((curScope === '__global__' || state.selected) && !state.busy) msg('save-settings', { draft: streamDraft, scope: curScope });
     return;
   }
   if(event.target.id==='p-transfer-host') {
@@ -2844,7 +2868,8 @@ document.addEventListener('change', event => {
       streamSettingsDirty = true;
       paintWorkspace();
     }
-    if(state.selected && !state.busy) msg('save-settings',{draft:streamDraft});
+    const curScope = resolveSettingsScope(state);
+    if((curScope === '__global__' || state.selected) && !state.busy) msg('save-settings',{draft:streamDraft,scope:curScope});
   }
 });
 document.addEventListener('input', event => {
@@ -2919,7 +2944,6 @@ document.addEventListener('keydown', event => {
   if(event.key==='Escape') {
     event.preventDefault();
     if (localModal) { localModal = ''; modal(); return; }
-    if (state.modal === 'host-onboarding' && !state.hostOnboardingAllowSkip) return;
     const act=(state.modal==='authorization'&&state.prompt?.waiting)?'cancel-startup':(state.modal||state.menu?'close':'cancel-startup');
     msg(act);
     return;
@@ -2953,17 +2977,35 @@ document.addEventListener('keydown', event => {
   let appleUpdate = null;
 
   function loadDismissed() {
-    try { const raw = JSON.parse(localStorage.getItem(KEY_DISMISSED) || '[]'); return Array.isArray(raw) ? raw : []; }
-    catch (_) { return []; }
+    const out = new Set();
+    if (Array.isArray(state.dismissedAnnouncements)) {
+      for (const id of state.dismissedAnnouncements) {
+        if (typeof id === 'string' && id.trim()) out.add(id.trim());
+      }
+    }
+    try {
+      const raw = JSON.parse(localStorage.getItem(KEY_DISMISSED) || '[]');
+      if (Array.isArray(raw)) {
+        for (const id of raw) {
+          if (typeof id === 'string' && id.trim()) out.add(id.trim());
+        }
+      }
+    } catch (_) {}
+    return [...out];
   }
   function saveDismissed(list) {
+    state.dismissedAnnouncements = list.slice();
     try { localStorage.setItem(KEY_DISMISSED, JSON.stringify(list)); } catch (_) {}
   }
   function loadSkipped() {
+    const persisted = typeof state.skippedUpdateVersion === 'string' ? state.skippedUpdateVersion.trim() : '';
+    if (persisted) return persisted;
     try { return String(localStorage.getItem(KEY_SKIPPED) || '').trim(); } catch (_) { return ''; }
   }
   function saveSkipped(ver) {
-    try { localStorage.setItem(KEY_SKIPPED, String(ver || '').trim()); } catch (_) {}
+    const trimmed = String(ver || '').trim();
+    state.skippedUpdateVersion = trimmed;
+    try { localStorage.setItem(KEY_SKIPPED, trimmed); } catch (_) {}
   }
   function itemId(t, b) {
     let h = 2166136261;
@@ -2981,7 +3023,9 @@ document.addEventListener('keydown', event => {
   }
   window.appleNoticesHtml = function() {
     const parts = [];
-    if (appleUpdate && appleUpdate.version && !state.appStore) {
+    const dismissed = loadDismissed();
+    const skipped = loadSkipped();
+    if (appleUpdate && appleUpdate.version && !state.appStore && appleUpdate.version !== skipped) {
       parts.push(
         '<div class="p-update-banner" role="status">' +
           '<div class="p-notice-copy">' +
@@ -2995,7 +3039,7 @@ document.addEventListener('keydown', event => {
         '</div>'
       );
     }
-    for (const item of appleAnnouncements.slice(0, 3)) {
+    for (const item of appleAnnouncements.filter(a => !dismissed.includes(a.id)).slice(0, 3)) {
       parts.push(
         '<div class="p-announcement-card" role="note">' +
           '<div class="p-notice-copy">' +
@@ -3020,6 +3064,7 @@ document.addEventListener('keydown', event => {
       const id = dismissBtn.getAttribute('data-apple-dismiss-ann');
       const list = loadDismissed();
       if (id && !list.includes(id)) { list.push(id); saveDismissed(list); }
+      if (id) msg('dismiss-announcement', { id });
       appleAnnouncements = appleAnnouncements.filter(a => a.id !== id);
       repaintHome();
       return;
@@ -3028,6 +3073,7 @@ document.addEventListener('keydown', event => {
     if (skipBtn) {
       const ver = skipBtn.getAttribute('data-apple-skip-ver');
       saveSkipped(ver);
+      if (ver) msg('skip-update-version', { version: ver });
       appleUpdate = null;
       repaintHome();
       return;

@@ -118,6 +118,16 @@ impl AppleAppController {
         self.state.devices.iter().find(|d| d.id == id)
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(super) fn effective_stream_for(&self, device_id: &str) -> crate::state::StreamSettingsState {
+        self.state
+            .devices
+            .iter()
+            .find(|d| d.id == device_id)
+            .and_then(|d| d.stream_override.clone())
+            .unwrap_or_else(|| self.state.stream.clone())
+    }
+
     pub(super) fn selected_device_mut(&mut self) -> Option<&mut DeviceEntry> {
         let id = self.state.selected_device_id.clone()?;
         self.state.devices.iter_mut().find(|d| d.id == id)
@@ -262,6 +272,7 @@ impl AppleAppController {
             routes: Vec::new(),
             history: Vec::new(),
             apps: vec!["Desktop".into()],
+            stream_override: None,
         };
         self.state.devices.push(device);
         id
@@ -316,6 +327,8 @@ impl AppleAppController {
         Ok(())
     }
 
+    pub(super) const MAX_STREAM_FPS: u32 = 360;
+
     pub(super) fn parse_live_mode(spec: &str) -> Option<(u32, u32, Option<u32>)> {
         let mut parts = spec.trim().split(['x', 'X', '@']);
         let w: u32 = parts.next()?.trim().parse().ok()?;
@@ -326,7 +339,7 @@ impl AppleAppController {
         let fps = match parts.next() {
             Some(raw) => {
                 let f: u32 = raw.trim().parse().ok()?;
-                if f == 0 || f > 240 {
+                if f == 0 || f > Self::MAX_STREAM_FPS {
                     return None;
                 }
                 Some(f)

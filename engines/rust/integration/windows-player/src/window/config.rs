@@ -26,17 +26,29 @@ pub(super) struct Config {
     #[serde(default)]
     pub(super) auto_bitrate: bool,
     #[serde(default)]
+    pub(super) auto_bitrate_preference: String,
+    #[serde(default)]
     pub(super) hold_quality_on_loss: bool,
     pub(super) audio_channels: u8,
     pub(super) display_mode: String,
     pub(super) enable_vsync: Option<bool>,
     pub(super) desktop_mouse_mode: bool,
     pub(super) app_version: Option<String>,
+    #[serde(default)]
+    pub(super) gfe_version: Option<String>,
+    #[serde(default)]
+    pub(super) display_id: Option<String>,
+    #[serde(default)]
+    pub(super) remote_os: Option<String>,
     pub(super) hdr: bool,
     #[serde(default)]
     pub(super) enable_yuv444: bool,
     #[serde(default)]
     pub(super) show_performance_overlay: bool,
+    #[serde(default)]
+    pub(super) hud_mode: String,
+    #[serde(default)]
+    pub(super) last_active_hud_mode: String,
     #[serde(default)]
     pub(super) show_virtual_gamepad: bool,
     #[serde(default)]
@@ -71,6 +83,19 @@ impl Config {
             ));
         }
         serde_json::from_slice(&line).map_err(io::Error::other)
+    }
+
+    pub(super) fn initial_hud_mode(&self) -> piulink_client_app::HudMode {
+        use piulink_client_app::HudMode;
+        if self.hud_mode.trim().is_empty() {
+            if self.show_performance_overlay {
+                HudMode::Simple
+            } else {
+                HudMode::Off
+            }
+        } else {
+            HudMode::from_str_loose(&self.hud_mode)
+        }
     }
 
     fn target(&self) -> io::Result<SocketAddr> {

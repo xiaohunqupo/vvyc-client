@@ -9,11 +9,11 @@ use piulink_macos_player::{
         authorize_device_access, fetch_app_list, negotiate_stream_session, quit_remote_app,
         sign_device_access_proof, ClientIdentity,
     },
-    ipc::{IpcBridge, IpcCommand, TelemetryMessage},
+    ipc::{AutoFitStreamRequest, IpcBridge, IpcCommand, TelemetryMessage},
     keymap::{detect_hotkey, mac_keycode_to_moonlight_vk, PlayerHotkey},
     native::{
         poll_gamepads, probe_native_capabilities, NativeWindow, EV_CLOSE, EV_KEY, EV_MOUSE_ABS,
-        EV_MOUSE_BUTTON, EV_MOUSE_REL, EV_SCROLL, EV_TOOLBAR, TOOLBAR_DISCONNECT,
+        EV_MOUSE_BUTTON, EV_MOUSE_REL, EV_RESIZED, EV_SCROLL, EV_TOOLBAR, TOOLBAR_DISCONNECT,
         TOOLBAR_FULLSCREEN, TOOLBAR_HUD, TOOLBAR_IDR, TOOLBAR_MOUSE_CAPTURE,
         TOOLBAR_SHORTCUT_ALT_TAB, TOOLBAR_SHORTCUT_CAD, TOOLBAR_SHORTCUT_TASKMGR,
         TOOLBAR_SHORTCUT_WIN_D, TOOLBAR_VIEW_ONLY,
@@ -185,7 +185,7 @@ fn build_start_params(cfg: &PlayerConfig) -> StartParams {
         ri_key_id: cfg.ri_key_id,
         video_capabilities: 0x01,
         color_space: 1,
-        color_range: 0,
+        color_range: i32::from(!cfg.hdr && cfg.color_range.trim().eq_ignore_ascii_case("full")),
     }
 }
 
@@ -241,6 +241,7 @@ fn run_session(mut cfg: PlayerConfig) -> ExitCode {
 
     let win_handle = window.as_ref().map_or(0, NativeWindow::raw_handle);
     let bridge = Arc::new(MacPlatformBridge::new(cfg.headless, win_handle));
+    bridge.set_presentation_options(cfg.vsync, cfg.frame_pacing);
     struct WindowHandleGuard(Arc<MacPlatformBridge>);
     impl Drop for WindowHandleGuard {
         fn drop(&mut self) {
@@ -266,6 +267,7 @@ fn run_session(mut cfg: PlayerConfig) -> ExitCode {
             audio_packets: 0,
             rtt_ms: 0,
             session_id: cfg.session_id.clone(),
+            auto_fit_stream: None,
         });
     }
 
@@ -301,14 +303,20 @@ fn run_session(mut cfg: PlayerConfig) -> ExitCode {
     let mut host_cursor_hidden_sent = false;
     let mut last_cursor_shape = 0i32;
     let mut last_ipc_tick = Instant::now();
+    let mut pending_auto_fit: Option<(AutoFitStreamRequest, Instant)> = None;
+    let mut last_sent_auto_fit: Option<AutoFitStreamRequest> = None;
     let mut exit_code = ExitCode::SUCCESS;
+
+    if cfg.content_adaptive {
+        let _ = session::send_piulink_control(3, 1);
+    }
 
     // In desktop mouse mode, hide the remote host cursor so only the pixel-aligned Mac cursor is drawn.
     if let Some(ref win) = window {
         win.set_toolbar_status(&format_toolbar_status(
             cfg.width, cfg.height, cfg.fps, view_only,
         ));
-        if !win.is_mouse_captured() {
+        if win.is_desktop_mouse_mode() {
             let _ = session::send_piulink_control(2, 1);
             host_cursor_hidden_sent = true;
         }
@@ -429,7 +437,7 @@ fn run_session(mut cfg: PlayerConfig) -> ExitCode {
                                     PlayerHotkey::ToggleFullscreen => win.toggle_fullscreen(),
                                     PlayerHotkey::ToggleMouseCapture => {
                                         win.toggle_mouse_capture();
-                                        let hide = !win.is_mouse_captured();
+                                        let hide = win.is_desktop_mouse_mode();
                                         let _ = session::send_piulink_control(2, if hide { 1 } else { 0 });
                                         host_cursor_hidden_sent = hide;
                                         if hide {
@@ -479,11 +487,26 @@ fn run_session(mut cfg: PlayerConfig) -> ExitCode {
                             }
                         }
                     }
+                    EV_RESIZED => {
+                        let rw = (ev.a.max(0) as u32) & !1;
+                        let rh = (ev.b.max(0) as u32) & !1;
+                        let fullscreen = ev.c != 0;
+                        if rw >= 320 && rh >= 240 {
+                            pending_auto_fit = Some((
+                                AutoFitStreamRequest {
+                                    width: rw,
+                                    height: rh,
+                                    fullscreen,
+                                },
+                                Instant::now(),
+                            ));
+                        }
+                    }
                     EV_TOOLBAR => match ev.a {
                         TOOLBAR_FULLSCREEN => win.toggle_fullscreen(),
                         TOOLBAR_MOUSE_CAPTURE => {
                             win.toggle_mouse_capture();
-                            let hide = !win.is_mouse_captured();
+                            let hide = win.is_desktop_mouse_mode();
                             let _ = session::send_piulink_control(2, if hide { 1 } else { 0 });
                             host_cursor_hidden_sent = hide;
                         }
@@ -559,7 +582,7 @@ fn run_session(mut cfg: PlayerConfig) -> ExitCode {
                 break;
             }
 
-            let should_hide_host_cursor = !win.is_mouse_captured();
+            let should_hide_host_cursor = win.is_desktop_mouse_mode();
             if should_hide_host_cursor != host_cursor_hidden_sent {
                 let _ = session::send_piulink_control(
                     2,
@@ -568,20 +591,31 @@ fn run_session(mut cfg: PlayerConfig) -> ExitCode {
                 host_cursor_hidden_sent = should_hide_host_cursor;
             }
 
-            if host_cursor_hidden_sent {
-                let shape = session::get_piulink_ack(5);
-                if shape >= 0 && shape != last_cursor_shape {
-                    last_cursor_shape = shape;
-                    win.set_cursor_shape(shape);
-                }
+            let shape = session::get_piulink_ack(5);
+            if shape >= 0 && shape != last_cursor_shape {
+                last_cursor_shape = shape;
+                win.set_cursor_shape(shape);
+            }
+
+            let focused = win.is_focused();
+            if cfg.mute_on_focus_loss {
+                bridge.set_audio_muted(!focused);
             }
 
             // Poll connected macOS GameControllers
-            if !view_only {
+            if !view_only && (focused || cfg.background_gamepad) {
                 for gp in poll_gamepads(cfg.swap_gamepad_buttons) {
+                    if !cfg.multi_controller && gp.slot != 0 {
+                        continue;
+                    }
+                    let active_mask = if cfg.multi_controller {
+                        gp.active_mask
+                    } else {
+                        gp.active_mask & 0x1
+                    };
                     session::send_multi_controller(
                         gp.slot,
-                        gp.active_mask,
+                        active_mask,
                         gp.button_flags,
                         gp.lt,
                         gp.rt,
@@ -634,9 +668,21 @@ fn run_session(mut cfg: PlayerConfig) -> ExitCode {
         if let Some(ref mut ipc_bridge) = ipc {
             let decoded = bridge.frames_decoded();
             let send_first = !first_frame_sent && decoded > 0;
-            if send_first || now.duration_since(last_ipc_tick) >= Duration::from_millis(500) {
+            let ready_auto_fit = pending_auto_fit
+                .as_ref()
+                .is_some_and(|(_, at)| now.duration_since(*at) >= Duration::from_millis(150))
+                .then(|| pending_auto_fit.take().map(|(req, _)| req))
+                .flatten()
+                .filter(|req| last_sent_auto_fit.as_ref() != Some(req));
+            if send_first
+                || ready_auto_fit.is_some()
+                || now.duration_since(last_ipc_tick) >= Duration::from_millis(500)
+            {
                 if send_first {
                     first_frame_sent = true;
+                }
+                if let Some(ref req) = ready_auto_fit {
+                    last_sent_auto_fit = Some(req.clone());
                 }
                 last_ipc_tick = now;
                 ipc_bridge.send_telemetry(&TelemetryMessage {
@@ -653,6 +699,7 @@ fn run_session(mut cfg: PlayerConfig) -> ExitCode {
                     audio_packets: bridge.audio_packets_played(),
                     rtt_ms: current_rtt_ms(),
                     session_id: cfg.session_id.clone(),
+                    auto_fit_stream: ready_auto_fit,
                 });
             }
         }
@@ -800,7 +847,13 @@ fn main() -> ExitCode {
                 eprintln!("PiuLinkStream: failed to negotiate stream session: {err}");
                 return ExitCode::FAILURE;
             }
-            run_session(*cfg)
+            let quit_after = cfg.quit_after;
+            let endpoint = cfg.endpoint.clone();
+            let code = run_session(*cfg);
+            if quit_after {
+                let _ = quit_remote_app(&endpoint, Duration::from_secs(4));
+            }
+            code
         }
         Ok(CliAction::RunDirect(cfg)) => run_session(*cfg),
         Err(err) => {
@@ -837,5 +890,23 @@ mod tests {
 
         cfg.streaming_remotely = 1;
         assert_eq!(resolve_packet_size(&cfg), 1024);
+    }
+
+    #[test]
+    fn build_start_params_honors_color_range_and_hdr() {
+        let mut cfg = PlayerConfig::default();
+        cfg.endpoint = "192.168.1.50:47989".into();
+
+        cfg.color_range = "limited".into();
+        cfg.hdr = false;
+        assert_eq!(build_start_params(&cfg).color_range, 0);
+
+        cfg.color_range = "full".into();
+        cfg.hdr = false;
+        assert_eq!(build_start_params(&cfg).color_range, 1);
+
+        cfg.color_range = "full".into();
+        cfg.hdr = true;
+        assert_eq!(build_start_params(&cfg).color_range, 0);
     }
 }

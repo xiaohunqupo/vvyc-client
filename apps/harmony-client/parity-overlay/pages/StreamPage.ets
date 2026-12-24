@@ -496,20 +496,31 @@ struct StreamPage {
     this.connectingTip = pickRandomConnectingTip();
     // 主机息屏状态仅绑定当前主机与当前会话实测确认结果，不跨主机复用全局持久化键值
     this.hostScreenOff = false;
-    PreferencesUtil.get<boolean>('PiuLink.LockOnDisconnect', false).then((enabled: boolean) => {
+    PreferencesUtil.get<boolean>(this.hostPrefKey('lockOnDisconnect'), false).then((enabled: boolean) => {
       if (!this.pageDisposed) {
         this.lockOnDisconnect = enabled;
       }
     }).catch(() => {});
 
-    // 自动加载游戏关联的自定义按键配置
+    // 自动加载游戏关联的自定义按键配置（按 hostUuid + appId 隔离，避免跨主机同名 appId 互相覆盖）
     if (this.appId > 0) {
-      CustomKeyStore.loadGameProfile(this.appId).then((profile) => {
-        if (profile) {
+      const hostProfileKey = this.hostPrefKey(`customKeyProfile.${this.appId}`);
+      PreferencesUtil.get<string>(hostProfileKey, '').then(async (savedName: string) => {
+        if (this.pageDisposed) return;
+        if (savedName) {
+          const switched = await CustomKeyStore.switchProfile(savedName);
+          if (switched) {
+            this.customKeyProfileVersion++;
+            Logger.info('StreamPage', `[StreamPage] 自动加载主机专属游戏配置: ${switched.name}`);
+            return;
+          }
+        }
+        const profile = await CustomKeyStore.loadGameProfile(this.appId);
+        if (profile && !this.pageDisposed) {
           this.customKeyProfileVersion++;
           Logger.info('StreamPage', `[StreamPage] 自动加载游戏配置: ${profile.name}`);
         }
-      });
+      }).catch(() => {});
     }
     
     // 初始化 AI 按键推荐服务
@@ -1394,7 +1405,7 @@ struct StreamPage {
       const ack = MoonBridge.getPiuLinkControlAck(7);
       if (ack === expectedAck) {
         this.lockOnDisconnect = enabled;
-        PreferencesUtil.put('PiuLink.LockOnDisconnect', enabled).catch(() => {});
+        PreferencesUtil.put(this.hostPrefKey('lockOnDisconnect'), enabled).catch(() => {});
         ToastQueue.show({ message: enabled ? '断开后锁定主机 · 已开启' : '断开后锁定主机 · 已关闭', duration: 1800 });
         return true;
       }
@@ -1752,9 +1763,14 @@ struct StreamPage {
     });
   }
 
+  private hostPrefKey(key: string): string {
+    const hostId = (this.computerId || 'default').trim().toLowerCase();
+    return `piulink.host.${hostId}.${key}`;
+  }
+
   private setLocalCursorVisible(show: boolean): void {
     this.viewModel.showLocalCursor = show;
-    PreferencesUtil.put(SettingsKeys.SHOW_LOCAL_CURSOR, show).catch(() => {});
+    PreferencesUtil.put(this.hostPrefKey('showLocalCursor'), show).catch(() => {});
     try {
       pointer.setPointerVisibleSync(show);
     } catch (_) {}
@@ -1782,7 +1798,7 @@ struct StreamPage {
 
   private setAutoPipEnabled(enabled: boolean): void {
     this.autoPipEnabled = enabled;
-    PreferencesUtil.put('piulink.autoPip', enabled).catch(() => {});
+    PreferencesUtil.put(this.hostPrefKey('autoPip'), enabled).catch(() => {});
     ToastQueue.show({ message: enabled ? '已开启自动画中画' : '已关闭自动画中画', duration: 1600 });
   }
 
@@ -1905,9 +1921,9 @@ struct StreamPage {
         const profile = await CustomKeyStore.switchProfile(name);
         if (profile) {
           this.customKeyProfileVersion++;
-          // 保存游戏→配置关联
+          // 保存按 hostUuid + appId 隔离的游戏→配置关联
           if (this.appId > 0) {
-            CustomKeyStore.setGameProfile(this.appId, profile.name);
+            PreferencesUtil.put(this.hostPrefKey(`customKeyProfile.${this.appId}`), profile.name).catch(() => {});
           }
         }
       },
@@ -1942,7 +1958,7 @@ struct StreamPage {
       onTouchpadSensitivityChange: (sensitivity: number) => {
         this.touchpadSensitivity = sensitivity;
         this.touchInputHandler.setSensitivity(sensitivity);
-        PreferencesUtil.put('piulink.touchpadSensitivity', sensitivity).catch(() => {});
+        PreferencesUtil.put(this.hostPrefKey('touchpadSensitivity'), sensitivity).catch(() => {});
       },
       onToggleLocalCursor: (show: boolean) => {
         this.setLocalCursorVisible(show);
@@ -2000,10 +2016,21 @@ struct StreamPage {
         }
       },
       onToggleHideLeftFloatingBall: (hidden: boolean) => {
+        if (hidden && this.hideRightQuickDock) {
+          ToastQueue.show({ message: '请至少保留左侧悬浮球或右侧快捷栏其中一个入口', duration: 2200 });
+          return;
+        }
         this.hideLeftFloatingBall = hidden;
         PreferencesUtil.put(FLOATING_HANDLE_HIDE_LEFT_PREF_KEY, hidden).catch(() => {});
+        if (hidden) {
+          ToastQueue.show({ message: '已隐藏左侧悬浮球，可通过右侧快捷栏随时打开菜单恢复', duration: 2200 });
+        }
       },
       onToggleHideRightQuickDock: (hidden: boolean) => {
+        if (hidden && this.hideLeftFloatingBall) {
+          ToastQueue.show({ message: '请至少保留左侧悬浮球或右侧快捷栏其中一个入口', duration: 2200 });
+          return;
+        }
         this.hideRightQuickDock = hidden;
         PreferencesUtil.put(FLOATING_HANDLE_HIDE_RIGHT_PREF_KEY, hidden).catch(() => {});
       },
@@ -2019,6 +2046,11 @@ struct StreamPage {
       },
       onResetGamepadPosition: () => {
         this.resetGamepadLayout();
+      },
+      onApplyGamepadPreset: (presetId: string) => {
+        const label = presetId === 'builtin_gamepad_1' ? '紧凑布局'
+          : (presetId === 'builtin_gamepad_2' ? '左手模式' : '标准布局');
+        ToastQueue.show({ message: `已应用手柄预设 · ${label}`, duration: 1600 });
       },
       onOpenInStreamTransfer: () => {
         setTimeout(() => this.openInStreamTransferDialog(), 240);
@@ -2242,17 +2274,29 @@ struct StreamPage {
       case 'virtual_wasd':
         if (this.showVirtualWasd && this.wasdEditMode) {
           this.wasdEditMode = false;
-          saveVirtualWasdConfig(this.wasdConfig).catch(() => {});
+          saveVirtualWasdConfig(this.wasdConfig).catch((err: Error) => {
+            Logger.warn('StreamPage', `Failed to save virtual WASD config: ${err?.message ?? err}`);
+            ToastQueue.show({ message: '保存虚拟摇杆配置失败', duration: 1800 });
+          });
         }
         this.showVirtualWasd = !this.showVirtualWasd;
-        PreferencesUtil.put('piulink.virtualWasd.visible', this.showVirtualWasd).catch(() => {});
+        PreferencesUtil.put('piulink.virtualWasd.visible', this.showVirtualWasd).catch((err: Error) => {
+          Logger.warn('StreamPage', `Failed to save virtual WASD visibility: ${err?.message ?? err}`);
+          ToastQueue.show({ message: '保存虚拟摇杆开关失败', duration: 1800 });
+        });
         break;
       case 'edit_controls':
         this.showVirtualWasd = true;
-        PreferencesUtil.put('piulink.virtualWasd.visible', true).catch(() => {});
+        PreferencesUtil.put('piulink.virtualWasd.visible', true).catch((err: Error) => {
+          Logger.warn('StreamPage', `Failed to save virtual WASD visibility: ${err?.message ?? err}`);
+          ToastQueue.show({ message: '保存虚拟摇杆开关失败', duration: 1800 });
+        });
         this.wasdEditMode = !this.wasdEditMode;
         if (!this.wasdEditMode) {
-          saveVirtualWasdConfig(this.wasdConfig).catch(() => {});
+          saveVirtualWasdConfig(this.wasdConfig).catch((err: Error) => {
+            Logger.warn('StreamPage', `Failed to save virtual WASD config: ${err?.message ?? err}`);
+            ToastQueue.show({ message: '保存虚拟摇杆配置失败', duration: 1800 });
+          });
         } else {
           ToastQueue.show({ message: '已进入按键编辑模式：拖动摇杆调整位置、大小和透明度', duration: 2200 });
         }
@@ -2265,6 +2309,10 @@ struct StreamPage {
         break;
       case 'custom_keys':
         this.showCustomKeys = !this.showCustomKeys;
+        PreferencesUtil.put('piulink.customKeys.visible', this.showCustomKeys).catch((err: Error) => {
+          Logger.warn('StreamPage', `Failed to save custom keys visibility: ${err?.message ?? err}`);
+          ToastQueue.show({ message: '保存自定义按键开关失败', duration: 1800 });
+        });
         break;
       default:
         break;
@@ -2276,7 +2324,10 @@ struct StreamPage {
     if (visible) {
       this.bottomBarCollapsed = false;
     }
-    PreferencesUtil.put(BOTTOM_SHORTCUT_BAR_PREF_KEY, visible).catch(() => {});
+    PreferencesUtil.put(BOTTOM_SHORTCUT_BAR_PREF_KEY, visible).catch((err: Error) => {
+      Logger.warn('StreamPage', `Failed to save bottom shortcut bar visibility: ${err?.message ?? err}`);
+      ToastQueue.show({ message: '保存底部快捷栏开关失败', duration: 1800 });
+    });
   }
 
   private clearFloatingHandleIdleTimer(): void {
@@ -2417,23 +2468,32 @@ struct StreamPage {
     }
   }
 
-  private saveGamepadLayout(): void {
+  private async saveGamepadLayout(): Promise<boolean> {
     const payload: VirtualGamepadLayoutConfig = {
       offsetX: Math.round(this.gamepadOffsetX),
       offsetY: Math.round(this.gamepadOffsetY)
     };
-    PreferencesUtil.put(GAMEPAD_LAYOUT_PREF_KEY, JSON.stringify(payload)).catch(() => {});
+    try {
+      await PreferencesUtil.put(GAMEPAD_LAYOUT_PREF_KEY, JSON.stringify(payload));
+      return true;
+    } catch (err) {
+      Logger.warn('StreamPage', `[StreamPage] saveGamepadLayout failed: ${(err as Error).message}`);
+      return false;
+    }
   }
 
-  private resetGamepadLayout(): void {
+  private async resetGamepadLayout(): Promise<void> {
     this.gamepadOffsetX = 0;
     this.gamepadOffsetY = 0;
     this.controllerScaleValue = 1.0;
     this.controllerOpacityValue = 0.75;
     VirtualControllerOverlay.saveScale(1.0);
     VirtualControllerOverlay.saveOpacity(0.75);
-    this.saveGamepadLayout();
-    ToastQueue.show({ message: '虚拟手柄位置与外观已重置', duration: 1600 });
+    const saved = await this.saveGamepadLayout();
+    ToastQueue.show({
+      message: saved ? '虚拟手柄位置与外观已重置' : '虚拟手柄布局保存失败，请重试',
+      duration: 1600
+    });
   }
 
   private clampGamepadOffsetsForContainer(): void {
@@ -2459,10 +2519,12 @@ struct StreamPage {
       return;
     }
     const computerName = ComputerManager.getInstance().getComputer(this.computerId)?.name || target.host;
+    const tunnelFilePort = ComputerManager.getInstance().getP2pFileTransferPort(this.computerId);
     this.inStreamTransferController = new CustomDialogController({
       builder: InStreamTransferDialog({
         host: target.host,
         companionPort: target.companionPort,
+        tunnelFilePort: tunnelFilePort,
         computerName: computerName,
         serverCert: target.serverCert,
         onDismiss: () => {
@@ -2595,7 +2657,10 @@ struct StreamPage {
         initialItems: this.rightDockItems,
         onSave: (items: RightDockItem[]): void => {
           this.rightDockItems = items;
-          saveRightDockItems(items).catch(() => {});
+          saveRightDockItems(items).catch((err: Error) => {
+            Logger.warn('StreamPage', `Failed to save right dock items: ${err?.message ?? err}`);
+            ToastQueue.show({ message: '保存右侧快捷坞失败', duration: 1800 });
+          });
         },
         onDismiss: (): void => {
           handleDismiss();
@@ -2796,10 +2861,8 @@ struct StreamPage {
     const clampedX = Math.max(-maxTranslateX, Math.min(0, this.videoTranslateX));
     const clampedY = Math.max(-maxTranslateY, Math.min(0, this.videoTranslateY));
     if (clampedX !== this.videoTranslateX || clampedY !== this.videoTranslateY) {
-      this.panZoomHandler.reset();
-      this.videoScale = 1.0;
-      this.videoTranslateX = 0;
-      this.videoTranslateY = 0;
+      this.videoTranslateX = clampedX;
+      this.videoTranslateY = clampedY;
     }
   }
 
@@ -3232,9 +3295,15 @@ struct StreamPage {
       this.lifecycleManager.setDisableWarnings(this.disableWarnings);
       this.enableBackgroundTask = await PreferencesUtil.get<boolean>(SettingsKeys.ENABLE_BACKGROUND_TASK, true);
       this.lifecycleManager.setEnableBackgroundTask(this.enableBackgroundTask);
-      this.autoPipEnabled = await PreferencesUtil.get<boolean>('piulink.autoPip', false);
-      this.touchpadSensitivity = await PreferencesUtil.get<number>('piulink.touchpadSensitivity', 1.5);
+      const globalAutoPip = await PreferencesUtil.get<boolean>('piulink.autoPip', false);
+      this.autoPipEnabled = await PreferencesUtil.get<boolean>(this.hostPrefKey('autoPip'), globalAutoPip);
+      const globalSensitivity = await PreferencesUtil.get<number>('piulink.touchpadSensitivity', 1.5);
+      this.touchpadSensitivity = await PreferencesUtil.get<number>(this.hostPrefKey('touchpadSensitivity'), globalSensitivity);
       this.touchInputHandler.setSensitivity(this.touchpadSensitivity);
+      this.viewModel.showLocalCursor = await PreferencesUtil.get<boolean>(
+        this.hostPrefKey('showLocalCursor'),
+        this.viewModel.showLocalCursor
+      );
       this.useVirtualKeyboard = await PreferencesUtil.get<boolean>(SettingsKeys.ENABLE_ONSCREEN_KEYBOARD, false);
       this.controllerScaleValue = await VirtualControllerOverlay.loadScale();
       this.controllerOpacityValue = await VirtualControllerOverlay.loadOpacity();
@@ -3251,6 +3320,7 @@ struct StreamPage {
       this.rightDockItems = await loadRightDockItems();
       this.wasdConfig = await loadVirtualWasdConfig();
       this.showVirtualWasd = await PreferencesUtil.get<boolean>('piulink.virtualWasd.visible', false);
+      this.showCustomKeys = await PreferencesUtil.get<boolean>('piulink.customKeys.visible', false);
       this.showBottomShortcutBar = await PreferencesUtil.get<boolean>(BOTTOM_SHORTCUT_BAR_PREF_KEY, false);
       this.bottomBarOffsetY = await PreferencesUtil.get<number>(BOTTOM_SHORTCUT_BAR_OFFSET_Y_PREF_KEY, 0);
       await this.loadCustomBottomShortcuts();
@@ -3730,7 +3800,7 @@ struct StreamPage {
   }
 
   private async sendLockScreenShortcutBeforeDisconnect(): Promise<void> {
-    if (!this.viewModel.streamConfig?.lockScreenAfterDisconnect) {
+    if (!this.lockOnDisconnect) {
       return;
     }
 
@@ -4968,10 +5038,14 @@ struct StreamPage {
             .backgroundColor('#3261E7')
             .fontColor('#FFFFFF')
             .borderRadius(8)
-            .onClick(() => {
-              this.saveGamepadLayout();
-              this.gamepadEditMode = false;
-              ToastQueue.show({ message: '虚拟手柄布局已保存', duration: 1500 });
+            .onClick(async () => {
+              const saved = await this.saveGamepadLayout();
+              if (saved) {
+                this.gamepadEditMode = false;
+                ToastQueue.show({ message: '虚拟手柄布局已保存', duration: 1500 });
+              } else {
+                ToastQueue.show({ message: '虚拟手柄布局保存失败，请重试', duration: 1800 });
+              }
             })
         }
         .width('100%')
@@ -5138,7 +5212,25 @@ struct StreamPage {
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
               .onClick(() => {
                 if (this.stickyCtrl || this.stickyAlt || this.stickyShift || this.stickyWin) {
-                  this.sendKeysWithStickyModifiers(shortcut.keys);
+                  if (shortcut.keySequence && shortcut.keySequence.length > 0) {
+                    const extraMods: number[] = [];
+                    if (this.stickyCtrl) extraMods.push(VirtualKey.VK_CONTROL);
+                    if (this.stickyAlt) extraMods.push(VirtualKey.VK_MENU);
+                    if (this.stickyShift) extraMods.push(0x10);
+                    if (this.stickyWin) extraMods.push(VirtualKey.VK_LWIN);
+                    const mergedSeq: number[][] = shortcut.keySequence.map((step: number[], idx: number) => {
+                      if (idx !== 0) return step;
+                      const first = extraMods.filter((m: number) => !step.includes(m));
+                      return first.concat(step);
+                    });
+                    const session = this.viewModel.getSession();
+                    if (session) {
+                      sendShortcutKeys((keys: number[]) => session.sendKeys(keys), shortcut.keys, mergedSeq);
+                    }
+                    this.clearStickyModifiers();
+                  } else {
+                    this.sendKeysWithStickyModifiers(shortcut.keys);
+                  }
                 } else {
                   this.sendShortcut(shortcut);
                 }

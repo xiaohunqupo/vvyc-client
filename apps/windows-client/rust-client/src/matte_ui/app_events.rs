@@ -37,13 +37,80 @@ pub(super) fn handle_ui_event(
                                 spawn_load_host_languages(state);
                             }
                         }
+                        UiEvent::RefreshSelectedDraft { target } => {
+                            let mut s = state.write();
+                            if !s.draft_dirty
+                                && s.selected_device().is_some_and(|device| {
+                                    device.target() == target && device.stream_settings.is_none()
+                                })
+                            {
+                                let defaults = crate::devices::load_default_stream_settings();
+                                s.draft_settings.display_mode = defaults.display_mode;
+                                s.draft_settings.extras.last_active_hud_mode =
+                                    defaults.extras.last_active_hud_mode.clone();
+                                s.draft_settings
+                                    .extras
+                                    .set_hud_mode(defaults.extras.effective_hud_mode());
+                            }
+                        }
+                        UiEvent::PlayerPrefsSynced {
+                            target,
+                            device_id,
+                            display_mode,
+                            hud_mode,
+                        } => {
+                            let mut s = state.write();
+                            if let Some(entry) = s
+                                .devices
+                                .iter_mut()
+                                .find(|d| d.id.as_deref() == Some(device_id.as_str()))
+                            {
+                                if let Some(ref mut stgs) = entry.stream_settings {
+                                    if let Some(ref dm) = display_mode {
+                                        stgs.display_mode = dm.clone();
+                                    }
+                                    if let Some(ref hm) = hud_mode {
+                                        stgs.extras.set_hud_mode(hm);
+                                    }
+                                } else {
+                                    let mut stgs = crate::devices::load_default_stream_settings();
+                                    stgs.display_uninitialized = true;
+                                    if let Some(ref dm) = display_mode {
+                                        stgs.display_mode = dm.clone();
+                                    }
+                                    if let Some(ref hm) = hud_mode {
+                                        stgs.extras.set_hud_mode(hm);
+                                    }
+                                    entry.stream_settings = Some(stgs);
+                                }
+                            }
+                            let is_selected = s.selected_device().is_some_and(|d| {
+                                d.target() == target || d.id.as_deref() == Some(device_id.as_str())
+                            });
+                            if is_selected && !s.draft_dirty {
+                                if let Some(dm) = display_mode {
+                                    s.draft_settings.display_mode = dm;
+                                }
+                                if let Some(hm) = hud_mode {
+                                    s.draft_settings.extras.set_hud_mode(&hm);
+                                }
+                            }
+                        }
                         UiEvent::DevicesLoaded(res) => match res {
-                            Ok(devices) => {
+                            Ok(mut devices) => {
                                 let first_target = devices
                                     .first()
                                     .map(|d| (d.target().to_owned(), d.name.clone()));
                                 {
                                     let mut s = state.write();
+                                    // Preserve any unsaved/discovered devices currently in the list.
+                                    for existing in &s.devices {
+                                        if existing.id.is_none()
+                                            && !devices.iter().any(|d| d.target() == existing.target())
+                                        {
+                                            devices.push(existing.clone());
+                                        }
+                                    }
                                     s.devices = devices;
                                     if s.selected_id.is_empty()
                                         || !s.devices.iter().any(|d| d.target() == s.selected_id)
@@ -54,20 +121,19 @@ pub(super) fn handle_ui_event(
                                             .map(|d| d.target().to_owned())
                                             .unwrap_or_default();
                                     }
-                                    s.sync_draft_from_selected();
+                                    s.sync_draft_if_clean_or_device_changed();
                                 }
-                                let probe_placeholder = {
+                                let placeholder_targets: Vec<(String, String)> = {
                                     let s = state.read();
-                                    s.selected_device().is_some_and(|d| {
-                                        let current_name = d.name.trim();
-                                        matches!(
-                                            current_name,
-                                            "" | "受邀电脑" | "新电脑" | "localhost"
-                                        ) || current_name.parse::<std::net::IpAddr>().is_ok()
-                                    })
+                                    s.devices
+                                        .iter()
+                                        .filter(|d| crate::devices::is_placeholder_device_name(&d.name))
+                                        .take(6)
+                                        .map(|d| (d.target().to_owned(), d.address.clone()))
+                                        .collect()
                                 };
-                                if probe_placeholder {
-                                    spawn_probe_host_codecs(state);
+                                for (target, address) in placeholder_targets {
+                                    spawn_probe_host_codecs_for(state, target, address);
                                 }
                                 if !*auto_receiver_attempted {
                                     *auto_receiver_attempted = true;
@@ -131,10 +197,11 @@ pub(super) fn handle_ui_event(
                                     applied: false,
                                 };
                                 if let Some(snap) = unsafe {
-                                    crate::clipboard::exchange(
+                                    crate::clipboard::exchange_with_privacy(
                                         hwnd,
                                         prompt.sequence,
                                         incoming.as_deref(),
+                                        true,
                                     )
                                 } {
                                     answer.sequence = Some(snap.sequence);
@@ -603,6 +670,7 @@ pub(super) fn handle_ui_event(
                                             || summary.authorized_device_count.is_some_and(|n| n as usize != s.auth_devices.len())
                                             || approval_cleared);
                                     s.local_host = summary;
+                                    s.local_host_prev_enabled = None;
                                     if new_approval {
                                         #[cfg(windows)]
                                         crate::tray::show_main_window(false);
@@ -620,6 +688,9 @@ pub(super) fn handle_ui_event(
                                     let detail = err.clone();
                                     std::thread::spawn(move || settings::record_event_detail("app.error", detail));
                                     let localized = localize_host_error(&err, current_ui_locale(&s));
+                                    if let Some(prev_enabled) = s.local_host_prev_enabled.take() {
+                                        s.local_host.enabled = prev_enabled;
+                                    }
                                     s.local_host_error = localized.clone();
                                     s.public_toggle_rev = s.public_toggle_rev.saturating_add(1);
                                     drop(s);
@@ -655,6 +726,7 @@ pub(super) fn handle_ui_event(
                                             || summary.authorized_device_count.is_some_and(|n| n as usize != s.auth_devices.len())
                                             || approval_cleared);
                                     s.local_host = summary;
+                                    s.local_host_prev_enabled = None;
                                     if new_approval {
                                         #[cfg(windows)]
                                         crate::tray::show_main_window(false);
@@ -696,7 +768,10 @@ pub(super) fn handle_ui_event(
                                             s.host_port_error = localized.clone();
                                             s.revert_host_port_controls();
                                         }
-                                        HostUpdateKind::General => {}
+                                        HostUpdateKind::General => {
+                                            s.public_toggle_rev =
+                                                s.public_toggle_rev.saturating_add(1);
+                                        }
                                     }
                                     s.local_host_error = localized.clone();
                                     drop(s);
@@ -1069,6 +1144,7 @@ pub(super) fn handle_ui_event(
                             s.prepared_update = None;
                             match res {
                                 Ok(Some(rel)) => {
+                                    s.update_status_is_error = false;
                                     s.update_status = format!(
                                         "发现新版本 {}（{:.1} MB）",
                                         rel.version,
@@ -1077,10 +1153,12 @@ pub(super) fn handle_ui_event(
                                     s.update_release = Some(rel);
                                 }
                                 Ok(None) => {
+                                    s.update_status_is_error = false;
                                     s.update_release = None;
                                     s.update_status = "当前已是最新版本。".to_string();
                                 }
                                 Err(err) => {
+                                    s.update_status_is_error = true;
                                     s.update_status = err;
                                 }
                             }
@@ -1090,6 +1168,7 @@ pub(super) fn handle_ui_event(
                             {
                                 let mut s = state.write();
                                 s.update_busy = false;
+                                s.update_status_is_error = result.is_err();
                                 s.update_status = match result {
                                     Ok(()) => "已打开安装程序，客户端将自动退出以完成升级…".into(),
                                     Err(err) => {
@@ -1114,10 +1193,12 @@ pub(super) fn handle_ui_event(
                             s.update_busy = false;
                             match res {
                                 Ok((msg, path)) => {
+                                    s.update_status_is_error = false;
                                     s.update_status = msg;
                                     s.prepared_update = Some(path);
                                 }
                                 Err(err) => {
+                                    s.update_status_is_error = true;
                                     s.update_status = err;
                                     s.prepared_update = None;
                                 }

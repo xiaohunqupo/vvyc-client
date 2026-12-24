@@ -2,10 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 use std::{
-    io::{self, ErrorKind, Read},
+    io::{self, ErrorKind, Read, Write},
     os::fd::{AsRawFd, RawFd},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{atomic::AtomicBool, Arc},
     thread,
     time::{Duration, Instant},
@@ -164,6 +164,65 @@ impl VirtualDisplays {
         }
     }
 
+    /// Updates an active virtual display's mode in-place by sending a `RESIZE`
+    /// command over the live `PiuLinkVirtualDisplay` helper stdin pipe (which
+    /// invokes `CGVirtualDisplay::applySettings:` without recreating the display).
+    pub(crate) fn resize_in_place(
+        &mut self,
+        id: u32,
+        width: u32,
+        height: u32,
+        fps: u32,
+        hidpi: bool,
+    ) -> CommandResult<()> {
+        self.reap();
+        if !supported_dimensions(width, height) || !(24..=240).contains(&fps) {
+            return Err("invalid_display_mode");
+        }
+        let entry = self
+            .displays
+            .iter_mut()
+            .find(|entry| entry.display.id == id)
+            .ok_or("virtual_display_not_found")?;
+        let hidpi_flag = u32::from(hidpi);
+        let cmd = format!("RESIZE {width} {height} {fps} {hidpi_flag}\n");
+        let stdin = entry
+            .helper
+            .stdin
+            .as_mut()
+            .ok_or("virtual_display_failed")?;
+        stdin
+            .write_all(cmd.as_bytes())
+            .and_then(|()| stdin.flush())
+            .map_err(|_| "virtual_display_failed")?;
+        let response = entry
+            .helper
+            .read_line(Instant::now() + CREATE_TIMEOUT)
+            .map_err(|_| "virtual_display_failed")?;
+        let text = std::str::from_utf8(&response).map_err(|_| "virtual_display_failed")?;
+        let trimmed = text.trim();
+        if let Some(error_body) = trimmed.strip_prefix("ERROR ") {
+            if error_body.starts_with("resize_timeout") {
+                return Err("resize_timeout");
+            }
+            return Err("display_mode_unavailable");
+        }
+        let Some(rest) = trimmed.strip_prefix("RESIZED ") else {
+            return Err("display_mode_unavailable");
+        };
+        let mut parts = rest.split_whitespace();
+        let actual_w: u32 = parts.next().and_then(|s| s.parse().ok()).ok_or("virtual_display_failed")?;
+        let actual_h: u32 = parts.next().and_then(|s| s.parse().ok()).ok_or("virtual_display_failed")?;
+        let actual_fps: u32 = parts.next().and_then(|s| s.parse().ok()).ok_or("virtual_display_failed")?;
+        if actual_w != width || actual_h != height || actual_fps != fps {
+            return Err("display_mode_unavailable");
+        }
+        entry.display.width = actual_w;
+        entry.display.height = actual_h;
+        entry.display.fps = actual_fps;
+        Ok(())
+    }
+
     pub(crate) fn creation_capability(
         &mut self,
         physical_capture: bool,
@@ -301,13 +360,14 @@ impl VirtualDisplays {
 fn supported_dimensions(width: u32, height: u32) -> bool {
     width % 2 == 0
         && height % 2 == 0
-        && (((320..=3840).contains(&width) && (240..=2160).contains(&height))
-            || ((240..=2160).contains(&width) && (320..=3840).contains(&height)))
+        && (((320..=7680).contains(&width) && (240..=4320).contains(&height))
+            || ((240..=4320).contains(&width) && (320..=7680).contains(&height)))
 }
 
 struct Helper {
     child: Child,
     stdin: Option<ChildStdin>,
+    stdout: Option<ChildStdout>,
 }
 
 impl Helper {
@@ -319,27 +379,37 @@ impl Helper {
             .stderr(Stdio::null())
             .spawn()?;
         let stdin = child.stdin.take();
-        Ok(Self { child, stdin })
+        let stdout = child.stdout.take();
+        if let Some(ref out) = stdout {
+            set_nonblocking(out.as_raw_fd())?;
+        }
+        Ok(Self {
+            child,
+            stdin,
+            stdout,
+        })
+    }
+
+    fn read_line(&mut self, deadline: Instant) -> io::Result<Vec<u8>> {
+        self.read(deadline, true)
     }
 
     fn read(&mut self, deadline: Instant, stop_at_line: bool) -> io::Result<Vec<u8>> {
-        let mut stdout = self.child.stdout.take().ok_or(ErrorKind::BrokenPipe)?;
-        set_nonblocking(stdout.as_raw_fd())?;
+        let stdout = self.stdout.as_mut().ok_or(ErrorKind::BrokenPipe)?;
         let mut output = Vec::with_capacity(RESPONSE_LIMIT);
-        let mut bytes = [0; RESPONSE_LIMIT + 1];
+        let mut byte = [0u8; 1];
         loop {
             if Instant::now() >= deadline {
                 return Err(ErrorKind::TimedOut.into());
             }
-            let capacity = bytes.len().min(RESPONSE_LIMIT + 1 - output.len());
-            match stdout.read(&mut bytes[..capacity]) {
+            match stdout.read(&mut byte) {
                 Ok(0) => return Ok(output),
-                Ok(count) => {
-                    output.extend_from_slice(&bytes[..count]);
+                Ok(_) => {
+                    output.push(byte[0]);
                     if output.len() > RESPONSE_LIMIT {
                         return Err(ErrorKind::InvalidData.into());
                     }
-                    if stop_at_line && output.contains(&b'\n') {
+                    if stop_at_line && byte[0] == b'\n' {
                         return Ok(output);
                     }
                 }

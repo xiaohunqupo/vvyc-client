@@ -20,6 +20,8 @@ import android.widget.Toast;
 import com.limelight.R;
 import com.limelight.utils.TouchDialog;
 
+import org.json.JSONException;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -30,9 +32,14 @@ import java.util.List;
 public final class VirtualKeyOverlayController {
     private static final int[] OPACITY_STEPS = {100, 85, 70, 55, 40, 25};
 
+    public interface LayoutEditFinishedListener {
+        void onLayoutEditFinished();
+    }
+
     private final Activity activity;
     private final FrameLayout container;
     private final View zOrderAnchor;
+    private final String hostUuid;
     private final VirtualKeyInputDispatcher dispatcher;
     private final List<VirtualKeyItem> items = new ArrayList<>();
     private final List<View> controlViews = new ArrayList<>();
@@ -42,6 +49,7 @@ public final class VirtualKeyOverlayController {
     private boolean editMode;
     private int opacity;
     private String selectedId;
+    private LayoutEditFinishedListener layoutEditFinishedListener;
 
     private LinearLayout editToolbarWrapper;
     private AlertDialog activeWheelDialog;
@@ -58,7 +66,11 @@ public final class VirtualKeyOverlayController {
     private TextView configButton;
 
     public VirtualKeyOverlayController(Activity activity, FrameLayout container, VirtualKeyInputDispatcher.Sink sink) {
-        this(activity, container, null, sink);
+        this(activity, container, null, null, sink);
+    }
+
+    public VirtualKeyOverlayController(Activity activity, FrameLayout container, View zOrderAnchor, VirtualKeyInputDispatcher.Sink sink) {
+        this(activity, container, zOrderAnchor, null, sink);
     }
 
     /**
@@ -67,12 +79,13 @@ public final class VirtualKeyOverlayController {
      * directly to {@code container} right below the anchor so Android's ViewGroup touch splitting
      * lets other fingers hit {@code StreamView} simultaneously while holding the joystick or keys.
      */
-    public VirtualKeyOverlayController(Activity activity, FrameLayout container, View zOrderAnchor, VirtualKeyInputDispatcher.Sink sink) {
+    public VirtualKeyOverlayController(Activity activity, FrameLayout container, View zOrderAnchor, String hostUuid, VirtualKeyInputDispatcher.Sink sink) {
         this.activity = activity;
         this.container = container;
         this.zOrderAnchor = zOrderAnchor;
+        this.hostUuid = hostUuid;
         this.dispatcher = new VirtualKeyInputDispatcher(sink);
-        this.enabled = VirtualKeyLayoutStore.isEnabled(activity);
+        this.enabled = VirtualKeyLayoutStore.isEnabled(activity, hostUuid);
         this.opacity = VirtualKeyLayoutStore.getOpacity(activity);
         this.items.addAll(VirtualKeyLayoutStore.loadLayout(activity));
 
@@ -94,18 +107,61 @@ public final class VirtualKeyOverlayController {
         return editMode;
     }
 
+    public void setLayoutEditFinishedListener(LayoutEditFinishedListener listener) {
+        this.layoutEditFinishedListener = listener;
+    }
+
     public void setEnabled(boolean enabled) {
+        setEnabled(enabled, true);
+    }
+
+    public void setEnabled(boolean enabled, boolean persist) {
         if (this.enabled == enabled) {
             return;
         }
         this.enabled = enabled;
-        VirtualKeyLayoutStore.setEnabled(activity, enabled);
+        if (persist) {
+            VirtualKeyLayoutStore.setEnabled(activity, hostUuid, enabled);
+        }
         if (!enabled) {
             if (editMode) {
                 setEditMode(false);
             }
             releaseAllInputs();
         }
+        syncVisibility();
+    }
+
+    public void applyLayoutPreset(int presetIndex) {
+        if (!enabled) {
+            enabled = true;
+            VirtualKeyLayoutStore.setEnabled(activity, hostUuid, true);
+        }
+        releaseAllInputs();
+        items.clear();
+        items.addAll(VirtualKeyLayoutStore.layoutForPreset(presetIndex));
+        selectedId = null;
+        VirtualKeyLayoutStore.saveLayout(activity, items);
+        rebuildViews();
+        syncVisibility();
+    }
+
+    public String captureLayoutSnapshot() {
+        return VirtualKeyLayoutStore.serialize(items);
+    }
+
+    public void applyLayoutSnapshot(String rawData) throws JSONException {
+        List<VirtualKeyItem> parsed = VirtualKeyLayoutStore.parseLayoutSnapshot(rawData);
+        if (!enabled) {
+            enabled = true;
+            VirtualKeyLayoutStore.setEnabled(activity, hostUuid, true);
+        }
+        releaseAllInputs();
+        items.clear();
+        items.addAll(parsed);
+        selectedId = null;
+        VirtualKeyLayoutStore.saveLayout(activity, items);
+        rebuildViews();
         syncVisibility();
     }
 
@@ -126,13 +182,16 @@ public final class VirtualKeyOverlayController {
         }
         if (editMode && !enabled) {
             enabled = true;
-            VirtualKeyLayoutStore.setEnabled(activity, true);
+            VirtualKeyLayoutStore.setEnabled(activity, hostUuid, true);
         }
         this.editMode = editMode;
         releaseAllInputs();
         if (!editMode) {
             selectedId = null;
             VirtualKeyLayoutStore.saveLayout(activity, items);
+            if (layoutEditFinishedListener != null) {
+                layoutEditFinishedListener.onLayoutEditFinished();
+            }
         } else if (selectedId == null && !items.isEmpty()) {
             selectedId = items.get(0).id;
         }

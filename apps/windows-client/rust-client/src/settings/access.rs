@@ -178,6 +178,10 @@ pub(super) enum Command {
         action: String,
         password: Option<Zeroizing<String>>,
     },
+    SetFileInbox {
+        dir: String,
+        password: Option<Zeroizing<String>>,
+    },
     SetRendezvousServers(Vec<String>),
 }
 
@@ -318,6 +322,8 @@ pub(super) struct State {
     pub ssh_username: String,
     pub ssh_port: u16,
     pub active_stream_count: u32,
+    pub active_stream_fingerprints: Vec<String>,
+    pub vigembus_installed: Option<bool>,
     pub companion_listening: bool,
     pub file_transfer_listening: bool,
     pub file_inbox: String,
@@ -438,6 +444,10 @@ struct WireState {
     stream_engine_issue: Option<String>,
     #[serde(default, rename = "activeStreamCount")]
     active_stream_count: u32,
+    #[serde(default, rename = "activeStreamFingerprints")]
+    active_stream_fingerprints: Vec<String>,
+    #[serde(default, rename = "vigembusInstalled")]
+    vigembus_installed: Option<bool>,
     #[serde(default, rename = "companionListening")]
     companion_listening: bool,
     #[serde(default, rename = "fileTransferListening")]
@@ -563,6 +573,8 @@ fn decode(response: &[u8]) -> Result<State, String> {
         ssh_username: state.ssh_username,
         ssh_port: state.ssh_port,
         active_stream_count: state.active_stream_count,
+        active_stream_fingerprints: state.active_stream_fingerprints,
+        vigembus_installed: state.vigembus_installed,
         companion_listening: state.companion_listening,
         file_transfer_listening: state.file_transfer_listening,
         file_inbox: state.file_inbox,
@@ -596,6 +608,8 @@ struct WireRequest<'a> {
     pref_value: Option<bool>,
     #[serde(rename = "actionName", skip_serializing_if = "Option::is_none")]
     action_name: Option<&'a str>,
+    #[serde(rename = "fileInbox", skip_serializing_if = "Option::is_none")]
+    file_inbox: Option<&'a str>,
     #[serde(rename = "rendezvousServers", skip_serializing_if = "Option::is_none")]
     rendezvous_servers: Option<&'a [String]>,
 }
@@ -622,6 +636,7 @@ fn encode(command: &Command) -> Result<Zeroizing<Vec<u8>>, String> {
         pref_name: None,
         pref_value: None,
         action_name: None,
+        file_inbox: None,
         rendezvous_servers: None,
     };
     request.command = match command {
@@ -682,6 +697,11 @@ fn encode(command: &Command) -> Result<Zeroizing<Vec<u8>>, String> {
             request.action_name = Some(action.as_str());
             request.password = password.as_ref().map(|p| p.as_str()).filter(|p| !p.is_empty());
             "hostAction"
+        }
+        Command::SetFileInbox { dir, password } => {
+            request.file_inbox = Some(dir.as_str());
+            request.password = password.as_ref().map(|p| p.as_str()).filter(|p| !p.is_empty());
+            "setFileInbox"
         }
         Command::SetLanguage(code) if language_code(code) => {
             request.language_code = Some(code);

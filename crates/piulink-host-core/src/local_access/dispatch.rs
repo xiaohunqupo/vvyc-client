@@ -16,6 +16,20 @@ use std::sync::atomic::Ordering;
 use uuid::Uuid;
 
 impl HostRuntimeState {
+    fn revoke_active_sessions(&mut self, peer_fingerprint: Option<&str>) {
+        if peer_fingerprint.is_none() {
+            let _ = self.file_transfer.rotate_token();
+        }
+        if self.allow_shell_launch {
+            let admin_port = self.config.derived_ports().admin;
+            let _ = crate::stream_admin::close_active_app(Some(admin_port), None);
+        }
+        self.active_stream_count = 0;
+        if let Some(cb) = self.on_session_revoked.as_ref() {
+            cb(peer_fingerprint);
+        }
+    }
+
     pub fn handle_request(&mut self, req: WireRequest) -> WireReply {
         if req.version != 1 {
             return WireReply::err("Unsupported LocalAccess protocol version.");
@@ -27,6 +41,11 @@ impl HostRuntimeState {
             "revealPassword" => {
                 if !self.lock_authority().has_password() {
                     return WireReply::err("No host password is configured.");
+                }
+                if self.active_stream_count > 0 {
+                    return WireReply::err(
+                        "Cannot reveal host password while a remote streaming session is active.",
+                    );
                 }
                 if let Err(err) = self.verify_optional_local_password(req.password.as_deref()) {
                     return WireReply::err(err);
@@ -105,10 +124,8 @@ impl HostRuntimeState {
                 };
                 match outcome {
                     Ok(out) => {
-                        if req.command == "removeDevice" && self.allow_shell_launch {
-                            let admin_port = self.config.derived_ports().admin;
-                            let _ = crate::stream_admin::close_active_app(Some(admin_port), None);
-                            self.active_stream_count = 0;
+                        if matches!(req.command.as_str(), "revokeDeviceTrust" | "removeDevice") {
+                            self.revoke_active_sessions(Some(fp));
                         }
                         WireReply::ok(self.snapshot_state(false, true, Some(out), false))
                     }
@@ -134,15 +151,26 @@ impl HostRuntimeState {
                 if let Err(err) = self.config.save_preferences(&self.preferences) {
                     return WireReply::err(err.to_string());
                 }
+                if !enabled {
+                    self.sync_invite_bridge();
+                }
                 WireReply::ok(self.snapshot_state(false, false, None, false))
             }
             "setPassword" => {
                 let Some(new_pwd) = req.new_password.as_deref() else {
                     return WireReply::err("Missing newPassword.");
                 };
+                let cur_pwd = req.password.as_deref().filter(|p| !p.is_empty());
+                let revoked_before = if cur_pwd.is_none() && self.active_stream_count > 0 {
+                    // Disconnect active remote sessions before performing a passwordless local reset.
+                    self.revoke_active_sessions(None);
+                    true
+                } else {
+                    false
+                };
                 let res = {
                     let mut auth = self.lock_authority();
-                    match req.password.as_deref().filter(|p| !p.is_empty()) {
+                    match cur_pwd {
                         Some(cur) => auth.set_password(Some(cur), new_pwd),
                         None => auth.set_password_local(new_pwd),
                     }
@@ -150,12 +178,11 @@ impl HostRuntimeState {
                 if let Err(err) = res {
                     return WireReply::err(err.to_string());
                 }
-                // Resetting or changing the host password must disconnect any active stream session.
-                if self.allow_shell_launch {
-                    let admin_port = self.config.derived_ports().admin;
-                    let _ = crate::stream_admin::close_active_app(Some(admin_port), None);
+                // Resetting or changing the host password must disconnect all active
+                // streaming, file-transfer, and terminal sessions immediately.
+                if !revoked_before {
+                    self.revoke_active_sessions(None);
                 }
-                self.active_stream_count = 0;
                 WireReply::ok(self.snapshot_state(false, false, None, false))
             }
             "clearPassword" => {
@@ -173,11 +200,7 @@ impl HostRuntimeState {
                         return WireReply::err(err.to_string());
                     }
                 }
-                if self.allow_shell_launch {
-                    let admin_port = self.config.derived_ports().admin;
-                    let _ = crate::stream_admin::close_active_app(Some(admin_port), None);
-                }
-                self.active_stream_count = 0;
+                self.revoke_active_sessions(None);
                 WireReply::ok(self.snapshot_state(false, false, None, false))
             }
             "setHostPort" => {
@@ -218,10 +241,10 @@ impl HostRuntimeState {
                                     value,
                                 )
                             {
-                                eprintln!(
-                                    "[piulink-host] WARN: failed to update {} StartType(auto={value}): {err}",
+                                return WireReply::err(format!(
+                                    "Failed to update Windows service startup type ({}): {err}",
                                     crate::service_control::RUST_STREAM_SERVICE_NAME
-                                );
+                                ));
                             }
                             if value {
                                 let snap = crate::service_control::query_service_status(
@@ -240,7 +263,19 @@ impl HostRuntimeState {
                         }
                         self.preferences.auto_start = value;
                     }
-                    "silentStart" => self.preferences.silent_start = value,
+                    "silentStart" => {
+                        self.preferences.silent_start = value;
+                        if self.allow_registry_autostart && self.preferences.auto_start {
+                            let cmd = autostart_command_line();
+                            if let Err(err) =
+                                set_windows_autostart(AUTOSTART_VALUE_NAME, true, &cmd)
+                            {
+                                return WireReply::err(format!(
+                                    "Failed to refresh Windows startup entry: {err}"
+                                ));
+                            }
+                        }
+                    }
                     "recoverWindows" => self.preferences.recover_windows = value,
                     "sessionGuardian" => self.preferences.session_guardian = value,
                     "autoUnlockEnabled" | "autoUnlockAgent" => {
@@ -251,7 +286,6 @@ impl HostRuntimeState {
                     }
                     "smartDisplay" => {
                         self.preferences.smart_display = value;
-                        self.preferences.recover_windows = value;
                     }
                     "staticLowHz" => {
                         self.preferences.static_low_hz = value;
@@ -438,7 +472,11 @@ impl HostRuntimeState {
                 match self.file_transfer.set_inbox_dir(&PathBuf::from(dir)) {
                     Ok(cfg) => {
                         self.preferences.file_inbox = cfg.inbox_dir.clone();
-                        let _ = self.config.save_preferences(&self.preferences);
+                        if let Err(err) = self.config.save_preferences(&self.preferences) {
+                            return WireReply::err(format!(
+                                "Updated file transfer inbox, but failed to persist preference: {err}"
+                            ));
+                        }
                         let mut reply =
                             WireReply::ok(self.snapshot_state(false, false, None, false));
                         reply.file_transfer = Some(RedactedFileTransferConfig::from(&cfg));
@@ -720,8 +758,6 @@ impl HostRuntimeState {
                         }
                     }
                     "disableVdd" => {
-                        self.preferences.exclusive_display = false;
-                        let _ = self.config.save_preferences(&self.preferences);
                         if self.allow_shell_launch {
                             let disabled_via_service =
                                 crate::stream_admin::virtual_display_disable(None)
@@ -736,6 +772,13 @@ impl HostRuntimeState {
                                     ));
                                 }
                             }
+                            self.preferences.exclusive_display = false;
+                            if let Err(err) = self.config.save_preferences(&self.preferences) {
+                                self.cached_vdev = self.virtual_devices.probe();
+                                return WireReply::err(format!(
+                                    "Virtual display disabled, but failed to save preference: {err}"
+                                ));
+                            }
                             self.cached_vdev = self.virtual_devices.probe();
                             WireReply::ok_with_message(
                                 self.snapshot_state(false, false, None, false),
@@ -746,13 +789,10 @@ impl HostRuntimeState {
                             )
                         } else {
                             self.cached_vdev = self.virtual_devices.probe();
-                            WireReply::ok_with_message(
-                                self.snapshot_state(false, false, None, false),
-                                format!(
-                                    "Virtual display preference disabled (live status: {}).",
-                                    self.cached_vdev.vdd_status
-                                ),
-                            )
+                            WireReply::err(format!(
+                                "Disabling virtual display requires elevated driver control (live status: {}).",
+                                self.cached_vdev.vdd_status
+                            ))
                         }
                     }
                     "wingetVdd" => {
@@ -833,13 +873,10 @@ impl HostRuntimeState {
                             )
                         } else {
                             self.cached_vdev = self.virtual_devices.probe();
-                            WireReply::ok_with_message(
-                                self.snapshot_state(false, false, None, false),
-                                format!(
-                                    "winget install VirtualDrivers.Virtual-Display-Driver (live status: {})",
-                                    self.cached_vdev.vdd_status
-                                ),
-                            )
+                            WireReply::err(format!(
+                                "Installing Virtual Display Driver requires elevated shell launch (live status: {}).",
+                                self.cached_vdev.vdd_status
+                            ))
                         }
                     }
                     "openVddReleases" => {
@@ -886,17 +923,11 @@ impl HostRuntimeState {
                                 ),
                             )
                         } else {
-                            let _ = self
-                                .virtual_devices
-                                .dispatch_flag("--msi-install-microphone");
                             self.cached_vdev = self.virtual_devices.probe();
-                            WireReply::ok_with_message(
-                                self.snapshot_state(false, false, None, false),
-                                format!(
-                                    "Virtual microphone setup requires elevated driver installation (live status: {}).",
-                                    self.cached_vdev.mic_status
-                                ),
-                            )
+                            WireReply::err(format!(
+                                "Virtual microphone setup requires elevated driver installation (live status: {}).",
+                                self.cached_vdev.mic_status
+                            ))
                         }
                     }
                     "openSoundSettings" => {
@@ -906,11 +937,15 @@ impl HostRuntimeState {
                                     "Failed to open Windows Sound settings: {err}"
                                 ));
                             }
+                            WireReply::ok_with_message(
+                                self.snapshot_state(false, false, None, false),
+                                "ms-settings:sound",
+                            )
+                        } else {
+                            WireReply::err(
+                                "Opening Windows Sound settings requires an interactive shell session.",
+                            )
                         }
-                        WireReply::ok_with_message(
-                            self.snapshot_state(false, false, None, false),
-                            "ms-settings:sound",
-                        )
                     }
                     "enableSsh" => {
                         if self.allow_shell_launch {
@@ -927,13 +962,10 @@ impl HostRuntimeState {
                             )
                         } else {
                             self.cached_ssh = self.ssh.probe_status();
-                            WireReply::ok_with_message(
-                                self.snapshot_state(false, false, None, false),
-                                format!(
-                                    "OpenSSH service control requires elevated SCM privileges (live status: {}).",
-                                    self.cached_ssh.status
-                                ),
-                            )
+                            WireReply::err(format!(
+                                "OpenSSH service control requires elevated SCM privileges (live status: {}).",
+                                self.cached_ssh.status
+                            ))
                         }
                     }
                     "disableSsh" => {
@@ -951,13 +983,10 @@ impl HostRuntimeState {
                             )
                         } else {
                             self.cached_ssh = self.ssh.probe_status();
-                            WireReply::ok_with_message(
-                                self.snapshot_state(false, false, None, false),
-                                format!(
-                                    "OpenSSH service control requires elevated SCM privileges (live status: {}).",
-                                    self.cached_ssh.status
-                                ),
-                            )
+                            WireReply::err(format!(
+                                "OpenSSH service control requires elevated SCM privileges (live status: {}).",
+                                self.cached_ssh.status
+                            ))
                         }
                     }
                     "openWebAccess" => {
@@ -982,11 +1011,15 @@ impl HostRuntimeState {
                             if let Err(err) = launch_shell_target(&target) {
                                 return WireReply::err(format!("Failed to open Web Access: {err}"));
                             }
+                            WireReply::ok_with_message(
+                                self.snapshot_state(false, false, None, false),
+                                target,
+                            )
+                        } else {
+                            WireReply::err(format!(
+                                "Opening Web Access requires an interactive shell session (target: {target})."
+                            ))
                         }
-                        WireReply::ok_with_message(
-                            self.snapshot_state(false, false, None, false),
-                            target,
-                        )
                     }
                     "openSendFiles" => {
                         if self.allow_shell_launch {

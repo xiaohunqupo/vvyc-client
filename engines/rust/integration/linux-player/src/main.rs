@@ -150,7 +150,7 @@ fn build_start_params(cfg: &PlayerConfig) -> StartParams {
         ri_key_id: cfg.ri_key_id,
         video_capabilities: 0x01, // direct submit
         color_space: 1,           // Rec.709
-        color_range: 0,           // Limited
+        color_range: i32::from(!cfg.hdr && cfg.color_range.trim().eq_ignore_ascii_case("full")),
     }
 }
 
@@ -199,6 +199,30 @@ fn send_key_chord(vk: u16, modifiers: u8) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FramePacingMode {
+    LowestLatency,
+    Balanced,
+    SmoothestVideo,
+}
+
+fn parse_frame_pacing_mode(raw: &str) -> FramePacingMode {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "lowest_latency" | "lowest-latency" | "lowestlatency" => FramePacingMode::LowestLatency,
+        "smoothest_video" | "smoothest-video" | "smoothestvideo" => FramePacingMode::SmoothestVideo,
+        _ => FramePacingMode::Balanced,
+    }
+}
+
+fn idle_sleep_us(mode: FramePacingMode, fps: u16) -> u64 {
+    let frame_us = 1_000_000u64 / u64::from(fps.max(1));
+    match mode {
+        FramePacingMode::LowestLatency => (frame_us / 8).clamp(250, 1_000),
+        FramePacingMode::Balanced => (frame_us / 4).clamp(500, 2_000),
+        FramePacingMode::SmoothestVideo => (frame_us / 2).clamp(1_000, 4_000),
+    }
+}
+
 fn run_session(cfg: PlayerConfig) -> ExitCode {
     let mut ipc = cfg
         .ipc_socket
@@ -223,6 +247,7 @@ fn run_session(cfg: PlayerConfig) -> ExitCode {
             cfg.height as usize,
             cfg.is_fullscreen(),
             cfg.desktop_mouse_mode,
+            cfg.capture_system_keys,
         ) {
             Ok(win) => Some(win),
             Err(err) => {
@@ -301,6 +326,31 @@ fn run_session(cfg: PlayerConfig) -> ExitCode {
     let mut hovered_action: Option<FloatingBarAction> = None;
     let mut local_press_consumed = false;
     let mut held_keys: std::collections::HashSet<i16> = std::collections::HashSet::new();
+    let mut last_cursor_shape = 0i32;
+    let pacing_mode = parse_frame_pacing_mode(&cfg.frame_pacing);
+    let target_frame_interval = Duration::from_secs_f64(1.0 / f64::from(cfg.fps.max(1)));
+    let mut last_present = Instant::now() - target_frame_interval;
+    if cfg.desktop_mouse_mode {
+        let _ = session::send_piulink_control(4, 1);
+    }
+    if cfg.smart_super_screen {
+        // Record smart super-screen preference so the session state reflects the client setting
+        // (host display selection is negotiated before launch via Companion /v1/displays/select).
+        eprintln!(
+            "piulink-linux-player: session prefs pacing={:?} smart_super_screen={} privacy_screen={} lock_on_disconnect={} capture_system_keys={}",
+            pacing_mode,
+            cfg.smart_super_screen,
+            cfg.privacy_screen,
+            cfg.lock_on_disconnect,
+            cfg.capture_system_keys
+        );
+    }
+    if cfg.privacy_screen {
+        let _ = session::send_piulink_control(6, 1);
+    }
+    if cfg.lock_on_disconnect {
+        let _ = session::send_piulink_control(7, 1);
+    }
 
     loop {
         // Check remote/engine termination
@@ -576,22 +626,72 @@ fn run_session(cfg: PlayerConfig) -> ExitCode {
                             session::send_high_res_hscroll(delta);
                         }
                     }
+                    WindowEvent::FilesDropped {
+                        paths,
+                        drop_nx,
+                        drop_ny,
+                    } => {
+                        if !view_only && !paths.is_empty() {
+                            let sent_over_ipc = ipc.as_mut().is_some_and(|ipc_bridge| {
+                                ipc_bridge.send_dropped_files(&paths, drop_nx, drop_ny)
+                            });
+                            if !sent_over_ipc {
+                                let event = serde_json::json!({
+                                    "protocolVersion": 1,
+                                    "sendDroppedFiles": {
+                                        "paths": paths,
+                                        "dropNx": drop_nx,
+                                        "dropNy": drop_ny,
+                                    }
+                                });
+                                println!("{event}");
+                            }
+                            active_toast = Some((
+                                format!("COPYING {} FILE(S) TO HOST...", paths.len()),
+                                Instant::now() + Duration::from_millis(2400),
+                            ));
+                        }
+                    }
                 }
             }
             if quit {
                 break;
             }
+            let shape = session::get_piulink_ack(5);
+            if shape >= 0 && shape != last_cursor_shape {
+                last_cursor_shape = shape;
+                win.set_remote_cursor_shape(shape, view_only);
+            }
         }
 
-        // Present latest decoded video frame
+        // Present latest decoded video frame according to frame_pacing policy
         let mut presented = false;
         if let (Some(ref mut win), Some(ref rx)) = (&mut window, &frame_rx) {
             let mut latest: Option<DecodedFrame> = None;
-            while let Ok(f) = rx.try_recv() {
-                latest = Some(f);
+            match pacing_mode {
+                FramePacingMode::LowestLatency | FramePacingMode::Balanced => {
+                    while let Ok(f) = rx.try_recv() {
+                        latest = Some(f);
+                    }
+                }
+                FramePacingMode::SmoothestVideo => {
+                    let elapsed = last_present.elapsed();
+                    if elapsed >= target_frame_interval {
+                        if let Ok(f) = rx.try_recv() {
+                            latest = Some(f);
+                            // If we're seriously behind (>1.5x interval), drain to avoid unbounded lag.
+                            if elapsed >= target_frame_interval.mul_f32(1.5) {
+                                while let Ok(newer) = rx.try_recv() {
+                                    latest = Some(newer);
+                                }
+                            }
+                        }
+                    }
+                }
             }
             if let Some(mut frame) = latest {
                 presented = true;
+                last_present = Instant::now();
                 win.set_video_size(frame.width, frame.height);
                 let (win_w, win_h) = win.size();
                 if frame.width == win_w && frame.height == win_h {
@@ -758,8 +858,8 @@ fn run_session(cfg: PlayerConfig) -> ExitCode {
         }
 
         if !presented {
-            let idle_us = (1_000_000u64 / u64::from(cfg.fps.max(1)) / 4).clamp(500, 2_000);
-            thread::sleep(Duration::from_micros(idle_us));
+            let sleep_us = idle_sleep_us(pacing_mode, cfg.fps);
+            thread::sleep(Duration::from_micros(sleep_us));
         }
     }
 
@@ -814,6 +914,18 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_pacing_modes_and_idle_sleep() {
+        assert_eq!(parse_frame_pacing_mode("lowest_latency"), FramePacingMode::LowestLatency);
+        assert_eq!(parse_frame_pacing_mode("smoothest_video"), FramePacingMode::SmoothestVideo);
+        assert_eq!(parse_frame_pacing_mode("balanced"), FramePacingMode::Balanced);
+        assert_eq!(parse_frame_pacing_mode("unknown"), FramePacingMode::Balanced);
+        assert!(
+            idle_sleep_us(FramePacingMode::LowestLatency, 60)
+                < idle_sleep_us(FramePacingMode::SmoothestVideo, 60)
+        );
+    }
 
     #[test]
     fn resolve_packet_size_uses_1024_for_loopback_overlay_and_remote() {

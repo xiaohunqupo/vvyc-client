@@ -28,7 +28,15 @@ static NSString *PLGamepadKey(NSData *certificate) {
 NSString *PLRequestedGamepad(NSData *certificate, NSArray<NSString *> *available) {
     NSString *key = PLGamepadKey(certificate);
     NSString *choice = key ? [NSUserDefaults.standardUserDefaults stringForKey:key] : nil;
-    return choice && [available containsObject:choice] ? choice : nil;
+    if (choice && [available containsObject:choice]) return choice;
+    // Fall back to global Matte preference PiuLink.HostGamepadMode when no per-host override exists.
+    NSString *globalMode = [NSUserDefaults.standardUserDefaults stringForKey:@"PiuLink.HostGamepadMode"];
+    if ([globalMode isEqualToString:@"xbox"] && [available containsObject:@"x360"]) return @"x360";
+    if ([globalMode isEqualToString:@"ps"]) {
+        if ([available containsObject:@"ds5"]) return @"ds5";
+        if ([available containsObject:@"ds4"]) return @"ds4";
+    }
+    return nil;
 }
 
 static void PLAnchor(UIAlertController *sheet, UIViewController *owner, UIView *source) {
@@ -570,11 +578,28 @@ static void PLMicInput(void *context, AudioQueueRef queue, AudioQueueBufferRef b
             while (targetVC.presentedViewController && !targetVC.presentedViewController.isBeingDismissed) {
                 targetVC = targetVC.presentedViewController;
             }
+            NSString *preferredBackend = [NSUserDefaults.standardUserDefaults stringForKey:@"PiuLink.HostMicBackend"];
+            if (([preferredBackend isEqualToString:@"wasapi"] || [preferredBackend isEqualToString:@"usbip"]) &&
+                [backends containsObject:preferredBackend]) {
+                [AVAudioSession.sharedInstance requestRecordPermission:^(BOOL granted) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (capture != self->_current) return;
+                        if (!granted) { [self finish:capture message:@"麦克风权限已关闭，可在系统设置中开启"]; return; }
+                        self.detail = @"等待主机确认音频，点按取消"; if (refresh) refresh();
+                        [self run:capture backend:preferredBackend];
+                    });
+                }];
+                return;
+            }
             NSDictionary *titles = @{@"auto":@"主机默认", @"wasapi":@"Windows 虚拟音频", @"usbip":@"USB/IP 麦克风"};
             UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"将本机麦克风共享给主机"
                 message:@"停止共享或退出串流时将关闭录音。" preferredStyle:UIAlertControllerStyleAlert];
             for (NSString *mode in backends) {
-                [sheet addAction:[UIAlertAction actionWithTitle:titles[mode] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                BOOL isPreferred = ([preferredBackend isEqualToString:@"host"] || !preferredBackend.length)
+                    ? [mode isEqualToString:@"auto"]
+                    : [mode isEqualToString:preferredBackend];
+                NSString *label = isPreferred ? [titles[mode] stringByAppendingString:@" ✓"] : titles[mode];
+                [sheet addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
                     if (capture != self->_current) return;
                     [AVAudioSession.sharedInstance requestRecordPermission:^(BOOL granted) {
                         dispatch_async(dispatch_get_main_queue(), ^{

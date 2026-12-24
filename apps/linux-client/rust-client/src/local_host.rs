@@ -91,21 +91,30 @@ pub fn resolve_linux_host_binary() -> Option<PathBuf> {
     None
 }
 
+fn format_host_cli_args_redacted(args: &[&str]) -> String {
+    let mut redacted: Vec<&str> = args.to_vec();
+    if redacted.len() >= 3 && redacted[0] == "access-password" && redacted[1] == "set" {
+        redacted[2] = "<redacted>";
+    }
+    format!("{redacted:?}")
+}
+
 fn run_host_cli(args: &[&str]) -> Result<serde_json::Value> {
     let Some(bin) = resolve_linux_host_binary() else {
         bail!("piulink-linux-host binary not found");
     };
+    let safe_args = format_host_cli_args_redacted(args);
     let out = Command::new(&bin)
         .arg("--json")
         .args(args)
         .output()
-        .with_context(|| format!("execute {} {:?}", bin.display(), args))?;
+        .with_context(|| format!("execute {} {}", bin.display(), safe_args))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
         bail!(
-            "piulink-linux-host {:?} failed ({}): {}",
-            args,
+            "piulink-linux-host {} failed ({}): {}",
+            safe_args,
             out.status,
             if !stderr.is_empty() { stderr } else { stdout }
         );
@@ -313,6 +322,47 @@ pub fn local_host_invite_action(action: &str, arg: Option<&str>) -> Result<serde
     }
 }
 
+fn run_host_cli_with_stdin(args: &[&str], stdin_payload: &str) -> Result<serde_json::Value> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let Some(bin) = resolve_linux_host_binary() else {
+        bail!("piulink-linux-host binary not found");
+    };
+    let safe_args = format_host_cli_args_redacted(args);
+    let mut child = Command::new(&bin)
+        .arg("--json")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("spawn {} {}", bin.display(), safe_args))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(stdin_payload.as_bytes())
+            .with_context(|| format!("write stdin to {} {}", bin.display(), safe_args))?;
+    }
+    let out = child
+        .wait_with_output()
+        .with_context(|| format!("wait for {} {}", bin.display(), safe_args))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        bail!(
+            "piulink-linux-host {} failed ({}): {}",
+            safe_args,
+            out.status,
+            if !stderr.is_empty() { stderr } else { stdout }
+        );
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return Ok(serde_json::json!({ "ok": true }));
+    }
+    serde_json::from_str(trimmed).or_else(|_| Ok(serde_json::json!({ "output": trimmed })))
+}
+
 pub fn local_host_access_password(action: &str, password: Option<&str>) -> Result<serde_json::Value> {
     match (action, password) {
         ("status", _) => run_host_cli(&["access-password", "status"]),
@@ -324,7 +374,8 @@ pub fn local_host_access_password(action: &str, password: Option<&str>) -> Resul
             {
                 bail!("访问密码长度须为 8 到 128 个字符，且不能全为空白或包含控制字符");
             }
-            run_host_cli(&["access-password", "set", pw])
+            // Pass secret via stdin pipe so it never appears in process argv or environ.
+            run_host_cli_with_stdin(&["access-password", "set", "--stdin"], pw)
         }
         ("clear", _) => run_host_cli(&["access-password", "clear"]),
         _ => bail!("unsupported access-password action: {action}"),

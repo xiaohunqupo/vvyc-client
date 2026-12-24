@@ -22,12 +22,18 @@ impl Host {
                 }
                 Some(command @ ("file-peers" | "file-send" | "file-send-cancel")) => {
                     if let Some(id) = parts.next().filter(|id| valid_command_id(id)) {
-                        let payload = command_payload(&line, command, id);
-                        self.file_command(
-                            command,
-                            Uuid::parse_str(id).expect("Valid command ID"),
-                            payload,
-                        );
+                        match Uuid::parse_str(id) {
+                            Ok(request_id) => {
+                                let payload = command_payload(&line, command, id);
+                                self.file_command(command, request_id, payload);
+                            }
+                            Err(_) => {
+                                println!(
+                                    "File reply {id} {}",
+                                    json!({"ok": false, "status": 400, "error": "invalid_command_id"})
+                                );
+                            }
+                        }
                     }
                 }
                 Some(
@@ -426,10 +432,6 @@ impl Host {
                     ensure!(
                         self.authority.has_password(),
                         "未设置主机连接密码，无法开启公网 P2P 直连。"
-                    );
-                    ensure!(
-                        self.port == DEFAULT_GAMESTREAM_PORT,
-                        "P2P invitations require the standard Host ports"
                     );
                     ensure!(
                         self.bind.ip().is_unspecified() || self.bind == network::loopback_v4(),

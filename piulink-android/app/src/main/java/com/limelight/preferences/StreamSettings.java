@@ -36,6 +36,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.limelight.HudPreferences;
 import com.limelight.LimeLog;
 import com.limelight.PcView;
 import com.limelight.R;
@@ -608,6 +609,9 @@ public class StreamSettings extends ThemedActivity {
         }
 
         private void resetBitrateToDefault(SharedPreferences prefs, String res, String fps) {
+            if (!prefs.getBoolean(PreferenceConfiguration.AUTO_BITRATE_PREF_STRING, true)) {
+                return;
+            }
             if (res == null) {
                 res = prefs.getString(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.DEFAULT_RESOLUTION);
             }
@@ -634,6 +638,16 @@ public class StreamSettings extends ThemedActivity {
             super.onCreate(savedInstanceState);
 
             addPreferencesFromResource(R.xml.preferences);
+            CheckBoxPreference perfOverlayPref =
+                    (CheckBoxPreference) findPreference(HudPreferences.KEY_ENABLE_PERF_OVERLAY);
+            if (perfOverlayPref != null) {
+                SharedPreferences perfStore = PreferenceManager.getDefaultSharedPreferences(getActivity());
+                perfOverlayPref.setChecked(HudPreferences.isEnabled(perfStore));
+                perfOverlayPref.setOnPreferenceChangeListener((preference, newValue) -> {
+                    HudPreferences.setEnabled(perfStore, Boolean.TRUE.equals(newValue));
+                    return true;
+                });
+            }
             findPreference("display_theme").setOnPreferenceChangeListener((pref, value) -> {
                 android.app.Activity activity = getActivity();
                 new android.os.Handler(android.os.Looper.getMainLooper()).post(activity::recreate);
@@ -745,8 +759,10 @@ public class StreamSettings extends ThemedActivity {
                                 new AccessibilityDisclosureController.Callback() {
                                     @Override
                                     public void onAccepted() {
-                                        keyboardInterceptorPref.setChecked(true);
-                                        if (!isAccessibilityServiceEnabled(activity)) {
+                                        if (isAccessibilityServiceEnabled(activity)) {
+                                            keyboardInterceptorPref.setChecked(true);
+                                        } else {
+                                            keyboardInterceptorPref.setChecked(false);
                                             openAccessibilitySettings();
                                         }
                                     }
@@ -810,7 +826,8 @@ public class StreamSettings extends ThemedActivity {
             PreferenceCategory category_gamepad_settings =
                     (PreferenceCategory) findPreference("category_gamepad_settings");
             // Remove the vibration options if the device can't vibrate
-            if (!((Vibrator)getActivity().getSystemService(Context.VIBRATOR_SERVICE)).hasVibrator()) {
+            Vibrator vibrator = (Vibrator) getActivity().getSystemService(Context.VIBRATOR_SERVICE);
+            if (vibrator == null || !vibrator.hasVibrator()) {
                 category_gamepad_settings.removePreference(findPreference("checkbox_vibrate_fallback"));
                 category_gamepad_settings.removePreference(findPreference("seekbar_vibrate_fallback_strength"));
                 // The entire OSC category may have already been removed by the touchscreen check above
@@ -820,7 +837,7 @@ public class StreamSettings extends ThemedActivity {
                 }
             }
             else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
-                    !((Vibrator)getActivity().getSystemService(Context.VIBRATOR_SERVICE)).hasAmplitudeControl() ) {
+                    !vibrator.hasAmplitudeControl()) {
                 // Remove the vibration strength selector of the device doesn't have amplitude control
                 category_gamepad_settings.removePreference(findPreference("seekbar_vibrate_fallback_strength"));
             }
@@ -1139,7 +1156,9 @@ public class StreamSettings extends ThemedActivity {
                     }
 
                     // Write the new bitrate value
-                    resetBitrateToDefault(prefs, valueStr, null);
+                    if (prefs.getBoolean(PreferenceConfiguration.AUTO_BITRATE_PREF_STRING, true)) {
+                        resetBitrateToDefault(prefs, valueStr, null);
+                    }
                     if (!valueStr.equals(((ListPreference) preference).getValue()))
                         PreferenceConfiguration.noteDisplaySettingsChanged(getActivity());
 
@@ -1161,7 +1180,9 @@ public class StreamSettings extends ThemedActivity {
                     }
 
                     // Write the new bitrate value
-                    resetBitrateToDefault(prefs, null, valueStr);
+                    if (prefs.getBoolean(PreferenceConfiguration.AUTO_BITRATE_PREF_STRING, true)) {
+                        resetBitrateToDefault(prefs, null, valueStr);
+                    }
                     if (!valueStr.equals(((ListPreference) preference).getValue())) {
                         PreferenceConfiguration.noteDisplaySettingsChanged(getActivity());
                     }

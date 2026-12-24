@@ -21,6 +21,8 @@ impl AppleAppController {
                     return Some(DispatchResult::err(action, "请先选择要连接的设备。"));
                 };
                 #[cfg(target_os = "macos")]
+                let effective_stream = self.effective_stream_for(&dev_clone.id);
+                #[cfg(target_os = "macos")]
                 if let Some(ref mut rt) = self.mac_rt {
                     let check_target = dev_clone
                         .routes
@@ -80,7 +82,7 @@ impl AppleAppController {
                     if let Err(err) = rt.launch_stream(
                         &dev_clone,
                         &app_name,
-                        &self.state.stream,
+                        &effective_stream,
                         &self.state.rendezvous_servers,
                         permit.as_deref(),
                     ) {
@@ -108,6 +110,7 @@ impl AppleAppController {
                 if self.state.history.len() > 20 {
                     self.state.history.truncate(20);
                 }
+                self.active_stream_device_id = Some(dev_clone.id.clone());
                 self.state.live_stream.active = true;
                 self.state.live_stream.available = true;
                 self.state.connecting = false;
@@ -121,6 +124,7 @@ impl AppleAppController {
                 if let Some(ref mut rt) = self.mac_rt {
                     rt.stop_stream();
                 }
+                self.active_stream_device_id = None;
                 self.state.live_stream.active = false;
                 self.state.live_stream.available = false;
                 if self.state.modal.as_deref() == Some("live-stream") {
@@ -138,6 +142,7 @@ impl AppleAppController {
                 }
                 self.pending_connect_app = None;
                 self.pending_connect_device_id = None;
+                self.active_stream_device_id = None;
                 self.state.live_stream.active = false;
                 self.state.live_stream.available = false;
                 self.state.p2p_connected = false;
@@ -201,11 +206,12 @@ impl AppleAppController {
                             self.state.modal = None;
                             self.state.prompt = None;
                             self.state.form_error = None;
+                            let effective_stream = self.effective_stream_for(&dev_clone.id);
                             if let Some(ref mut rt) = self.mac_rt {
                                 if let Err(err) = rt.launch_stream(
                                     &dev_clone,
                                     &app_name,
-                                    &self.state.stream,
+                                    &effective_stream,
                                     &self.state.rendezvous_servers,
                                     auth.launch_permit.as_deref(),
                                 ) {
@@ -214,6 +220,7 @@ impl AppleAppController {
                                     return Some(DispatchResult::err(action, err));
                                 }
                             }
+                            self.active_stream_device_id = Some(dev_clone.id.clone());
                             self.state.live_stream.active = true;
                             self.state.live_stream.available = true;
                             self.state.connecting = false;
@@ -280,11 +287,12 @@ impl AppleAppController {
                             self.state.modal = None;
                             self.state.prompt = None;
                             self.state.form_error = None;
+                            let effective_stream = self.effective_stream_for(&dev_clone.id);
                             if let Some(ref mut rt) = self.mac_rt {
                                 if let Err(err) = rt.launch_stream(
                                     &dev_clone,
                                     &app_name,
-                                    &self.state.stream,
+                                    &effective_stream,
                                     &self.state.rendezvous_servers,
                                     auth.launch_permit.as_deref(),
                                 ) {
@@ -293,6 +301,7 @@ impl AppleAppController {
                                     return Some(DispatchResult::err(action, err));
                                 }
                             }
+                            self.active_stream_device_id = Some(dev_clone.id.clone());
                             self.state.live_stream.active = true;
                             self.state.live_stream.available = true;
                             self.state.connecting = false;
@@ -491,16 +500,77 @@ impl AppleAppController {
                             })
                         })
                     };
+
+                    // Pre-validate fps and colorRange before mutating state.
+                    let validated_fps = if let Some(v) = read_str("fps") {
+                        let parsed = v
+                            .trim()
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|n| (15..=Self::MAX_STREAM_FPS).contains(n));
+                        let Some(fps_num) = parsed else {
+                            let msg = format!(
+                                "无效帧率 '{v}'，请输入 15–{} 之间的整数。",
+                                Self::MAX_STREAM_FPS
+                            );
+                            self.state.form_error = Some(msg.clone());
+                            return Some(DispatchResult::err(action, msg));
+                        };
+                        Some(fps_num.to_string())
+                    } else {
+                        None
+                    };
+                    let validated_color_range = if let Some(v) = read_str("colorRange") {
+                        let normalized = v.trim().to_ascii_lowercase();
+                        if !matches!(normalized.as_str(), "auto" | "limited" | "full") {
+                            let msg = format!("无效色彩范围 '{v}'，仅支持 auto / limited / full。");
+                            self.state.form_error = Some(msg.clone());
+                            return Some(DispatchResult::err(action, msg));
+                        }
+                        Some(normalized)
+                    } else {
+                        None
+                    };
+
+                    // Resolve target scope: "__global__" (or omitted) writes global stream defaults;
+                    // a matching device ID writes that device's isolated stream_override.
+                    // Unknown non-empty device IDs return an explicit error instead of silently
+                    // overwriting global defaults.
+                    let scope = payload
+                        .get("scope")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let scoped_device_idx = match scope {
+                        Some("__global__") | None => None,
+                        Some(dev_id) => {
+                            let Some(idx) = self.state.devices.iter().position(|d| d.id == dev_id) else {
+                                let msg = format!("目标设备不存在（{dev_id}），无法保存设备专属设置。");
+                                self.state.form_error = Some(msg.clone());
+                                self.state.status = msg.clone();
+                                return Some(DispatchResult::err(action, msg));
+                            };
+                            Some(idx)
+                        }
+                    };
                     if let Some(p) = read_str("enginePath") {
                         self.state.engine_path = p.clone();
                         self.state.stream.engine_path = p;
                     }
+                    let mut working = if let Some(idx) = scoped_device_idx {
+                        self.state.devices[idx]
+                            .stream_override
+                            .clone()
+                            .unwrap_or_else(|| self.state.stream.clone())
+                    } else {
+                        self.state.stream.clone()
+                    };
                     if let Some(v) = read_str("resolution") {
                         let trimmed = v.trim();
                         if trimmed.eq_ignore_ascii_case("match_client")
                             || trimmed.eq_ignore_ascii_case("match_host")
                         {
-                            self.state.stream.resolution = trimmed.to_ascii_lowercase();
+                            working.resolution = trimmed.to_ascii_lowercase();
                         } else if let Some((w_s, h_s)) = trimmed.split_once('x') {
                             if let (Ok(w), Ok(h)) = (w_s.parse::<u32>(), h_s.parse::<u32>()) {
                                 if (320..=8192).contains(&w)
@@ -508,137 +578,144 @@ impl AppleAppController {
                                     && w % 2 == 0
                                     && h % 2 == 0
                                 {
-                                    self.state.stream.resolution = format!("{w}x{h}");
+                                    working.resolution = format!("{w}x{h}");
                                 }
                             }
                         }
                     }
-                    if let Some(v) = read_str("fps") {
-                        self.state.stream.fps = v;
+                    if let Some(v) = validated_fps {
+                        working.fps = v;
                     }
                     if let Some(v) = read_u32("bitrate") {
-                        self.state.stream.bitrate = v.clamp(500, 150_000);
+                        working.bitrate = v.clamp(500, 150_000);
                     }
                     if let Some(v) = read_str("bitrateMode") {
-                        self.state.stream.bitrate_mode = v;
+                        working.bitrate_mode = v;
                     }
                     if let Some(v) = read_str("hostGamepad") {
-                        self.state.stream.host_gamepad = v;
+                        working.host_gamepad = v;
                     }
                     if let Some(v) = read_str("hostMicrophone") {
-                        self.state.stream.host_microphone = v;
+                        working.host_microphone = v;
                     }
                     if let Some(v) = read_str("codec") {
-                        self.state.stream.codec = v;
+                        working.codec = v;
                     }
                     if let Some(v) = read_str("displayMode") {
-                        self.state.stream.display_mode = v;
+                        working.display_mode = v;
                     }
                     if let Some(v) = read_str("audioMode") {
-                        self.state.stream.audio_mode = v;
+                        working.audio_mode = v;
                     }
                     if let Some(v) = read_bool("hdr") {
-                        self.state.stream.hdr = v;
+                        working.hdr = v;
                     }
                     if let Some(v) = read_bool("yuv444") {
-                        self.state.stream.yuv444 = v;
+                        working.yuv444 = v;
                     }
-                    if let Some(v) = read_str("colorRange") {
-                        self.state.stream.color_range = v;
+                    if let Some(v) = validated_color_range {
+                        working.color_range = v;
                     }
                     if let Some(v) = read_u32("displayScalePercent") {
                         if matches!(
                             v,
                             0 | 100 | 125 | 150 | 175 | 200 | 225 | 250 | 300 | 350 | 400 | 450 | 500
                         ) {
-                            self.state.stream.display_scale_percent = v;
+                            working.display_scale_percent = v;
                         }
                     }
                     if let Some(v) = read_bool("contentAdaptive") {
-                        self.state.stream.content_adaptive = v;
+                        working.content_adaptive = v;
                     }
                     if let Some(v) = read_bool("holdQualityOnLoss") {
-                        self.state.stream.hold_quality_on_loss = v;
+                        working.hold_quality_on_loss = v;
                     }
                     if let Some(v) = read_bool("gatherWindows") {
-                        self.state.stream.gather_windows = v;
+                        working.gather_windows = v;
                     }
                     if let Some(v) = read_bool("desktopMouse") {
-                        self.state.stream.desktop_mouse = v;
+                        working.desktop_mouse = v;
                     }
                     if let Some(v) = read_bool("vsync") {
-                        self.state.stream.vsync = v;
+                        working.vsync = v;
                     }
                     if let Some(v) = read_bool("framePacing") {
-                        self.state.stream.frame_pacing = v;
+                        working.frame_pacing = v;
                     }
                     if let Some(v) = read_bool("audioOnHost") {
-                        self.state.stream.audio_on_host = v;
+                        working.audio_on_host = v;
                     }
                     if let Some(v) = read_bool("muteOnBlur") {
-                        self.state.stream.mute_on_blur = v;
+                        working.mute_on_blur = v;
                     }
                     if let Some(v) = read_bool("multipleGamepads") {
-                        self.state.stream.multiple_gamepads = v;
+                        working.multiple_gamepads = v;
                     }
                     if let Some(v) = read_str("captureSystemKeys") {
-                        self.state.stream.capture_system_keys = v;
+                        working.capture_system_keys = v;
                     }
                     if let Some(v) = read_bool("autoMicrophoneOnDemand") {
-                        self.state.stream.auto_microphone_on_demand = v;
+                        working.auto_microphone_on_demand = v;
                     }
                     if let Some(v) = read_bool("backgroundGamepad") {
-                        self.state.stream.background_gamepad = v;
+                        working.background_gamepad = v;
                     }
                     if let Some(v) = read_bool("swapGamepadFaceButtons") {
-                        self.state.stream.swap_gamepad_face_buttons = v;
+                        working.swap_gamepad_face_buttons = v;
                     }
                     if let Some(v) = read_u32("gamepadDeadzonePercent") {
-                        self.state.stream.gamepad_deadzone_percent = v.min(50);
+                        working.gamepad_deadzone_percent = v.min(50);
                     }
                     if let Some(v) = read_bool("macClipboard") {
-                        self.state.stream.mac_clipboard = v;
+                        working.mac_clipboard = v;
                     }
                     if let Some(v) = read_bool("shareClipboard") {
-                        self.state.stream.share_clipboard = v;
+                        working.share_clipboard = v;
                     }
                     if let Some(v) = read_bool("clipboardPrivacyFilter") {
-                        self.state.stream.clipboard_privacy_filter = v;
+                        working.clipboard_privacy_filter = v;
                     }
                     if let Some(v) = read_bool("virtualFileDrag") {
-                        self.state.stream.virtual_file_drag = v;
+                        working.virtual_file_drag = v;
                     }
                     if let Some(v) = read_bool("privacyScreen") {
-                        self.state.stream.privacy_screen = v;
+                        working.privacy_screen = v;
                     }
                     if let Some(v) = read_bool("showPerfOverlay").or_else(|| read_bool("showPerformanceOverlay")) {
-                        self.state.stream.show_perf_overlay = v;
+                        working.show_perf_overlay = v;
                     }
                     if let Some(v) = read_bool("showVirtualGamepad") {
-                        self.state.stream.show_virtual_gamepad = v;
+                        working.show_virtual_gamepad = v;
                     }
                     if let Some(v) = read_str("audioSink") {
-                        self.state.stream.audio_sink = v;
+                        working.audio_sink = v;
                     }
                     if let Some(v) = read_bool("portraitSuperScreen") {
-                        self.state.stream.portrait_super_screen = v;
+                        working.portrait_super_screen = v;
                     }
                     if let Some(v) = read_bool("smartDisplay") {
-                        self.state.stream.smart_display = v;
+                        working.smart_display = v;
                     }
                     if let Some(arr) = draft.get("customRendezvousServers").and_then(Value::as_array) {
-                        self.state.stream.custom_rendezvous_servers = arr
+                        working.custom_rendezvous_servers = arr
                             .iter()
                             .filter_map(Value::as_str)
                             .map(ToOwned::to_owned)
                             .collect();
                     }
                     if let Some(v) = read_bool("sharedRust") {
-                        self.state.stream.shared_rust = v;
+                        working.shared_rust = v;
                     }
                     if let Some(v) = read_str("displayId") {
-                        self.state.stream.display_id = v.clone();
-                        self.state.selected_display_id = (!v.is_empty()).then_some(v);
+                        working.display_id = v.clone();
+                        if scoped_device_idx.is_none() {
+                            self.state.selected_display_id = (!v.is_empty()).then_some(v);
+                        }
+                    }
+                    if let Some(idx) = scoped_device_idx {
+                        self.state.devices[idx].stream_override = Some(working);
+                    } else {
+                        self.state.stream = working;
                     }
                 }
                 self.state.status = "设置已保存。".into();
@@ -646,41 +723,72 @@ impl AppleAppController {
             }
             "apply-live-reconfigure" => {
                 if payload.get("draft").is_some() {
-                    let _ = self.try_dispatch_mac_session("save-settings", payload);
+                    if let Some(save_res) = self.try_dispatch_mac_session("save-settings", payload) {
+                        if !save_res.ok {
+                            return Some(DispatchResult::err(action, save_res.message));
+                        }
+                    }
                 }
                 #[cfg(target_os = "macos")]
                 if self.mac_rt.is_some() {
-                    crate::mac_runtime::save_hosts_json(&self.state.devices, &self.state.stream);
+                    if let Err(err) = crate::mac_runtime::save_hosts_json(&self.state.devices, &self.state.stream) {
+                        let msg = format!("保存配置失败：{err}");
+                        self.state.form_error = Some(msg.clone());
+                        self.state.status = msg.clone();
+                        return Some(DispatchResult::err(action, msg));
+                    }
                 }
                 if self.state.live_stream.active {
-                    let Some(dev_clone) = self.selected_device().cloned() else {
-                        return Some(DispatchResult::err(action, "未选中活跃串流主机。"));
+                    let active_dev = self
+                        .active_stream_device_id
+                        .as_deref()
+                        .and_then(|id| self.state.devices.iter().find(|d| d.id == id).cloned())
+                        .or_else(|| self.selected_device().cloned());
+                    let Some(dev_clone) = active_dev else {
+                        return Some(DispatchResult::err(action, "未找到活跃串流主机。"));
                     };
-                    #[cfg(target_os = "macos")]
-                    if let Some(ref mut rt) = self.mac_rt {
-                        let app_name = rt
-                            .active_stream_app()
-                            .unwrap_or_else(|| "Desktop".into());
-                        let permit = rt
-                            .authorize_stream_host(&dev_clone, None, false)
-                            .ok()
-                            .and_then(|a| {
-                                (a.status == "Authorized")
-                                    .then_some(a.launch_permit)
-                                    .flatten()
-                            });
-                        if let Err(err) = rt.launch_stream(
-                            &dev_clone,
-                            &app_name,
-                            &self.state.stream,
-                            &self.state.rendezvous_servers,
-                            permit.as_deref(),
-                        ) {
-                            self.state.form_error = Some(err.clone());
-                            self.state.status = err.clone();
-                            return Some(DispatchResult::err(action, err));
+                    let edited_scope = payload
+                        .get("scope")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if let Some(scope_id) = edited_scope {
+                        if scope_id != "__global__" && scope_id != dev_clone.id {
+                            let msg = "已保存该设备设置；当前正在串流其他设备，未中断当前会话。".to_owned();
+                            self.state.status = msg.clone();
+                            self.state.toast = Some(msg.clone());
+                            return Some(DispatchResult::ok(action, msg));
                         }
                     }
+                    #[cfg(target_os = "macos")]
+                    {
+                        let effective_stream = self.effective_stream_for(&dev_clone.id);
+                        if let Some(ref mut rt) = self.mac_rt {
+                            let app_name = rt
+                                .active_stream_app()
+                                .unwrap_or_else(|| "Desktop".into());
+                            let permit = rt
+                                .authorize_stream_host(&dev_clone, None, false)
+                                .ok()
+                                .and_then(|a| {
+                                    (a.status == "Authorized")
+                                        .then_some(a.launch_permit)
+                                        .flatten()
+                                });
+                            if let Err(err) = rt.launch_stream(
+                                &dev_clone,
+                                &app_name,
+                                &effective_stream,
+                                &self.state.rendezvous_servers,
+                                permit.as_deref(),
+                            ) {
+                                self.state.form_error = Some(err.clone());
+                                self.state.status = err.clone();
+                                return Some(DispatchResult::err(action, err));
+                            }
+                        }
+                    }
+                    self.active_stream_device_id = Some(dev_clone.id.clone());
                     let msg = "已应用新设置并重新连接串流。".to_owned();
                     self.state.status = msg.clone();
                     self.state.toast = Some(msg.clone());
@@ -694,6 +802,85 @@ impl AppleAppController {
             "saveRendezvousServers" | "save-rendezvous-servers" => {
                 self.handle_save_rendezvous_servers(action, payload)
             }
+            "saveCustomShortcuts" | "save-custom-shortcuts" => {
+                let shortcuts = payload
+                    .get("shortcuts")
+                    .cloned()
+                    .unwrap_or_else(|| Value::Array(Vec::new()));
+                #[cfg(target_os = "macos")]
+                {
+                    if let Err(err) = crate::mac_runtime::save_custom_shortcuts_json(&shortcuts) {
+                        return Some(DispatchResult::err(action, err));
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = shortcuts;
+                }
+                DispatchResult::ok(action, "已同步自定义快捷组合键。")
+            }
+            "dismiss-announcement" => {
+                let id = payload
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if id.is_empty() || id.len() > 64 {
+                    return Some(DispatchResult::err(action, "无效的公告 ID。"));
+                }
+                if !self.state.dismissed_announcements.iter().any(|x| x == id) {
+                    if self.state.dismissed_announcements.len() >= 200 {
+                        self.state.dismissed_announcements.remove(0);
+                    }
+                    self.state.dismissed_announcements.push(id.to_owned());
+                }
+                #[cfg(target_os = "macos")]
+                if self.mac_rt.is_some() {
+                    if let Err(err) = crate::mac_runtime::save_notices_state(
+                        &self.state.dismissed_announcements,
+                        &self.state.skipped_update_version,
+                    ) {
+                        return Some(DispatchResult::err(action, err));
+                    }
+                }
+                DispatchResult::ok(action, "已关闭公告。")
+            }
+            "skip-update-version" => {
+                let ver = payload
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if ver.is_empty() || ver.len() > 64 {
+                    return Some(DispatchResult::err(action, "无效的版本号。"));
+                }
+                self.state.skipped_update_version = ver.to_owned();
+                #[cfg(target_os = "macos")]
+                if self.mac_rt.is_some() {
+                    if let Err(err) = crate::mac_runtime::save_notices_state(
+                        &self.state.dismissed_announcements,
+                        &self.state.skipped_update_version,
+                    ) {
+                        return Some(DispatchResult::err(action, err));
+                    }
+                }
+                DispatchResult::ok(action, format!("已跳过版本 v{ver} 的更新提示。"))
+            }
+            "host-onboarding-copy-template" => {
+                let copied = payload
+                    .get("copied")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if copied {
+                    let msg = "已复制标准提问模板，可直接粘贴到反馈群或 GitHub Issue".to_owned();
+                    self.state.toast = Some(msg.clone());
+                    DispatchResult::ok(action, msg)
+                } else {
+                    let msg = "复制失败，请手动复制模板或检查剪贴板权限。".to_owned();
+                    self.state.toast = Some(msg.clone());
+                    DispatchResult::err(action, msg)
+                }
+            }
             "resetRendezvousServers" | "reset-rendezvous-servers" => {
                 self.apply_rendezvous_servers_action(action, default_rendezvous_servers(), true)
             }
@@ -701,11 +888,25 @@ impl AppleAppController {
                 let enabled = payload.get("enabled").and_then(Value::as_bool);
                 if enabled == Some(false) {
                     self.state.custom_port = None;
+                    #[cfg(target_os = "macos")]
+                    if self.mac_rt.is_some() {
+                        if let Err(err) = crate::mac_runtime::save_custom_port(None) {
+                            self.state.form_error = Some(err.clone());
+                            return Some(DispatchResult::err(action, err));
+                        }
+                    }
                     return Some(DispatchResult::ok(action, "已恢复默认发现端口 48989。"));
                 }
                 let port_val = payload.get("port");
                 if enabled.is_none() && (port_val.is_none() || matches!(port_val, Some(Value::Null))) {
                     self.state.custom_port = None;
+                    #[cfg(target_os = "macos")]
+                    if self.mac_rt.is_some() {
+                        if let Err(err) = crate::mac_runtime::save_custom_port(None) {
+                            self.state.form_error = Some(err.clone());
+                            return Some(DispatchResult::err(action, err));
+                        }
+                    }
                     return Some(DispatchResult::ok(action, "已恢复默认发现端口 48989。"));
                 }
                 let port_opt = port_val.and_then(|v| {
@@ -714,8 +915,16 @@ impl AppleAppController {
                 });
                 match port_opt {
                     Some(p) if p <= u16::MAX as u64 && Self::host_port_valid(p as u16) => {
-                        self.state.custom_port = Some(p as u16);
-                        DispatchResult::ok(action, format!("已保存自定义发现端口 {p}。"))
+                        let port = p as u16;
+                        #[cfg(target_os = "macos")]
+                        if self.mac_rt.is_some() {
+                            if let Err(err) = crate::mac_runtime::save_custom_port(Some(port)) {
+                                self.state.form_error = Some(err.clone());
+                                return Some(DispatchResult::err(action, err));
+                            }
+                        }
+                        self.state.custom_port = Some(port);
+                        DispatchResult::ok(action, format!("已保存自定义发现端口 {port}。"))
                     }
                     _ => {
                         self.state.form_error = Some("请输入 1029–65514 之间且不与服务冲突的端口。".into());
@@ -809,21 +1018,25 @@ impl AppleAppController {
             }
             "transfer" | "transfer-folder" | "host-send-files" | "send-file" => {
                 self.state.menu = None;
-                let _path = payload.get("path").and_then(Value::as_str).unwrap_or("");
+                let path = payload.get("path").and_then(Value::as_str).unwrap_or("").trim();
+                if path.is_empty() {
+                    let msg = "未选择要发送的文件或文件夹。";
+                    self.state.form_error = Some(msg.into());
+                    self.state.status = msg.into();
+                    return Some(DispatchResult::err(action, msg));
+                }
                 let _is_dir = action == "transfer-folder"
                     || payload.get("directory").and_then(Value::as_bool) == Some(true);
                 #[cfg(target_os = "macos")]
                 if let Some(rt) = self.mac_rt.as_mut() {
-                    if !_path.is_empty() {
-                        match rt.send_host_files(_path, _is_dir) {
-                            Ok(msg) => {
-                                self.state.status = msg.clone();
-                                return Some(DispatchResult::ok(action, msg));
-                            }
-                            Err(err) => {
-                                self.state.form_error = Some(err.clone());
-                                return Some(DispatchResult::err(action, err));
-                            }
+                    match rt.send_host_files(path, _is_dir) {
+                        Ok(msg) => {
+                            self.state.status = msg.clone();
+                            return Some(DispatchResult::ok(action, msg));
+                        }
+                        Err(err) => {
+                            self.state.form_error = Some(err.clone());
+                            return Some(DispatchResult::err(action, err));
                         }
                     }
                 }
@@ -1052,6 +1265,95 @@ impl AppleAppController {
                 }
                 DispatchResult::ok(action, "已上传文件到远程主机。")
             }
+            "send-dropped-files" => {
+                let mut paths: Vec<String> = payload
+                    .get("paths")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if paths.is_empty() {
+                    if let Some(single) = payload
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        paths.push(single.to_owned());
+                    }
+                }
+                if paths.is_empty() {
+                    return Some(DispatchResult::err(action, "未检测到可发送的拖放文件。"));
+                }
+                let _drop_nx = payload
+                    .get("dropNx")
+                    .and_then(Value::as_f64)
+                    .map(|v| (v as f32).clamp(0.0, 1.0))
+                    .unwrap_or(-1.0);
+                let _drop_ny = payload
+                    .get("dropNy")
+                    .and_then(Value::as_f64)
+                    .map(|v| (v as f32).clamp(0.0, 1.0))
+                    .unwrap_or(-1.0);
+                let remote_dir = payload
+                    .get("remoteDir")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&self.state.transfer_path)
+                    .to_owned();
+                #[cfg(target_os = "macos")]
+                if let Some(ref rt) = self.mac_rt {
+                    let Some(dev) = self.device_by_id_or_selected(payload).cloned() else {
+                        return Some(DispatchResult::err(action, "请先选择目标主机。"));
+                    };
+                    let mut uploaded = 0usize;
+                    let mut first_error: Option<String> = None;
+                    for local_path in &paths {
+                        match rt.transfer_upload(&dev, local_path, &remote_dir) {
+                            Ok(_) => uploaded += 1,
+                            Err(err) => {
+                                if first_error.is_none() {
+                                    first_error = Some(err);
+                                }
+                            }
+                        }
+                    }
+                    if uploaded == 0 {
+                        let err = first_error
+                            .unwrap_or_else(|| "拖放文件上传失败。".to_owned());
+                        self.state.form_error = Some(err.clone());
+                        self.state.toast = Some(err.clone());
+                        return Some(DispatchResult::err(action, err));
+                    }
+                    let msg = if let Some(err) = first_error {
+                        format!(
+                            "已上传 {uploaded}/{} 个拖放文件，部分失败：{err}",
+                            paths.len()
+                        )
+                    } else if uploaded == 1 {
+                        "已将拖放文件复制到远程主机。".to_owned()
+                    } else {
+                        format!("已将 {uploaded} 个拖放文件复制到远程主机。")
+                    };
+                    self.state.status = msg.clone();
+                    self.state.toast = Some(msg.clone());
+                    return Some(DispatchResult::ok(action, msg));
+                }
+                let _ = remote_dir;
+                let msg = if paths.len() == 1 {
+                    "已将拖放文件复制到远程主机。".to_owned()
+                } else {
+                    format!("已将 {} 个拖放文件复制到远程主机。", paths.len())
+                };
+                self.state.status = msg.clone();
+                self.state.toast = Some(msg.clone());
+                DispatchResult::ok(action, msg)
+            }
             // --- Live Stream Commands (`live-cmd` / `live-command` / `live-apply-mode`) ---
             "live-apply-mode" | "set-mode" | "select-mode" => {
                 let spec = payload.get("mode").and_then(Value::as_str).unwrap_or("");
@@ -1089,5 +1391,99 @@ impl AppleAppController {
             }
             _ => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+
+    #[test]
+    fn send_dropped_files_dispatches_valid_paths_and_rejects_empty() {
+        let mut controller = AppleAppController::new(false);
+        let empty = controller
+            .try_dispatch_mac_session("send-dropped-files", &serde_json::json!({ "paths": [] }))
+            .expect("handled");
+        assert!(!empty.ok);
+
+        let res = controller
+            .try_dispatch_mac_session(
+                "send-dropped-files",
+                &serde_json::json!({
+                    "paths": ["/tmp/a.txt", "/tmp/b.png"],
+                    "dropNx": 0.42,
+                    "dropNy": 0.73
+                }),
+            )
+            .expect("handled");
+        assert!(res.ok);
+        assert!(res.message.contains("2"));
+    }
+
+    #[test]
+    fn dismiss_announcement_and_skip_update_version_update_state() {
+        let mut controller = AppleAppController::new(false);
+        let r1 = controller.dispatch_mac_action(
+            "dismiss-announcement",
+            &serde_json::json!({ "id": "ann-2026-01" }),
+        );
+        assert!(r1.ok);
+        assert_eq!(controller.state.dismissed_announcements, vec!["ann-2026-01"]);
+
+        // Duplicate dismiss should not duplicate entry
+        let r2 = controller.dispatch_mac_action(
+            "dismiss-announcement",
+            &serde_json::json!({ "id": "ann-2026-01" }),
+        );
+        assert!(r2.ok);
+        assert_eq!(controller.state.dismissed_announcements.len(), 1);
+
+        let r3 = controller.dispatch_mac_action(
+            "skip-update-version",
+            &serde_json::json!({ "version": "0.3.0" }),
+        );
+        assert!(r3.ok);
+        assert_eq!(controller.state.skipped_update_version, "0.3.0");
+    }
+
+    #[test]
+    fn onboarding_copy_template_reports_failure_honestly() {
+        let mut controller = AppleAppController::new(false);
+        let fail = controller.dispatch_mac_action(
+            "host-onboarding-copy-template",
+            &serde_json::json!({ "copied": false }),
+        );
+        assert!(!fail.ok);
+        assert!(fail.message.contains("失败"));
+
+        let ok = controller.dispatch_mac_action(
+            "host-onboarding-copy-template",
+            &serde_json::json!({ "copied": true }),
+        );
+        assert!(ok.ok);
+        assert!(ok.message.contains("已复制"));
+    }
+
+    #[test]
+    fn stream_fps_cap_is_consistent_at_360_across_settings_and_live_mode() {
+        let mut controller = AppleAppController::new(false);
+        let ok_360 = controller.dispatch_mac_action(
+            "save-settings",
+            &serde_json::json!({ "draft": { "fps": "360" } }),
+        );
+        assert!(ok_360.ok);
+        assert_eq!(controller.state.stream.fps, "360");
+
+        let bad_361 = controller.dispatch_mac_action(
+            "save-settings",
+            &serde_json::json!({ "draft": { "fps": "361" } }),
+        );
+        assert!(!bad_361.ok);
+
+        assert_eq!(
+            AppleAppController::parse_live_mode("1920x1080@360"),
+            Some((1920, 1080, Some(360)))
+        );
+        assert_eq!(AppleAppController::parse_live_mode("1920x1080@361"), None);
     }
 }

@@ -9,6 +9,7 @@ import com.limelight.R;
 import android.view.Display;
 import android.view.WindowManager;
 
+import com.limelight.HudPreferences;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.piulink.ShortcutRailConfiguration;
 
@@ -59,7 +60,7 @@ public class PreferenceConfiguration {
     private static final String LEGACY_DISABLE_FRAME_DROP_PREF_STRING = "checkbox_disable_frame_drop";
     private static final String ENABLE_HDR_PREF_STRING = "checkbox_enable_hdr";
     private static final String ENABLE_PIP_PREF_STRING = "checkbox_enable_pip";
-    private static final String ENABLE_PERF_OVERLAY_STRING = "checkbox_enable_perf_overlay";
+    private static final String ENABLE_PERF_OVERLAY_STRING = HudPreferences.KEY_ENABLE_PERF_OVERLAY;
     private static final String BIND_ALL_USB_STRING = "checkbox_usb_bind_all";
     private static final String MOUSE_EMULATION_STRING = "checkbox_mouse_emulation";
     private static final String ANALOG_SCROLLING_PREF_STRING = "analog_scrolling";
@@ -476,26 +477,24 @@ public class PreferenceConfiguration {
                 .putString(DISPLAY_SETTINGS_REVISION, java.util.UUID.randomUUID().toString()).apply();
     }
 
-    private static FormatOption getVideoFormatValue(Context context) {
-        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
-
-        String str = prefs.getString(VIDEO_FORMAT_PREF_STRING, DEFAULT_VIDEO_FORMAT);
-        if (str.equals("auto")) {
-            return FormatOption.AUTO;
-        }
-        else if (str.equals("forceav1")) {
+    private static FormatOption parseVideoFormat(String str) {
+        if ("forceav1".equals(str)) {
             return FormatOption.FORCE_AV1;
         }
-        else if (str.equals("forceh265")) {
+        else if ("forceh265".equals(str)) {
             return FormatOption.FORCE_HEVC;
         }
-        else if (str.equals("neverh265")) {
+        else if ("neverh265".equals(str)) {
             return FormatOption.FORCE_H264;
         }
         else {
-            // Should never get here
             return FormatOption.AUTO;
         }
+    }
+
+    private static FormatOption getVideoFormatValue(Context context) {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        return parseVideoFormat(prefs.getString(VIDEO_FORMAT_PREF_STRING, DEFAULT_VIDEO_FORMAT));
     }
 
     private static int getFramePacingValue(Context context) {
@@ -772,7 +771,7 @@ public class PreferenceConfiguration {
         config.showGuideButton = prefs.getBoolean(SHOW_GUIDE_BUTTON_PREF_STRING, SHOW_GUIDE_BUTTON_DEFAULT);
         config.enableHdr = prefs.getBoolean(ENABLE_HDR_PREF_STRING, DEFAULT_ENABLE_HDR) && !isShieldAtvFirmwareWithBrokenHdr();
         config.enablePip = prefs.getBoolean(ENABLE_PIP_PREF_STRING, DEFAULT_ENABLE_PIP);
-        config.enablePerfOverlay = prefs.getBoolean(ENABLE_PERF_OVERLAY_STRING, DEFAULT_ENABLE_PERF_OVERLAY);
+        config.enablePerfOverlay = HudPreferences.isEnabled(prefs);
         config.bindAllUsb = prefs.getBoolean(BIND_ALL_USB_STRING, DEFAULT_BIND_ALL_USB);
         config.mouseEmulation = prefs.getBoolean(MOUSE_EMULATION_STRING, DEFAULT_MOUSE_EMULATION);
         config.mouseNavButtons = prefs.getBoolean(MOUSE_NAV_BUTTONS_STRING, DEFAULT_MOUSE_NAV_BUTTONS);
@@ -803,6 +802,45 @@ public class PreferenceConfiguration {
         config.rendezvousServers = prefs.getString(
                 RENDEZVOUS_SERVERS_PREF_STRING, com.limelight.computers.HostInvite.DEFAULT_RENDEZVOUS_SERVERS);
 
+        return config;
+    }
+
+    public static PreferenceConfiguration readPreferences(Context context, String hostUuid) {
+        PreferenceConfiguration config = readPreferences(context);
+        if (context == null || hostUuid == null || hostUuid.trim().isEmpty()) {
+            return config;
+        }
+        if (HostStreamPreferences.has(context, hostUuid, VIDEO_FORMAT_PREF_STRING)) {
+            config.videoFormat = parseVideoFormat(
+                    HostStreamPreferences.getString(context, hostUuid, VIDEO_FORMAT_PREF_STRING, DEFAULT_VIDEO_FORMAT));
+        }
+        if (HostStreamPreferences.has(context, hostUuid, TOUCHSCREEN_TRACKPAD_PREF_STRING)) {
+            config.touchscreenTrackpad = HostStreamPreferences.getBoolean(
+                    context, hostUuid, TOUCHSCREEN_TRACKPAD_PREF_STRING, config.touchscreenTrackpad);
+        }
+        if (HostStreamPreferences.has(context, hostUuid, TOUCHPAD_SPEED_PREF)) {
+            String speed = HostStreamPreferences.getString(context, hostUuid, TOUCHPAD_SPEED_PREF, "100");
+            String[] supportedSpeeds = context.getResources().getStringArray(R.array.touchpad_pointer_speed_values);
+            if (java.util.Arrays.asList(supportedSpeeds).contains(speed)) {
+                config.touchpadSpeedPercent = Integer.parseInt(speed);
+            }
+        }
+        if (HostStreamPreferences.has(context, hostUuid, LOCAL_CURSOR_PREF_STRING)) {
+            config.localCursor = HostStreamPreferences.getBoolean(
+                    context, hostUuid, LOCAL_CURSOR_PREF_STRING, config.localCursor);
+        }
+        if (HostStreamPreferences.has(context, hostUuid, "checkbox_auto_text_keyboard")) {
+            config.autoTextKeyboard = HostStreamPreferences.getBoolean(
+                    context, hostUuid, "checkbox_auto_text_keyboard", config.autoTextKeyboard);
+        }
+        if (HostStreamPreferences.has(context, hostUuid, ONSCREEN_CONTROLLER_PREF_STRING)) {
+            config.onscreenController = HostStreamPreferences.getBoolean(
+                    context, hostUuid, ONSCREEN_CONTROLLER_PREF_STRING, config.onscreenController);
+        }
+        if (HostStreamPreferences.has(context, hostUuid, ENABLE_PIP_PREF_STRING)) {
+            config.enablePip = HostStreamPreferences.getBoolean(
+                    context, hostUuid, ENABLE_PIP_PREF_STRING, config.enablePip);
+        }
         return config;
     }
 }

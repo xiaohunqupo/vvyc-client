@@ -44,6 +44,7 @@ fn tls_slowloris_one_byte_drip_times_out_at_preamble_deadline() {
     let lock_probe: LockStateProbeCell = Arc::new(RwLock::new(None));
     let unlock_ctrl: UnlockControllerCell =
         Arc::new(Mutex::new(AutoUnlockController::default()));
+    let stream_disconnect: StreamDisconnectCell = Arc::new(RwLock::new(None));
     let started = Instant::now();
     let preamble_deadline = started + Duration::from_millis(350);
     let req_deadline = started + Duration::from_secs(5);
@@ -59,6 +60,7 @@ fn tls_slowloris_one_byte_drip_times_out_at_preamble_deadline() {
         &refresher,
         &lock_probe,
         &unlock_ctrl,
+        &stream_disconnect,
         preamble_deadline,
         req_deadline,
     )
@@ -618,4 +620,232 @@ fn pending_approval_queue_allows_once_denies_cancels_on_password_and_rejects_dir
     assert!(resp.starts_with("HTTP/1.1 400 Bad Request"), "resp={resp}");
     assert!(resp.contains("invalid_approval_decision"), "resp={resp}");
     server.stop();
+}
+
+#[test]
+fn sessions_disconnect_route_requires_local_token_and_reports_true_outcome() {
+    use super::sessions::{ActiveSessionGuard, SessionKind};
+    use std::sync::atomic::AtomicBool;
+
+    let token = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210".to_string();
+    let peer_fp = "A".repeat(64);
+    let mut server = CompanionServer::start(
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        CompanionServerConfig {
+            host_fingerprint: "E".repeat(64),
+            paired_fingerprints: vec![peer_fp.clone()],
+            local_approval_token: Some(token.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let stream_ok = Arc::new(AtomicBool::new(true));
+    let stream_ok_cb = Arc::clone(&stream_ok);
+    server.set_stream_disconnect_handler(move |_peer| stream_ok_cb.load(Ordering::Acquire));
+
+    let body = format!(r#"{{"scope":"peer","fingerprint":"{peer_fp}"}}"#);
+
+    // 1. Without local token -> 403 Forbidden
+    {
+        let mut s = TcpStream::connect(server.local_addr()).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let req = format!(
+            "POST /v1/sessions/disconnect HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        s.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 403 Forbidden"), "resp={resp}");
+    }
+
+    // 2. With local token -> disconnects active mic + file sessions and returns disconnected=true
+    let mic_guard = ActiveSessionGuard::register(SessionKind::Microphone, Some(&peer_fp));
+    let file_guard = ActiveSessionGuard::register(SessionKind::FileTransfer, Some(&peer_fp));
+    {
+        let mut s = TcpStream::connect(server.local_addr()).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let req = format!(
+            "POST /v1/sessions/disconnect HTTP/1.1\r\nHost: localhost\r\nX-PiuLink-Local-Token: {}\r\nContent-Length: {}\r\n\r\n{}",
+            token,
+            body.len(),
+            body
+        );
+        s.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "resp={resp}");
+        let json_body = resp.split("\r\n\r\n").nth(1).unwrap_or("");
+        let val: serde_json::Value = serde_json::from_str(json_body).unwrap();
+        assert_eq!(val["disconnected"], serde_json::json!(true));
+        assert_eq!(val["streamDisconnected"], serde_json::json!(true));
+        assert_eq!(val["microphoneDisconnected"], serde_json::json!(1));
+        assert_eq!(val["filesDisconnected"], serde_json::json!(1));
+    }
+    assert!(mic_guard.is_cancelled());
+    assert!(file_guard.is_cancelled());
+
+    // 3. When stream disconnect fails, returns disconnected=false (not hardcoded true)
+    stream_ok.store(false, Ordering::Release);
+    {
+        let mut s = TcpStream::connect(server.local_addr()).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let all_body = r#"{"scope":"all"}"#;
+        let req = format!(
+            "POST /v1/sessions/disconnect HTTP/1.1\r\nHost: localhost\r\nX-PiuLink-Local-Token: {}\r\nContent-Length: {}\r\n\r\n{}",
+            token,
+            all_body.len(),
+            all_body
+        );
+        s.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "resp={resp}");
+        let json_body = resp.split("\r\n\r\n").nth(1).unwrap_or("");
+        let val: serde_json::Value = serde_json::from_str(json_body).unwrap();
+        assert_eq!(val["disconnected"], serde_json::json!(false));
+        assert_eq!(val["streamDisconnected"], serde_json::json!(false));
+    }
+
+    server.stop();
+}
+
+#[test]
+fn display_select_consumes_smart_super_screen_with_backward_compatibility() {
+    let make_display = |device_id: &str, is_primary: bool, is_virtual: bool| LinuxDisplay {
+        capture_index: if is_primary { 0 } else { 1 },
+        capture_output: device_id.to_string(),
+        device_id: device_id.to_string(),
+        name: device_id.to_string(),
+        connector: device_id.to_string(),
+        backend: if is_virtual {
+            DisplayBackend::DrmVirtual
+        } else {
+            DisplayBackend::X11
+        },
+        is_primary,
+        is_virtual,
+        width: 1920,
+        height: 1080,
+        refresh_rate: 60,
+        bounds: DisplayBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        },
+        modes: vec![DisplayMode {
+            width: 1920,
+            height: 1080,
+            fps: 60,
+        }],
+    };
+
+    let post_select = |addr: SocketAddr, body: &str| -> serde_json::Value {
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let req = format!(
+            "POST /v1/displays/select HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        s.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "resp={resp}");
+        let json_body = resp.split("\r\n\r\n").nth(1).unwrap_or("");
+        serde_json::from_str(json_body).unwrap()
+    };
+
+    // Case 1: Both primary and virtual displays exist.
+    let mut server = CompanionServer::start(
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        CompanionServerConfig {
+            host_fingerprint: "1".repeat(64),
+            allow_insecure_loopback: true,
+            displays: vec![
+                make_display("DP-1", true, false),
+                make_display("Virtual-1", false, true),
+            ],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // 1a. smartSuperScreen omitted -> selects primary, omits smartSuperScreen metadata.
+    let legacy = post_select(server.local_addr(), r#"{"exclusive":false}"#);
+    assert_eq!(legacy["selectedDeviceId"], serde_json::json!("DP-1"));
+    assert!(legacy.get("smartSuperScreen").is_none());
+    assert!(legacy.get("virtualDisplayFallback").is_none());
+
+    // 1b. smartSuperScreen=true without deviceId -> prefers virtual display.
+    let smart_virtual = post_select(
+        server.local_addr(),
+        r#"{"exclusive":false,"smartSuperScreen":true}"#,
+    );
+    assert_eq!(
+        smart_virtual["selectedDeviceId"],
+        serde_json::json!("Virtual-1")
+    );
+    assert_eq!(smart_virtual["smartSuperScreen"], serde_json::json!(true));
+    assert_eq!(smart_virtual["selectedIsVirtual"], serde_json::json!(true));
+    assert_eq!(
+        smart_virtual["virtualDisplayFallback"],
+        serde_json::json!(false)
+    );
+    assert_eq!(
+        smart_virtual["displaySelectionMode"],
+        serde_json::json!("virtual")
+    );
+
+    // 1c. smartSuperScreen=true with explicit deviceId -> honors explicit display.
+    let explicit = post_select(
+        server.local_addr(),
+        r#"{"deviceId":"DP-1","exclusive":false,"smartSuperScreen":true}"#,
+    );
+    assert_eq!(explicit["selectedDeviceId"], serde_json::json!("DP-1"));
+    assert_eq!(explicit["smartSuperScreen"], serde_json::json!(true));
+    assert_eq!(explicit["selectedIsVirtual"], serde_json::json!(false));
+    assert_eq!(
+        explicit["virtualDisplayFallback"],
+        serde_json::json!(false)
+    );
+    assert_eq!(
+        explicit["displaySelectionMode"],
+        serde_json::json!("explicit")
+    );
+
+    server.stop();
+
+    // Case 2: Only physical primary display exists -> smartSuperScreen=true falls back to primary.
+    let mut server_no_virt = CompanionServer::start(
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        CompanionServerConfig {
+            host_fingerprint: "2".repeat(64),
+            allow_insecure_loopback: true,
+            displays: vec![make_display("DP-1", true, false)],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let fallback = post_select(
+        server_no_virt.local_addr(),
+        r#"{"exclusive":false,"smartSuperScreen":true}"#,
+    );
+    assert_eq!(fallback["selectedDeviceId"], serde_json::json!("DP-1"));
+    assert_eq!(fallback["smartSuperScreen"], serde_json::json!(true));
+    assert_eq!(fallback["selectedIsVirtual"], serde_json::json!(false));
+    assert_eq!(
+        fallback["virtualDisplayFallback"],
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        fallback["displaySelectionMode"],
+        serde_json::json!("primary_fallback")
+    );
+
+    server_no_virt.stop();
 }

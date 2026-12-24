@@ -92,6 +92,7 @@ pub(super) struct MatteUiState {
     pub(super) local_host_busy: bool,
     pub(super) local_host_error: String,
     pub(super) host_encoder_mode: String,
+    pub(super) local_host_prev_enabled: Option<bool>,
     pub(super) public_toggle_rev: u64,
     pub(super) host_new_pwd_input: String,
     pub(super) host_pwd_error: String,
@@ -153,6 +154,8 @@ pub(super) struct MatteUiState {
     pub(super) host_file_inbox_error: String,
     pub(super) draft_settings: StreamSettings,
     pub(super) draft_display: Option<String>,
+    pub(super) draft_dirty: bool,
+    pub(super) draft_scope_device_id: Option<String>,
     pub(super) privacy_target: Option<String>,
     pub(super) host_codec_modes: std::collections::HashMap<String, u32>,
     pub(super) host_gamepad_modes: std::collections::HashMap<String, Vec<&'static str>>,
@@ -175,6 +178,7 @@ pub(super) struct MatteUiState {
     pub(super) skill_export_busy: bool,
     pub(super) update_busy: bool,
     pub(super) update_status: String,
+    pub(super) update_status_is_error: bool,
     pub(super) update_release: Option<UpdateRelease>,
     pub(super) prepared_update: Option<settings::PreparedUpdate>,
     pub(super) skipped_update_version: String,
@@ -231,15 +235,80 @@ pub(super) fn load_notices_prefs() -> NoticesPrefs {
         .unwrap_or_default()
 }
 
+pub(super) fn atomic_write_file(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write as _;
+    let parent = path
+        .parent()
+        .ok_or_else(|| "无法定位目标配置目录".to_string())?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config");
+    let tmp = parent.join(format!(
+        ".{file_name}.{}.{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.to_string());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        };
+        let src_w: Vec<u16> = tmp
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let dst_w: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let ok = unsafe {
+            MoveFileExW(
+                src_w.as_ptr(),
+                dst_w.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok == 0 {
+            let err = std::io::Error::last_os_error();
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.to_string());
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        if let Err(err) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.to_string());
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn save_notices_prefs(prefs: &NoticesPrefs) {
     let Some(path) = notices_prefs_path() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     if let Ok(json) = serde_json::to_string_pretty(prefs) {
-        let _ = std::fs::write(path, json);
+        let _ = atomic_write_file(&path, json.as_bytes());
     }
 }
 
@@ -323,6 +392,7 @@ impl MatteUiState {
             local_host_busy: false,
             local_host_error: String::new(),
             host_encoder_mode: "auto".to_string(),
+            local_host_prev_enabled: None,
             public_toggle_rev: 0,
             host_new_pwd_input: String::new(),
             host_pwd_error: String::new(),
@@ -385,6 +455,8 @@ impl MatteUiState {
             host_file_inbox_error: String::new(),
             draft_settings: crate::devices::load_default_stream_settings(),
             draft_display: None,
+            draft_dirty: false,
+            draft_scope_device_id: None,
             privacy_target: None,
             host_codec_modes: std::collections::HashMap::new(),
             host_gamepad_modes: std::collections::HashMap::new(),
@@ -407,6 +479,7 @@ impl MatteUiState {
             skill_export_busy: false,
             update_busy: false,
             update_status: String::new(),
+            update_status_is_error: false,
             update_release: None,
             prepared_update: None,
             skipped_update_version: load_notices_prefs().skipped_update_version,
@@ -441,13 +514,23 @@ impl MatteUiState {
     pub(super) fn sync_draft_from_selected(&mut self) {
         self.sync_active_stream_displays();
         if let Some(d) = self.selected_device().cloned() {
+            self.draft_scope_device_id = d.id.clone();
             self.draft_settings = d
                 .stream_settings
                 .unwrap_or_else(crate::devices::load_default_stream_settings);
             self.draft_display = d.display_id;
         } else {
+            self.draft_scope_device_id = None;
             self.draft_settings = crate::devices::load_default_stream_settings();
             self.draft_display = None;
+        }
+        self.draft_dirty = false;
+    }
+
+    pub(super) fn sync_draft_if_clean_or_device_changed(&mut self) {
+        let current_id = self.selected_device().and_then(|d| d.id.clone());
+        if !self.draft_dirty || self.draft_scope_device_id != current_id {
+            self.sync_draft_from_selected();
         }
     }
 

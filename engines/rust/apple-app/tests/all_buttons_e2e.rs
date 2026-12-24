@@ -69,7 +69,11 @@ fn make_payload_for_mac_action(action: &str, dev_id: &str, route_id: &str) -> Va
         "live-cmd" | "live-command" => json!({ "cmd": "toggle-hud" }),
         "send-shortcut" => json!({ "modifiers": ["ctrl"], "keycode": "KeyC" }),
         "transfer-download" => json!({ "path": "/tmp/demo.txt", "name": "demo.txt" }),
+        "transfer" | "transfer-folder" | "host-send-files" | "send-file" => {
+            json!({ "path": "/tmp/demo.txt" })
+        }
         "host-save-port" => json!({ "port": 49020 }),
+        "host-onboarding-copy-template" => json!({ "copied": true }),
         "host-save-pwd" => json!({ "password": "StrongPassword123!" }),
         "host-approval-trust" => json!({ "password": "StrongPassword123!", "passwordVerified": true }),
         "host-paired-trust" => json!({ "id": "auth-dev-1", "password": "StrongPassword123!" }),
@@ -201,6 +205,15 @@ fn every_macos_html_button_and_cmd_is_handled_and_succeeds() {
         ctrl.state.host_settings.password_hash_set = true;
         let payload = make_payload_for_cmd(cmd);
         let res = ctrl.dispatch_live_or_host_cmd(cmd, &payload);
+        if cfg!(not(target_os = "macos")) && cmd == "reset-tcc-permissions" {
+            assert!(
+                !res.ok && res.message.contains("TCC"),
+                "expected non-macOS reset-tcc-permissions rejection, got ok={} msg={}",
+                res.ok,
+                res.message
+            );
+            continue;
+        }
         assert!(
             res.ok,
             "macOS cmd `{cmd}` failed with payload {payload}: {}",

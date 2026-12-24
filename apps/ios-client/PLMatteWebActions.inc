@@ -1,9 +1,7 @@
 // Included inside MainFrameViewController so the shared home can call the same
 // pairing, discovery, app-selection, stream, and file-transfer paths as UIKit.
 - (void)plApplyInterfaceStyle {
-    NSString *theme = [NSUserDefaults.standardUserDefaults stringForKey:@"PiuLink.MatteTheme"];
-    UIUserInterfaceStyle style = [theme isEqualToString:@"dark"] ? UIUserInterfaceStyleDark :
-        [theme isEqualToString:@"system"] ? UIUserInterfaceStyleUnspecified : UIUserInterfaceStyleLight;
+    UIUserInterfaceStyle style = PLPreferredInterfaceStyle();
     self.overrideUserInterfaceStyle = style;
     self.navigationController.overrideUserInterfaceStyle = style;
     _plMatteWeb.overrideUserInterfaceStyle = style;
@@ -44,7 +42,7 @@
     BOOL directInviteNetwork = [defaults objectForKey:@"PiuLink.DirectInviteNetwork"] == nil ||
         [defaults boolForKey:@"PiuLink.DirectInviteNetwork"];
     NSString *touchpadSpeed = [defaults stringForKey:@"PiuLink.TouchpadSpeed"];
-    if (![@[@"0.5", @"0.75", @"1.0", @"1.25", @"1.5", @"2.0"] containsObject:touchpadSpeed]) touchpadSpeed = @"1.0";
+    if (![@[@"0.5", @"0.75", @"1.0", @"1.25", @"1.5", @"2.0", @"3.0", @"4.0"] containsObject:touchpadSpeed]) touchpadSpeed = @"1.0";
     NSString *bottomShortcutMode = [defaults stringForKey:@"PiuLink.BottomShortcutMode"];
     if (![@[@"bottom_lifted", @"top_dock", @"off"] containsObject:bottomShortcutMode]) {
         bottomShortcutMode = streamBottomBar ? @"bottom_lifted" : @"off";
@@ -53,6 +51,7 @@
     if (![@[@"host", @"xbox", @"ps"] containsObject:hostGamepadMode]) hostGamepadMode = @"host";
     NSString *hostMicBackend = [defaults stringForKey:@"PiuLink.HostMicBackend"];
     if (![@[@"host", @"wasapi", @"usbip"] containsObject:hostMicBackend]) hostMicBackend = @"host";
+    // "0" disables the app-managed timeout (still subject to iOS background limits).
     NSString *backgroundTimeout = [defaults stringForKey:@"PiuLink.BackgroundTimeout"];
     if (![@[@"5", @"10", @"15", @"30", @"0"] containsObject:backgroundTimeout]) backgroundTimeout = @"15";
     NSInteger bitrateModeVal = PLBitrateMode(defaults);
@@ -160,8 +159,10 @@
         return;
     }
     if ([key isEqualToString:@"list_touchpad_pointer_speed"]) {
-        if (![@[@"0.5", @"0.75", @"1.0", @"1.25", @"1.5", @"2.0"] containsObject:stringValue]) return;
+        if (![@[@"0.5", @"0.75", @"1.0", @"1.25", @"1.5", @"2.0", @"3.0", @"4.0"] containsObject:stringValue]) return;
         [defaults setObject:stringValue forKey:@"PiuLink.TouchpadSpeed"];
+        NSInteger percent = (NSInteger)llround([stringValue doubleValue] * 100.0);
+        if (percent > 0) [defaults setInteger:percent forKey:@"PiuLinkTouchpadPointerSpeed"];
         [_plMatteWeb updateSettings:[self plWebSettings]];
         return;
     }
@@ -178,6 +179,7 @@
         return;
     }
     if ([key isEqualToString:@"list_background_timeout"]) {
+        // "0" disables the app-managed timeout (still subject to iOS background limits).
         if (![@[@"5", @"10", @"15", @"30", @"0"] containsObject:stringValue]) return;
         [defaults setObject:stringValue forKey:@"PiuLink.BackgroundTimeout"];
         [_plMatteWeb updateSettings:[self plWebSettings]];
@@ -242,9 +244,10 @@
     } else if ([key isEqualToString:@"list_fps"]) {
         NSInteger fpsVal = stringValue.integerValue;
         if (fpsVal < 24 || fpsVal > 240) return;
-        prefs.framerate = @(MIN(fpsVal, MAX(60, UIScreen.mainScreen.maximumFramesPerSecond)));
+        // Do not clamp to internal screen max FPS so 120Hz external displays and high-FPS hosts work.
+        prefs.framerate = @(fpsVal);
     } else if ([key isEqualToString:@"seekbar_bitrate_kbps"]) {
-        prefs.bitrate = @(MAX(2000, MIN(150000, stringValue.integerValue)));
+        prefs.bitrate = @(MAX(500, MIN(150000, stringValue.integerValue)));
     } else if ([key isEqualToString:@"video_format"]) {
         NSArray *codecs = @[@"auto", @"neverh265", @"forceh265", @"forceav1"];
         NSUInteger index = [codecs indexOfObject:stringValue];
@@ -265,14 +268,21 @@
     else if ([key isEqualToString:@"checkbox_frame_pacing"]) prefs.useFramePacing = flag;
     else if ([key isEqualToString:@"checkbox_enable_perf_overlay"]) {
         prefs.statsOverlay = flag;
-        [defaults setObject:(flag ? @"simple" : @"off") forKey:@"PiuLink.HudMode"];
+        NSString *prevMode = [defaults stringForKey:@"PiuLink.HudMode"];
+        NSString *nextMode = flag ? (([prevMode isEqualToString:@"detailed"] || [prevMode isEqualToString:@"simple"]) ? prevMode : @"simple") : @"off";
+        [defaults setObject:nextMode forKey:@"PiuLink.HudMode"];
     } else if ([key isEqualToString:@"list_hud_mode"]) {
         NSString *mode = ([stringValue isEqualToString:@"detailed"] || [stringValue isEqualToString:@"simple"])
             ? stringValue : @"off";
         [defaults setObject:mode forKey:@"PiuLink.HudMode"];
         prefs.statsOverlay = ![mode isEqualToString:@"off"];
     }
-    else return;
+    else {
+#ifdef DEBUG
+        NSLog(@"PLMatteWeb: ignored unknown pref key %@", key);
+#endif
+        return;
+    }
 
     [data saveSettingsWithBitrate:prefs.bitrate.integerValue framerate:prefs.framerate.integerValue
         height:prefs.height.integerValue width:prefs.width.integerValue audioConfig:prefs.audioConfig.integerValue
@@ -798,10 +808,26 @@
         [_discMan removeHostFromDiscovery:host];
         [[[DataManager alloc] init] removeHost:host];
         [PiuLinkInvite saveLink:nil uuid:host.uuid];
+        NSString *lowerUuid = host.uuid.lowercaseString ?: @"";
         [NSUserDefaults.standardUserDefaults removeObjectForKey:[PLDeviceAccess marker:host]];
         [NSUserDefaults.standardUserDefaults removeObjectForKey:PLHostRemarkKey(host)];
         [NSUserDefaults.standardUserDefaults removeObjectForKey:[self plSavedRoutesKey:host]];
         [NSUserDefaults.standardUserDefaults removeObjectForKey:[self plRouteHistoryKey:host]];
+        if (lowerUuid.length) {
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:[@"PiuLink.HostDisplay." stringByAppendingString:host.uuid]];
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:[@"PiuLink.HostDisplay." stringByAppendingString:lowerUuid]];
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:[@"PiuLink.HostVideoMode." stringByAppendingString:host.uuid]];
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:[@"PiuLink.HostVideoMode." stringByAppendingString:lowerUuid]];
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:[@"PiuLink.WindowsPhysicalMode." stringByAppendingString:host.uuid]];
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:[@"PiuLink.WindowsPhysicalMode." stringByAppendingString:lowerUuid]];
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:[@"PiuLink.HostSettings." stringByAppendingString:lowerUuid]];
+        }
+        if (host.serverCert.length) {
+            NSString *certPin = MobileCertificatePin(host.serverCert, nil);
+            if (certPin.length == 64) {
+                [NSUserDefaults.standardUserDefaults removeObjectForKey:[@"PiuLink.HostGamepad." stringByAppendingString:certPin]];
+            }
+        }
         @synchronized (hostList) { [hostList removeObject:host]; }
         [self plRefreshHostCards];
     } else if ([command isEqualToString:@"wakeComputer"]) {

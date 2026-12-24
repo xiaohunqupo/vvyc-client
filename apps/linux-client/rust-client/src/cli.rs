@@ -42,11 +42,11 @@ pub fn print_help(bin_name: &str) {
                                      Launch unified Matte Glass desktop GUI (GTK3 + WebKit2GTK)\n\
            hosts                     List saved PiuLink hosts\n\
            save-host                 Save or update a host (--uuid <id> --name <n> --address <ip> [--port <p>] [--mac <m>])\n\
-           authorize-connect <uuid>  Authorize & connect a first-time host ([--port <48011>])\n\
+           authorize-connect <uuid>  Authorize & connect a first-time host ([--port <48011>] [--password-stdin] or PIULINK_ACCESS_PASSWORD)\n\
            pair <uuid>               Alias for authorize-connect\n\
            remove-host <uuid>        Remove a saved host by UUID\n\
            apps <uuid>               Fetch remote app list from an authorized host\n\
-           launch <uuid> <app-id>    Negotiate and launch stream via piulink-linux-player ([--title <t>])\n\
+           launch <uuid> <app-id>    Negotiate and launch stream via piulink-linux-player ([--title <t>] [--password-stdin] or PIULINK_ACCESS_PASSWORD)\n\
            stream <uuid> <app-id>    Alias for launch\n\
            quit <uuid>               Quit the currently running app on a paired host\n\
            wake <uuid-or-mac>        Send Wake-on-LAN magic packet ([--address <255.255.255.255>] [--port <9>])\n\
@@ -62,7 +62,7 @@ pub fn print_help(bin_name: &str) {
                                      Inspect or sync Linux clipboard\n\
            diagnose                  Run Linux client & suite diagnostics\n\
            parse-invite <url>        Validate and decode a PiuLink Host invite link\n\
-           p2p-stream <invite-url>   Force P2P tunnel via invite link and stream ([--port <47989>] [--password <pw>] [--headless-frames <N>])\n\
+           p2p-stream <invite-url>   Force P2P tunnel via invite link and stream ([--port <47989>] [--password-stdin] [--headless-frames <N>])\n\
            export-ui-bundle <dir>    Export Matte Glass HTML/CSS/i18n/SVG UI bundle ([--lang <tag>] [--theme <light|dark>])"
     );
 }
@@ -238,7 +238,7 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
         }
         ["authorize-connect", uuid, rest @ ..] | ["pair", uuid, rest @ ..] => {
             let mut port = DEFAULT_COMPANION_PORT;
-            let mut password: Option<String> = None;
+            let mut password_from_stdin = false;
             let mut invitation: Option<String> = None;
             let mut i = 0;
             while i < rest.len() {
@@ -247,9 +247,13 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
                         i += 1;
                         port = next_arg(rest, i, "--port")?.parse()?;
                     }
+                    "--password-stdin" => {
+                        password_from_stdin = true;
+                    }
                     "--password" => {
-                        i += 1;
-                        password = Some(next_arg(rest, i, "--password")?.to_string());
+                        bail!(
+                            "--password via command-line argv is disabled to prevent /proc/<pid>/cmdline leaks; pass the password via --password-stdin or PIULINK_ACCESS_PASSWORD"
+                        );
                     }
                     "--invitation" => {
                         i += 1;
@@ -259,6 +263,7 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
                 }
                 i += 1;
             }
+            let password = resolve_cli_access_password(password_from_stdin)?;
             let res = crate::authorize_and_connect_host_with_options(
                 &paths,
                 uuid,
@@ -321,7 +326,7 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
             let app_id: u32 = app_id_str.parse()?;
             let mut title = "Desktop".to_string();
             let mut headless_frames: Option<u32> = None;
-            let mut password: Option<String> = None;
+            let mut password_from_stdin = false;
             let mut i = 0;
             while i < rest.len() {
                 match rest[i] {
@@ -333,14 +338,19 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
                         i += 1;
                         headless_frames = Some(next_arg(rest, i, "--headless-frames")?.parse()?);
                     }
+                    "--password-stdin" => {
+                        password_from_stdin = true;
+                    }
                     "--password" => {
-                        i += 1;
-                        password = Some(next_arg(rest, i, "--password")?.to_string());
+                        bail!(
+                            "--password via command-line argv is disabled to prevent /proc/<pid>/cmdline leaks; pass the password via --password-stdin or PIULINK_ACCESS_PASSWORD"
+                        );
                     }
                     flag => bail!("Unknown launch option: {flag}"),
                 }
                 i += 1;
             }
+            let password = resolve_cli_access_password(password_from_stdin)?;
             let reg = load_registry(&paths)?;
             let rec = reg
                 .get_by_uuid(uuid)
@@ -349,6 +359,10 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
                 .preferred_address()
                 .ok_or_else(|| anyhow::anyhow!("saved host '{uuid}' has no address"))?;
             let prefs = load_prefs(&paths)?;
+            let ui_prefs = crate::load_ui_prefs(&paths);
+            let smart_super_screen = rec
+                .smart_super_screen
+                .unwrap_or(ui_prefs.smart_super_screen);
             let identity = gamestream::ClientIdentity::load_or_create(&paths.identity_dir())?;
             let prepared_id = match crate::device_access::DeviceKey::load_or_create(&paths.identity_dir()) {
                 Ok(dev_key) => match crate::companion::prepare_host_display_select(
@@ -357,6 +371,7 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
                     &identity,
                     &dev_key,
                     prefs.preferred_display_id.as_deref(),
+                    smart_super_screen,
                     password.as_deref(),
                     Duration::from_secs(10),
                 ) {
@@ -670,7 +685,7 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
         }
         ["p2p-stream", url, rest @ ..] => {
             let mut http_port: Option<u16> = None;
-            let mut password: Option<String> = None;
+            let mut password_from_stdin = false;
             let mut app_id_override: Option<u32> = None;
             let mut headless_frames: Option<u32> = None;
             let mut i = 0;
@@ -680,9 +695,13 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
                         i += 1;
                         http_port = Some(next_arg(rest, i, "--port")?.parse()?);
                     }
+                    "--password-stdin" => {
+                        password_from_stdin = true;
+                    }
                     "--password" => {
-                        i += 1;
-                        password = Some(next_arg(rest, i, "--password")?.to_string());
+                        bail!(
+                            "--password via command-line argv is disabled to prevent /proc/<pid>/cmdline leaks; pass the password via --password-stdin or PIULINK_ACCESS_PASSWORD"
+                        );
                     }
                     "--app-id" => {
                         i += 1;
@@ -696,6 +715,7 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
                 }
                 i += 1;
             }
+            let password = resolve_cli_access_password(password_from_stdin)?;
             let parsed = parse_invite_link(url)?;
             let http_port = http_port
                 .or_else(|| crate::invite::best_local_hint(&parsed).and_then(|(_, hint_port)| hint_port))
@@ -762,12 +782,14 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
                 .ok_or_else(|| anyhow::anyhow!("remote host returned empty app list over P2P"))?;
 
             let prefs = load_prefs(&paths)?;
+            let ui_prefs = crate::load_ui_prefs(&paths);
             let prepared_id = crate::companion::prepare_host_display_select(
                 &addr,
                 DEFAULT_COMPANION_PORT,
                 &identity,
                 &dev_key,
                 prefs.preferred_display_id.as_deref(),
+                ui_prefs.smart_super_screen,
                 password.as_deref(),
                 Duration::from_secs(10),
             )?;
@@ -870,6 +892,22 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
     Ok(())
 }
 
+fn resolve_cli_access_password(from_stdin: bool) -> Result<Option<String>> {
+    if from_stdin {
+        use std::io::BufRead as _;
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line)?;
+        let trimmed = line.trim_end_matches(['\r', '\n']).to_string();
+        if trimmed.is_empty() {
+            bail!("--password-stdin expected a non-empty password on stdin");
+        }
+        return Ok(Some(trimmed));
+    }
+    Ok(std::env::var("PIULINK_ACCESS_PASSWORD")
+        .ok()
+        .filter(|s| !s.is_empty()))
+}
+
 fn next_arg<'a>(args: &'a [&'a str], idx: usize, flag: &str) -> Result<&'a str> {
     args.get(idx)
         .copied()
@@ -890,4 +928,40 @@ fn parse_optional_port(rest: &[&str], default: u16) -> Result<u16> {
         i += 1;
     }
     Ok(port)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_rejects_plaintext_password_argv_flag() {
+        for cmd in [
+            vec![
+                "authorize-connect".to_string(),
+                "host-1".to_string(),
+                "--password".to_string(),
+                "secret1234".to_string(),
+            ],
+            vec![
+                "launch".to_string(),
+                "host-1".to_string(),
+                "1".to_string(),
+                "--password".to_string(),
+                "secret1234".to_string(),
+            ],
+            vec![
+                "p2p-stream".to_string(),
+                "https://atipiu.org:8443/piulink/join#test".to_string(),
+                "--password".to_string(),
+                "secret1234".to_string(),
+            ],
+        ] {
+            let err = run_cli("piulink-linux", &cmd, false).unwrap_err();
+            assert!(
+                err.to_string().contains("/proc/<pid>/cmdline"),
+                "expected argv password rejection error, got: {err}"
+            );
+        }
+    }
 }

@@ -170,6 +170,8 @@ pub struct DeviceEntry {
     pub routes: Vec<RouteEntry>,
     pub history: Vec<String>,
     pub apps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_override: Option<StreamSettingsState>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -512,6 +514,12 @@ pub struct HostSettingsState {
     pub audio_sink: String,
     #[serde(default)]
     pub virtual_gamepad_status: String,
+    #[serde(default)]
+    pub app_translocated: bool,
+    #[serde(default)]
+    pub app_install_warning: Option<String>,
+    #[serde(default)]
+    pub app_bundle_path: String,
 }
 
 fn default_true() -> bool {
@@ -570,6 +578,9 @@ impl Default for HostSettingsState {
             audio_route: "auto-surround".into(),
             audio_sink: String::new(),
             virtual_gamepad_status: "ViGEm 已就绪".into(),
+            app_translocated: false,
+            app_install_warning: None,
+            app_bundle_path: String::new(),
         }
     }
 }
@@ -756,6 +767,10 @@ pub struct AppleAppState {
     pub transfer_path: String,
     #[serde(default)]
     pub transfer_entries: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub dismissed_announcements: Vec<String>,
+    #[serde(default)]
+    pub skipped_update_version: String,
 }
 
 impl AppleAppState {
@@ -826,6 +841,8 @@ impl AppleAppState {
             transfer_roots: Vec::new(),
             transfer_path: String::new(),
             transfer_entries: Vec::new(),
+            dismissed_announcements: Vec::new(),
+            skipped_update_version: String::new(),
         }
     }
 

@@ -1,5 +1,12 @@
+use super::drop_target::{
+    notify_shell_item_created, place_paths_on_clipboard_hdrop, resolve_drop_target,
+    DropExtensionV2, DropTargetKind, ResolvedDropTarget, TransferAckMetaV2, V2_EXTENSION_BYTES,
+};
 use super::manager::{validate_local_inbox_path, validate_no_reparse_components, FileTransferManager};
-use super::{TRANSFER_ARCHIVE_MAGIC_DIR, TRANSFER_MAGIC_DIR, TRANSFER_MAGIC_FILE};
+use super::{
+    TRANSFER_ARCHIVE_MAGIC_DIR, TRANSFER_MAGIC_DIR, TRANSFER_MAGIC_DIR_V2, TRANSFER_MAGIC_FILE,
+    TRANSFER_MAGIC_FILE_V2,
+};
 use crate::access_authority::DeviceAccessAuthority;
 use crate::tls_identity::{compute_cert_sha256_upper, HostTlsIdentity};
 use anyhow::{bail, Result};
@@ -11,10 +18,10 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
@@ -311,6 +318,54 @@ fn commit_unique_file(temp_path: &Path, inbox_dir: &Path, file_name: &str) -> Re
     bail!("Exhausted unique filename attempts in inbox.");
 }
 
+fn is_peer_authorized_for_transfer(
+    authority: &Arc<Mutex<DeviceAccessAuthority>>,
+    manager: &FileTransferManager,
+    peer_fp: &str,
+) -> Result<(bool, super::FileTransferConfig)> {
+    let (is_trusted_in_authority, is_known_in_authority) = {
+        let mut guard = authority.lock().unwrap_or_else(|e| e.into_inner());
+        guard.reload_from_disk();
+        let dev = guard
+            .devices()
+            .iter()
+            .find(|d| d.fingerprint.eq_ignore_ascii_case(peer_fp));
+        (dev.is_some_and(|d| d.trusted), dev.is_some())
+    };
+    let cfg = manager.load_or_create()?;
+    // A peer removed from DeviceAccessAuthority or with revoked trust must not retain
+    // file-transfer access solely through a stale entry in file-transfer.json.
+    let is_paired_in_transfer_mgr = is_known_in_authority
+        && cfg.peers.iter().any(|p| {
+            !p.certificate_fingerprint.is_empty()
+                && p.certificate_fingerprint.eq_ignore_ascii_case(peer_fp)
+                && !p.token.is_empty()
+                && p.token.as_bytes().ct_eq(cfg.token.as_bytes()).unwrap_u8() == 1
+        });
+    Ok((is_trusted_in_authority || is_paired_in_transfer_mgr, cfg))
+}
+
+fn ensure_transfer_not_revoked(
+    authority: &Arc<Mutex<DeviceAccessAuthority>>,
+    manager: &FileTransferManager,
+    peer_fp: &str,
+    revocation_epoch: &AtomicU64,
+    password_epoch: &AtomicU64,
+    initial_revocation_epoch: u64,
+    initial_password_epoch: u64,
+) -> Result<()> {
+    if password_epoch.load(Ordering::Acquire) != initial_password_epoch {
+        bail!("File transfer aborted: host password changed.");
+    }
+    if revocation_epoch.load(Ordering::Acquire) != initial_revocation_epoch {
+        let (authorized, _) = is_peer_authorized_for_transfer(authority, manager, peer_fp)?;
+        if !authorized {
+            bail!("File transfer aborted: peer access revoked.");
+        }
+    }
+    Ok(())
+}
+
 fn handle_tls_transfer(
     stream: TcpStream,
     manager: &FileTransferManager,
@@ -331,37 +386,30 @@ fn handle_tls_transfer(
         return Ok(());
     };
     let peer_fp = compute_cert_sha256_upper(peer_cert);
-    let (is_trusted_in_authority, is_known_in_authority) = {
-        let mut guard = authority.lock().unwrap_or_else(|e| e.into_inner());
-        guard.reload_from_disk();
-        let dev = guard
-            .devices()
-            .iter()
-            .find(|d| d.fingerprint.eq_ignore_ascii_case(&peer_fp));
-        (dev.is_some_and(|d| d.trusted), dev.is_some())
+    let (revocation_epoch, password_epoch) = {
+        let guard = authority.lock().unwrap_or_else(|e| e.into_inner());
+        (guard.revocation_epoch(), guard.password_epoch())
     };
-    let cfg = manager.load_or_create()?;
-    // A peer removed from DeviceAccessAuthority must not retain file-transfer access
-    // solely through a stale entry in file-transfer.json.
-    let is_paired_in_transfer_mgr = is_known_in_authority
-        && cfg.peers.iter().any(|p| {
-            !p.certificate_fingerprint.is_empty()
-                && p.certificate_fingerprint.eq_ignore_ascii_case(&peer_fp)
-                && !p.token.is_empty()
-                && p.token.as_bytes().ct_eq(cfg.token.as_bytes()).unwrap_u8() == 1
-        });
-    if !is_trusted_in_authority && !is_paired_in_transfer_mgr {
+    let initial_revocation_epoch = revocation_epoch.load(Ordering::Acquire);
+    let initial_password_epoch = password_epoch.load(Ordering::Acquire);
+    let (authorized, cfg) = is_peer_authorized_for_transfer(authority, manager, &peer_fp)?;
+    if !authorized {
         let _ = tls.write_all(&[0u8]);
         return Ok(());
     }
 
     let mut header = [0u8; 22];
     tls.read_exact(&mut header)?;
-    let is_dir = &header[0..8] == TRANSFER_MAGIC_DIR;
-    if !is_dir && &header[0..8] != TRANSFER_MAGIC_FILE {
-        let _ = tls.write_all(&[0u8]);
-        bail!("Invalid transfer protocol magic.");
-    }
+    let (is_dir, is_v2) = match &header[0..8] {
+        m if m == TRANSFER_MAGIC_FILE => (false, false),
+        m if m == TRANSFER_MAGIC_DIR => (true, false),
+        m if m == TRANSFER_MAGIC_FILE_V2 => (false, true),
+        m if m == TRANSFER_MAGIC_DIR_V2 => (true, true),
+        _ => {
+            let _ = tls.write_all(&[0u8]);
+            bail!("Invalid transfer protocol magic.");
+        }
+    };
     let device_len = u16::from_be_bytes([header[8], header[9]]) as usize;
     let token_len = u16::from_be_bytes([header[10], header[11]]) as usize;
     let name_len = u16::from_be_bytes([header[12], header[13]]) as usize;
@@ -393,6 +441,14 @@ fn handle_tls_transfer(
     let token = &fields[device_len..device_len + token_len];
     let raw_name = std::str::from_utf8(&fields[device_len + token_len..])?;
 
+    let v2_ext = if is_v2 {
+        let mut ext_buf = [0u8; V2_EXTENSION_BYTES];
+        tls.read_exact(&mut ext_buf)?;
+        DropExtensionV2::decode(&ext_buf)
+    } else {
+        None
+    };
+
     if token.ct_eq(cfg.token.as_bytes()).unwrap_u8() != 1 {
         let _ = tls.write_all(&[0u8]);
         bail!("Unauthorized file transfer token.");
@@ -402,7 +458,26 @@ fn handle_tls_transfer(
     validate_local_inbox_path(&inbox)?;
     fs::create_dir_all(&inbox)?;
 
-    let temp_path = inbox.join(format!(".piulink-{}.tmp", Uuid::new_v4().simple()));
+    let resolved = match v2_ext {
+        Some(ref ext) => resolve_drop_target(ext, &inbox),
+        None => ResolvedDropTarget {
+            directory: inbox.clone(),
+            kind: DropTargetKind::Inbox,
+            set_clipboard: false,
+        },
+    };
+    let target_dir = if resolved.directory != inbox {
+        if validate_no_reparse_components(&resolved.directory).is_ok() && resolved.directory.is_dir()
+        {
+            resolved.directory.clone()
+        } else {
+            inbox.clone()
+        }
+    } else {
+        inbox.clone()
+    };
+
+    let temp_path = target_dir.join(format!(".piulink-{}.tmp", Uuid::new_v4().simple()));
     let write_res: Result<()> = (|| {
         let mut out = OpenOptions::new()
             .write(true)
@@ -410,17 +485,53 @@ fn handle_tls_transfer(
             .open(&temp_path)?;
         let mut remaining = size as u64;
         let mut buf = [0u8; 65536];
-        tls.sock.set_read_timeout(Some(Duration::from_secs(120)))?;
+        // Poll with a short read timeout so mid-transfer revocation aborts promptly
+        // even if the peer stalls, while preserving the 120s overall idle budget.
+        tls.sock.set_read_timeout(Some(Duration::from_secs(1)))?;
+        let mut last_progress = Instant::now();
         while remaining > 0 {
+            ensure_transfer_not_revoked(
+                authority,
+                manager,
+                &peer_fp,
+                &revocation_epoch,
+                &password_epoch,
+                initial_revocation_epoch,
+                initial_password_epoch,
+            )?;
             let to_read = (remaining as usize).min(buf.len());
-            let n = tls.read(&mut buf[..to_read])?;
-            if n == 0 {
-                bail!("Transfer interrupted before EOF.");
+            match tls.read(&mut buf[..to_read]) {
+                Ok(0) => bail!("Transfer interrupted before EOF."),
+                Ok(n) => {
+                    out.write_all(&buf[..n])?;
+                    remaining -= n as u64;
+                    last_progress = Instant::now();
+                }
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    if last_progress.elapsed() >= Duration::from_secs(120) {
+                        return Err(err.into());
+                    }
+                    continue;
+                }
+                Err(err) => return Err(err.into()),
             }
-            out.write_all(&buf[..n])?;
-            remaining -= n as u64;
         }
+        ensure_transfer_not_revoked(
+            authority,
+            manager,
+            &peer_fp,
+            &revocation_epoch,
+            &password_epoch,
+            initial_revocation_epoch,
+            initial_password_epoch,
+        )?;
         out.flush()?;
+        out.sync_all()?;
         Ok(())
     })();
 
@@ -431,20 +542,66 @@ fn handle_tls_transfer(
     }
 
     let safe_name = sanitize_transfer_filename(raw_name);
-    if is_dir {
-        if let Err(err) = unpack_directory_stream(&temp_path, &inbox, &safe_name) {
-            let _ = fs::remove_file(&temp_path);
-            let _ = tls.write_all(&[0u8]);
-            return Err(err);
+    let saved_path = if is_dir {
+        match unpack_directory_stream(&temp_path, &target_dir, &safe_name) {
+            Ok(dir_path) => {
+                let _ = fs::remove_file(&temp_path);
+                dir_path
+            }
+            Err(err) => {
+                let _ = fs::remove_file(&temp_path);
+                let _ = tls.write_all(&[0u8]);
+                return Err(err);
+            }
         }
-        let _ = fs::remove_file(&temp_path);
-    } else if let Err(err) = commit_unique_file(&temp_path, &inbox, &safe_name) {
-        let _ = fs::remove_file(&temp_path);
-        let _ = tls.write_all(&[0u8]);
-        return Err(err);
-    }
+    } else {
+        match commit_unique_file(&temp_path, &target_dir, &safe_name) {
+            Ok(file_path) => file_path,
+            Err(err) => {
+                let _ = fs::remove_file(&temp_path);
+                let _ = tls.write_all(&[0u8]);
+                return Err(err);
+            }
+        }
+    };
 
-    tls.write_all(&[1u8])?;
+    notify_shell_item_created(&saved_path, is_dir);
+    let clipboard_placed = if resolved.set_clipboard {
+        place_paths_on_clipboard_hdrop(std::slice::from_ref(&saved_path))
+    } else {
+        false
+    };
+
+    if is_v2 {
+        let final_kind = if target_dir == inbox && resolved.kind != DropTargetKind::Inbox {
+            if clipboard_placed {
+                DropTargetKind::InboxWithClipboard
+            } else {
+                DropTargetKind::Inbox
+            }
+        } else {
+            resolved.kind
+        };
+        let final_name = saved_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&safe_name)
+            .to_string();
+        let meta = TransferAckMetaV2 {
+            resolved_dir: target_dir.to_string_lossy().into_owned(),
+            target_kind: final_kind.as_str().to_string(),
+            file_name: final_name,
+        };
+        let meta_bytes = serde_json::to_vec(&meta).unwrap_or_default();
+        let meta_len = u16::try_from(meta_bytes.len()).unwrap_or(0);
+        tls.write_all(&[1u8])?;
+        tls.write_all(&meta_len.to_be_bytes())?;
+        if meta_len > 0 {
+            tls.write_all(&meta_bytes[..meta_len as usize])?;
+        }
+    } else {
+        tls.write_all(&[1u8])?;
+    }
     tls.flush()?;
     Ok(())
 }
@@ -642,5 +799,85 @@ mod tests {
                 "expected invalid Windows path segment to be rejected: {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn mid_transfer_revocation_aborts_active_transfer_on_trust_revoke_remove_and_password_change() {
+        let dir = std::env::temp_dir().join(format!("piulink-ft-revoke-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let auth_path = dir.join("device-access.json");
+        let ft_path = dir.join("file-transfer.json");
+        let staging_dir = dir.join("staging");
+
+        let mut auth = DeviceAccessAuthority::open(auth_path).unwrap();
+        let peer_fp = "AABBCCDD00112233445566778899AABBCCDDEEFF00112233445566778899AABB";
+        auth.register_device(peer_fp, "TestPhone", true).unwrap();
+        let mgr = FileTransferManager::new(ft_path, staging_dir);
+        let cfg = mgr.load_or_create().unwrap();
+        mgr.register_paired_peer(
+            "dev-1".to_string(),
+            "TestPhone".to_string(),
+            "127.0.0.1".to_string(),
+            None,
+            peer_fp.to_string(),
+            cfg.token.clone(),
+        )
+        .unwrap();
+
+        let authority = Arc::new(Mutex::new(auth));
+        let (rev_epoch, pwd_epoch) = {
+            let g = authority.lock().unwrap();
+            (g.revocation_epoch(), g.password_epoch())
+        };
+
+        // 1. Initially authorized
+        let init_rev = rev_epoch.load(Ordering::Acquire);
+        let init_pwd = pwd_epoch.load(Ordering::Acquire);
+        assert!(is_peer_authorized_for_transfer(&authority, &mgr, peer_fp).unwrap().0);
+        assert!(ensure_transfer_not_revoked(
+            &authority, &mgr, peer_fp, &rev_epoch, &pwd_epoch, init_rev, init_pwd
+        )
+        .is_ok());
+
+        // 2. Revoking trust immediately invalidates the active transfer AND prunes file-transfer peer
+        authority.lock().unwrap().trust_device(peer_fp, false).unwrap();
+        let err = ensure_transfer_not_revoked(
+            &authority, &mgr, peer_fp, &rev_epoch, &pwd_epoch, init_rev, init_pwd
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("revoked"));
+        assert!(!is_peer_authorized_for_transfer(&authority, &mgr, peer_fp).unwrap().0);
+
+        // 3. Re-trust, snapshot epochs, then remove_device -> immediately aborts
+        authority.lock().unwrap().trust_device(peer_fp, true).unwrap();
+        let init_rev2 = rev_epoch.load(Ordering::Acquire);
+        let init_pwd2 = pwd_epoch.load(Ordering::Acquire);
+        assert!(is_peer_authorized_for_transfer(&authority, &mgr, peer_fp).unwrap().0);
+        authority.lock().unwrap().remove_device(peer_fp).unwrap();
+        let err2 = ensure_transfer_not_revoked(
+            &authority, &mgr, peer_fp, &rev_epoch, &pwd_epoch, init_rev2, init_pwd2
+        )
+        .unwrap_err();
+        assert!(err2.to_string().contains("revoked"));
+
+        // 4. Re-register as trusted, snapshot epochs, then change host password -> immediately aborts
+        authority
+            .lock()
+            .unwrap()
+            .register_device(peer_fp, "TestPhone", true)
+            .unwrap();
+        let init_rev3 = rev_epoch.load(Ordering::Acquire);
+        let init_pwd3 = pwd_epoch.load(Ordering::Acquire);
+        authority
+            .lock()
+            .unwrap()
+            .set_password_local("NewStrongPass123!")
+            .unwrap();
+        let err3 = ensure_transfer_not_revoked(
+            &authority, &mgr, peer_fp, &rev_epoch, &pwd_epoch, init_rev3, init_pwd3
+        )
+        .unwrap_err();
+        assert!(err3.to_string().contains("password changed"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

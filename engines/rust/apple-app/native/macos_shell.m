@@ -217,6 +217,11 @@ static PLRustMacShell *gActiveRustMacShell = nil;
     NSDictionary *stateDict = [self parseStateDictionaryFromJSON:json];
     [self syncWindowAppearanceFromStateDict:stateDict];
     if ([stateDict isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *hostSettings = stateDict[@"hostSettings"];
+        if ([hostSettings isKindOfClass:[NSDictionary class]] && self.hostToggleMenuItem) {
+            BOOL running = [hostSettings[@"running"] boolValue];
+            self.hostToggleMenuItem.title = running ? @"停止本机共享服务" : @"启动本机共享服务";
+        }
         NSDictionary *hostSummary = stateDict[@"hostSummary"];
         NSString *approvalId = ([hostSummary isKindOfClass:[NSDictionary class]] &&
                                 [hostSummary[@"pendingApprovalId"] isKindOfClass:[NSString class]])
@@ -254,6 +259,11 @@ static PLRustMacShell *gActiveRustMacShell = nil;
     self.tornDown = YES;
     [self.pollTimer invalidate];
     self.pollTimer = nil;
+    if (self.statusItem) {
+        [NSStatusBar.systemStatusBar removeStatusItem:self.statusItem];
+        self.statusItem = nil;
+    }
+    self.hostToggleMenuItem = nil;
     [self closePermissionGuide];
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
@@ -343,7 +353,7 @@ static PLRustMacShell *gActiveRustMacShell = nil;
     self.window.contentView = self.vibrancyView;
 
     WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
-    cfg.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+    cfg.websiteDataStore = WKWebsiteDataStore.defaultDataStore;
     cfg.preferences.javaScriptCanOpenWindowsAutomatically = NO;
     PLRustMacScriptSink *sink = [PLRustMacScriptSink new];
     sink.owner = self;
@@ -420,8 +430,26 @@ static PLRustMacShell *gActiveRustMacShell = nil;
     (void)sender;
     if (self.tornDown || !self.app) return;
     char *r = pl_apple_app_dispatch_mac_json(self.app, "{\"action\":\"host-toggle-service\"}");
-    if (r) pl_apple_app_free_string(r);
+    NSString *errMsg = nil;
+    if (r) {
+        NSData *data = [NSData dataWithBytes:r length:strlen(r)];
+        pl_apple_app_free_string(r);
+        NSDictionary *parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if ([parsed isKindOfClass:NSDictionary.class] && ![parsed[@"ok"] boolValue]) {
+            NSString *msg = [parsed[@"message"] isKindOfClass:NSString.class] ? parsed[@"message"] : nil;
+            errMsg = msg.length > 0 ? msg : @"切换本机共享服务失败。";
+        }
+    }
     [self pushRustState];
+    if (errMsg.length > 0) {
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.alertStyle = NSAlertStyleWarning;
+        alert.messageText = @"本机共享服务操作失败";
+        alert.informativeText = errMsg;
+        [alert addButtonWithTitle:@"好"];
+        [NSApp activateIgnoringOtherApps:YES];
+        [alert runModal];
+    }
 }
 
 - (void)showMainWindowFromTray:(id)sender {
@@ -465,7 +493,7 @@ static PLRustMacShell *gActiveRustMacShell = nil;
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {
     (void)sender;
-    return YES;
+    return NO;
 }
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
@@ -504,9 +532,15 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
     decide(isBlank ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
 
+- (BOOL)isRunningFromAppTranslocation {
+    NSString *path = NSBundle.mainBundle.bundleURL.path ?: @"";
+    return [path containsString:@"/AppTranslocation/"];
+}
+
 - (NSURL *)resolvedMacAppBundleURL {
     NSURL *mainURL = NSBundle.mainBundle.bundleURL;
-    if (mainURL && [mainURL.pathExtension.lowercaseString isEqualToString:@"app"]) {
+    BOOL translocated = [self isRunningFromAppTranslocation];
+    if (!translocated && mainURL && [mainURL.pathExtension.lowercaseString isEqualToString:@"app"]) {
         NSString *plist = [mainURL.path stringByAppendingPathComponent:@"Contents/Info.plist"];
         if ([NSFileManager.defaultManager fileExistsAtPath:plist]) {
             return mainURL;
@@ -515,6 +549,12 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
     NSString *fallback = @"/Applications/PiuLink.app";
     if ([NSFileManager.defaultManager fileExistsAtPath:[fallback stringByAppendingPathComponent:@"Contents/Info.plist"]]) {
         return [NSURL fileURLWithPath:fallback];
+    }
+    if (mainURL && [mainURL.pathExtension.lowercaseString isEqualToString:@"app"]) {
+        NSString *plist = [mainURL.path stringByAppendingPathComponent:@"Contents/Info.plist"];
+        if ([NSFileManager.defaultManager fileExistsAtPath:plist]) {
+            return mainURL;
+        }
     }
     return nil;
 }
@@ -574,12 +614,18 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
 
     NSView *content = [[NSView alloc] initWithFrame:panelRect];
 
-    NSString *promptText = bundleURL
-        ? [NSString stringWithFormat:@"把下面的 PiuLink 拖到「%@」列表，然后打开它的开关。", pane]
-        : [NSString stringWithFormat:@"在「%@」列表点「＋」，选择 PiuLink 并打开开关。", pane];
+    BOOL translocated = [self isRunningFromAppTranslocation];
+    NSString *promptText = translocated
+        ? @"当前正运行在 macOS 临时沙盒路径（App Translocation），请先退出并将 PiuLink.app 移入 /Applications 后再授权。"
+        : (bundleURL
+            ? [NSString stringWithFormat:@"把下面的 PiuLink 拖到「%@」列表，然后打开它的开关。", pane]
+            : [NSString stringWithFormat:@"在「%@」列表点「＋」，选择 PiuLink 并打开开关。", pane]);
     NSTextField *prompt = [NSTextField wrappingLabelWithString:promptText];
     prompt.frame = NSMakeRect(18.0, 174.0, 276.0, 42.0);
     prompt.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium];
+    if (translocated) {
+        prompt.textColor = NSColor.systemOrangeColor;
+    }
     [content addSubview:prompt];
 
     PLPermissionDragTileView *tile = [[PLPermissionDragTileView alloc] initWithFrame:NSMakeRect(96.0, 82.0, 120.0, 84.0)
@@ -664,11 +710,11 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
     [NSWorkspace.sharedWorkspace openURL:url];
 }
 
-- (void)copyTextToPasteboard:(NSString *)text {
-    if (![text isKindOfClass:NSString.class] || text.length == 0) return;
+- (BOOL)copyTextToPasteboard:(NSString *)text {
+    if (![text isKindOfClass:NSString.class] || text.length == 0) return NO;
     NSPasteboard *pb = [NSPasteboard generalPasteboard];
     [pb clearContents];
-    [pb setString:text forType:NSPasteboardTypeString];
+    return [pb setString:text forType:NSPasteboardTypeString];
 }
 
 - (void)webView:(WKWebView *)webView
@@ -724,9 +770,22 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
                     }
                 }
             }
+        } else if ([inAct isEqualToString:@"host-onboarding-copy-template"]) {
+            BOOL copied = [self copyTextToPasteboard:inDict[@"text"]];
+            NSMutableDictionary *mut = [inDict mutableCopy];
+            mut[@"copied"] = @(copied);
+            NSData *patched = [NSJSONSerialization dataWithJSONObject:mut options:0 error:nil];
+            if (patched) {
+                NSString *patchedStr = [[NSString alloc] initWithData:patched encoding:NSUTF8StringEncoding];
+                if (patchedStr.UTF8String) {
+                    json = patchedStr;
+                    utf8 = json.UTF8String;
+                }
+            }
         } else if (([inAct isEqualToString:@"transfer"] ||
                     [inAct isEqualToString:@"transfer-folder"] ||
                     [inAct isEqualToString:@"host-send-files"] ||
+                    [inAct isEqualToString:@"send-file"] ||
                     (([inAct isEqualToString:@"host-settings-cmd"] ||
                       [inAct isEqualToString:@"host-settings-action"]) &&
                      [inDict[@"cmd"] isKindOfClass:NSString.class] &&
@@ -812,7 +871,23 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
                     if (rd) {
                         NSString *rs = [[NSString alloc] initWithData:rd encoding:NSUTF8StringEncoding];
                         char *rr = pl_apple_app_dispatch_mac_json(self.app, rs.UTF8String);
-                        if (rr) pl_apple_app_free_string(rr);
+                        if (rr) {
+                            NSData *retryData = [NSData dataWithBytes:rr length:strlen(rr)];
+                            pl_apple_app_free_string(rr);
+                            NSDictionary *retryParsed = [NSJSONSerialization JSONObjectWithData:retryData options:0 error:nil];
+                            if ([retryParsed isKindOfClass:NSDictionary.class] && ![retryParsed[@"ok"] boolValue]) {
+                                NSString *retryMsg = [retryParsed[@"message"] isKindOfClass:NSString.class]
+                                    ? retryParsed[@"message"]
+                                    : nil;
+                                NSAlert *errAlert = [[NSAlert alloc] init];
+                                errAlert.alertStyle = NSAlertStyleWarning;
+                                errAlert.messageText = @"密码验证失败";
+                                errAlert.informativeText = retryMsg.length > 0 ? retryMsg : @"主机连接密码不正确，请重试。";
+                                [errAlert addButtonWithTitle:@"好"];
+                                [NSApp activateIgnoringOtherApps:YES];
+                                [errAlert runModal];
+                            }
+                        }
                     }
                 }
             }

@@ -22,6 +22,7 @@ import androidx.core.view.WindowInsetsCompat;
 import com.journeyapps.barcodescanner.ScanOptions;
 import com.limelight.BuildConfig;
 import com.limelight.AppView;
+import com.limelight.HudPreferences;
 import com.limelight.LimeLog;
 import com.limelight.R;
 import com.limelight.binding.PlatformBinding;
@@ -116,6 +117,7 @@ public final class MatteHomeController {
     private long lastNoticesFetchMs;
     private volatile String lastAnnouncementsJson = "[]";
     private volatile String lastUpdateJson = "null";
+    private final com.limelight.piulink.host.PhoneHostService.StatusListener phoneHostListener = snapshot -> pushPhoneHostState(snapshot);
 
     @SuppressLint("SetJavaScriptEnabled")
     public MatteHomeController(Activity activity, Callbacks callbacks) {
@@ -173,6 +175,8 @@ public final class MatteHomeController {
                 pushAnnouncements(lastAnnouncementsJson);
                 pushUpdateAvailable(lastUpdateJson);
                 refreshNoticesAsync(false);
+                com.limelight.piulink.host.PhoneHostService.addStatusListener(phoneHostListener);
+                pushPhoneHostState(com.limelight.piulink.host.PhoneHostService.getLatestSnapshot());
             }
         });
 
@@ -248,6 +252,51 @@ public final class MatteHomeController {
         pushComputers(lastComputersJson);
     }
 
+    private void pushPhoneHostState(com.limelight.piulink.host.PhoneHostService.HostSnapshot snap) {
+        try {
+            JSONObject obj = new JSONObject();
+            boolean running = snap != null && snap.running;
+            obj.put("running", running);
+            obj.put("activeSession", snap != null && snap.streaming);
+            String localIp = "";
+            String accessPassword = "";
+            String pendingApproval = "";
+            int pairedCount = 0;
+            if (running && com.limelight.piulink.host.HostNativeBridge.isLoaded()) {
+                try {
+                    JSONObject st = new JSONObject(com.limelight.piulink.host.HostNativeBridge.status());
+                    localIp = st.optString("local_ip", "");
+                    accessPassword = st.optString("access_password", "");
+                    pendingApproval = st.isNull("pending_approval_client") ? "" : st.optString("pending_approval_client", "");
+                    pairedCount = st.optInt("paired_count", 0);
+                } catch (Exception ignored) {
+                }
+            }
+            obj.put("localIp", localIp);
+            obj.put("accessPassword", accessPassword);
+            obj.put("pendingApprovalClient", pendingApproval);
+            obj.put("httpPort", snap != null && snap.basePort > 0 ? snap.basePort : com.limelight.piulink.host.PhoneHostService.getSavedBasePort(activity));
+            obj.put("pendingPinClient", snap != null && snap.pinRequested ? (snap.pinClientInfo != null ? snap.pinClientInfo : "新设备") : "");
+            obj.put("pairedCount", pairedCount);
+            obj.put("hasProjection", snap != null && snap.hasProjection);
+            obj.put("accessibilityEnabled", com.limelight.piulink.host.PiuLinkHostInputService.isServiceEnabled(activity));
+            boolean inviteEnabled = snap != null && snap.inviteActive;
+            String inviteCode = snap != null && snap.inviteCode != null ? snap.inviteCode : "";
+            if (!inviteEnabled && com.limelight.piulink.host.HostNativeBridge.isLoaded()) {
+                try {
+                    JSONObject inv = new JSONObject(com.limelight.piulink.host.HostNativeBridge.updateInvite("status", ""));
+                    inviteEnabled = inv.optBoolean("enabled", false);
+                    inviteCode = inv.optString("inviteCode", "");
+                } catch (Exception ignored) {
+                }
+            }
+            obj.put("inviteEnabled", inviteEnabled);
+            obj.put("inviteCode", inviteCode);
+            evalJs("if(window.onPhoneHostState)window.onPhoneHostState(" + jsQuote(obj.toString()) + ");");
+        } catch (Exception ignored) {
+        }
+    }
+
     public void setConnectingState(boolean active, String text, String uuid) {
         connectingActive = active;
         connectingText = text != null ? text : "";
@@ -321,6 +370,7 @@ public final class MatteHomeController {
     }
 
     public void destroy() {
+        com.limelight.piulink.host.PhoneHostService.removeStatusListener(phoneHostListener);
         pageLoaded = false;
         appsExecutor.shutdownNow();
         ViewGroup parent = webView.getParent() instanceof ViewGroup ? (ViewGroup) webView.getParent() : null;
@@ -403,20 +453,6 @@ public final class MatteHomeController {
         });
     }
 
-    private static String announcementHash(String title, String body) {
-        try {
-            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
-            byte[] bytes = digest.digest((title + "\n" + body).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            StringBuilder sb = new StringBuilder(24);
-            for (int i = 0; i < 12 && i < bytes.length; i++) {
-                sb.append(String.format(java.util.Locale.ROOT, "%02x", bytes[i] & 0xff));
-            }
-            return sb.toString();
-        } catch (Exception ignored) {
-            return Integer.toHexString((title + "\n" + body).hashCode());
-        }
-    }
-
     private String filterAnnouncementsJson(String rawBody) {
         try {
             List<Announcements.Item> items = Announcements.readItems(
@@ -427,7 +463,9 @@ public final class MatteHomeController {
             java.util.Set<String> dismissed = prefs.getStringSet(PREF_DISMISSED_ANNOUNCEMENTS, java.util.Collections.emptySet());
             JSONArray out = new JSONArray();
             for (Announcements.Item item : items) {
-                String id = announcementHash(item.title, item.body);
+                // Share the exact digest format computed by Announcements.Item so dismissals
+                // stay in sync between native Announcements view and Matte Home WebView.
+                String id = item.key;
                 if (dismissed != null && dismissed.contains(id)) {
                     continue;
                 }
@@ -724,6 +762,103 @@ public final class MatteHomeController {
         }
 
         @JavascriptInterface
+        public void openPhoneHost() {
+            runOnUi(() -> {
+                Intent intent = new Intent(activity, com.limelight.piulink.host.PhoneHostActivity.class);
+                activity.startActivity(intent);
+            });
+        }
+
+        @JavascriptInterface
+        public void togglePhoneHost(boolean enable) {
+            runOnUi(() -> {
+                if (enable) {
+                    String name = com.limelight.piulink.host.PhoneHostService.getSavedDeviceName(activity);
+                    int port = com.limelight.piulink.host.PhoneHostService.getSavedBasePort(activity);
+                    com.limelight.piulink.host.PhoneHostProjectionActivity.launchForStart(activity, name, port);
+                } else {
+                    com.limelight.piulink.host.PhoneHostService.stopService(activity);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void copyPhoneHostAddress() {
+            appsExecutor.execute(() -> {
+                String ip = "127.0.0.1";
+                int port = com.limelight.piulink.host.PhoneHostService.getSavedBasePort(activity);
+                try {
+                    JSONObject st = new JSONObject(com.limelight.piulink.host.HostNativeBridge.status());
+                    String sIp = st.optString("local_ip", "");
+                    if (!sIp.isEmpty()) ip = sIp;
+                    int sPort = st.optInt("http_port", port);
+                    if (sPort > 0) port = sPort;
+                } catch (Exception ignored) {
+                }
+                final String addr = ip + ":" + port;
+                runOnUi(() -> {
+                    android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                            activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("PiuLink Host", addr));
+                        Toast.makeText(activity, "已复制本机地址", Toast.LENGTH_SHORT).show();
+                    }
+                });
+            });
+        }
+
+        @JavascriptInterface
+        public void togglePhoneHostInvite() {
+            appsExecutor.execute(() -> {
+                try {
+                    JSONObject cur = new JSONObject(com.limelight.piulink.host.HostNativeBridge.updateInvite("status", ""));
+                    String code = cur.optString("inviteCode", "");
+                    if (!cur.optBoolean("enabled", false) || code.isEmpty()) {
+                        JSONObject enabled = new JSONObject(com.limelight.piulink.host.HostNativeBridge.updateInvite("enable", ""));
+                        code = enabled.optString("inviteCode", "");
+                    }
+                    final String finalCode = code;
+                    runOnUi(() -> {
+                        if (!finalCode.isEmpty()) {
+                            android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                                    activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+                            if (cm != null) {
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText("PiuLink Invite", finalCode));
+                                Toast.makeText(activity, "已复制远程邀请链接", Toast.LENGTH_SHORT).show();
+                            }
+                        }
+                        pushPhoneHostState(com.limelight.piulink.host.PhoneHostService.getLatestSnapshot());
+                    });
+                } catch (Exception ignored) {
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void submitPhoneHostPin(String pin) {
+            appsExecutor.execute(() -> {
+                com.limelight.piulink.host.HostNativeBridge.submitPin(pin != null ? pin.trim() : "");
+                runOnUi(() -> pushPhoneHostState(com.limelight.piulink.host.PhoneHostService.getLatestSnapshot()));
+            });
+        }
+
+        @JavascriptInterface
+        public void cancelPhoneHostPin() {
+            appsExecutor.execute(() -> {
+                com.limelight.piulink.host.HostNativeBridge.cancelPin();
+                runOnUi(() -> pushPhoneHostState(com.limelight.piulink.host.PhoneHostService.getLatestSnapshot()));
+            });
+        }
+
+        @JavascriptInterface
+        public void decidePhoneHostApproval(boolean allow) {
+            appsExecutor.execute(() -> {
+                com.limelight.piulink.host.HostNativeBridge.decideApproval(allow);
+                runOnUi(() -> pushPhoneHostState(com.limelight.piulink.host.PhoneHostService.getLatestSnapshot()));
+            });
+        }
+
+        @JavascriptInterface
         public void openAssistant(String uuid) {
             runOnUi(() -> {
                 ComputerDetails pc = callbacks.findComputer(uuid);
@@ -888,8 +1023,8 @@ public final class MatteHomeController {
             PreferenceConfiguration cfg = PreferenceConfiguration.readPreferences(activity);
             JSONObject obj = new JSONObject();
             try {
-                String res = prefs.getString("list_resolution", "1280x720");
-                String fps = prefs.getString("list_fps", "30");
+                String res = prefs.getString("list_resolution", "1920x1080");
+                String fps = prefs.getString("list_fps", "60");
                 int bitrate = prefs.getInt("seekbar_bitrate_kbps", 0);
                 if (bitrate <= 0) bitrate = cfg.bitrate;
                 obj.put("resolution", res);
@@ -904,7 +1039,7 @@ public final class MatteHomeController {
                 obj.put("hostAudio", prefs.getBoolean("checkbox_host_audio", false));
                 obj.put("videoFormat", prefs.getString("video_format", "auto"));
                 obj.put("hdr", prefs.getBoolean("checkbox_enable_hdr", false));
-                obj.put("perfOverlay", prefs.getBoolean("checkbox_enable_perf_overlay", false));
+                obj.put("perfOverlay", HudPreferences.isEnabled(prefs));
                 obj.put("theme", prefs.getString(PREF_DISPLAY_THEME, "dark"));
                 obj.put("transparent", prefs.getBoolean(PREF_TRANSPARENT, true));
                 obj.put("reducedMotion", prefs.getBoolean(PREF_REDUCED_MOTION, false));
@@ -934,14 +1069,48 @@ public final class MatteHomeController {
                         });
                     }
                     return;
-                case "list_resolution":
-                case "list_fps":
-                    editor.putString(key, val);
-                    editor.apply();
+                case "list_resolution": {
+                    String trimmed = val.trim();
+                    if (!"auto".equals(trimmed) && !"match_client".equals(trimmed)) {
+                        String[] parts = trimmed.split("x", -1);
+                        if (parts.length != 2) return;
+                        try {
+                            int w = Integer.parseInt(parts[0]);
+                            int h = Integer.parseInt(parts[1]);
+                            if (w < 320 || w > 8192 || h < 240 || h > 8192 || (w % 2) != 0 || (h % 2) != 0) {
+                                return;
+                            }
+                        } catch (NumberFormatException ignored) {
+                            return;
+                        }
+                    }
+                    editor.putString(key, trimmed);
+                    val = trimmed;
                     PreferenceConfiguration.noteDisplaySettingsChanged(activity);
-                    return;
+                    break;
+                }
+                case "list_fps": {
+                    String trimmed = val.trim();
+                    try {
+                        int fps = Integer.parseInt(trimmed);
+                        if (fps < 24 || fps > 240) {
+                            return;
+                        }
+                    } catch (NumberFormatException ignored) {
+                        return;
+                    }
+                    editor.putString(key, trimmed);
+                    val = trimmed;
+                    PreferenceConfiguration.noteDisplaySettingsChanged(activity);
+                    break;
+                }
                 case "video_format":
+                    if (!"auto".equals(val) && !"forceav1".equals(val)
+                            && !"forceh265".equals(val) && !"neverh265".equals(val)) {
+                        return;
+                    }
                     editor.putString(key, val);
+                    PreferenceConfiguration.noteDisplaySettingsChanged(activity);
                     break;
                 case "seekbar_bitrate_kbps":
                     try {
@@ -965,20 +1134,52 @@ public final class MatteHomeController {
                         return;
                     }
                     break;
-                case "checkbox_auto_bitrate":
                 case "checkbox_smart_display":
-                case "checkbox_touchscreen_trackpad":
-                case "checkbox_absolute_mouse_mode":
+                    editor.putBoolean(key, Boolean.parseBoolean(val));
+                    PreferenceConfiguration.noteDisplaySettingsChanged(activity);
+                    break;
+                case "checkbox_touchscreen_trackpad": {
+                    boolean enabled = Boolean.parseBoolean(val);
+                    editor.putBoolean(key, enabled);
+                    if (enabled) {
+                        editor.putBoolean("checkbox_absolute_mouse_mode", false);
+                    }
+                    break;
+                }
+                case "checkbox_absolute_mouse_mode": {
+                    boolean enabled = Boolean.parseBoolean(val);
+                    editor.putBoolean(key, enabled);
+                    if (enabled) {
+                        editor.putBoolean("checkbox_touchscreen_trackpad", false);
+                    }
+                    break;
+                }
+                case "checkbox_auto_bitrate":
                 case "checkbox_local_cursor":
                 case "checkbox_host_audio":
                 case "checkbox_enable_hdr":
-                case "checkbox_enable_perf_overlay":
-                case PREF_TRANSPARENT:
-                case PREF_REDUCED_MOTION:
                     editor.putBoolean(key, Boolean.parseBoolean(val));
                     break;
+                case HudPreferences.KEY_ENABLE_PERF_OVERLAY:
+                    HudPreferences.setEnabled(prefs, Boolean.parseBoolean(val));
+                    break;
+                case PREF_TRANSPARENT:
+                case PREF_REDUCED_MOTION: {
+                    boolean enabled = Boolean.parseBoolean(val);
+                    editor.putBoolean(key, enabled);
+                    final String jsClassSync = PREF_TRANSPARENT.equals(key)
+                            ? "var a=document.getElementById('piulink-app');if(a)a.classList.toggle('p-solid'," + (!enabled) + ");"
+                            : "var a=document.getElementById('piulink-app');if(a){a.classList.toggle('p-reduced'," + enabled + ");a.classList.toggle('pl-reduced-motion'," + enabled + ");}";
+                    runOnUi(() -> {
+                        if (pageLoaded) {
+                            evalJs(jsClassSync);
+                        }
+                    });
+                    break;
+                }
                 case MonitorSelection.PREF_GLOBAL_DEFAULT_VIRTUAL_SCREEN:
                     MonitorSelection.setGlobalDefaultVirtualScreen(activity, Boolean.parseBoolean(val));
+                    break;
                 default:
                     return;
             }

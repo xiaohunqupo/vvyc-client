@@ -54,6 +54,8 @@ final class GameShortcutRailController {
             boolean isActive = !item.isShortcut() && (
                     (com.limelight.piulink.StreamRightDockConfig.FN_GAME_LOOK.equals(item.action) && game.gameLookMode)
                             || (com.limelight.piulink.StreamRightDockConfig.FN_ZOOM_LOCK.equals(item.action) && game.zoomLocked)
+                            || (com.limelight.piulink.StreamRightDockConfig.FN_STATS.equals(item.action)
+                            && game.hudMode != Game.HUD_MODE_OFF)
                             || (com.limelight.piulink.StreamRightDockConfig.FN_VIRTUAL_WASD.equals(item.action)
                             && game.virtualKeyOverlay != null && game.virtualKeyOverlay.isEnabled())
                             || (com.limelight.piulink.StreamRightDockConfig.FN_EDIT_CONTROLS.equals(item.action)
@@ -137,17 +139,12 @@ final class GameShortcutRailController {
             case com.limelight.piulink.StreamRightDockConfig.FN_VIRTUAL_WASD:
                 if (game.virtualKeyOverlay != null) {
                     boolean next = !game.virtualKeyOverlay.isEnabled();
-                    game.virtualKeyOverlay.setEnabled(next);
-                    game.updateStreamMenuSettingStates();
-                    game.showStreamToast(game.getString(next ? R.string.stream_toast_vkeys_on : R.string.stream_toast_vkeys_off));
-                    game.refreshRightDock();
+                    game.setVirtualKeysEnabled(next);
                 }
                 break;
             case com.limelight.piulink.StreamRightDockConfig.FN_EDIT_CONTROLS:
                 if (game.virtualKeyOverlay != null) {
-                    game.virtualKeyOverlay.setEditMode(!game.virtualKeyOverlay.isEditMode());
-                    game.updateStreamMenuSettingStates();
-                    game.refreshRightDock();
+                    game.setVirtualKeysEditMode(!game.virtualKeyOverlay.isEditMode());
                 }
                 break;
             case com.limelight.piulink.StreamRightDockConfig.FN_MENU:
@@ -196,10 +193,14 @@ final class GameShortcutRailController {
             populateRightDock(dock);
         }
 
+        boolean showRightDock = StreamLayout.rightDockEnabled(game.layoutPrefs);
+        if (dock != null) {
+            dock.setVisibility(showRightDock ? View.VISIBLE : View.GONE);
+        }
+
         if (game.usesBottomShortcuts()) {
             game.shortcutRail.setVisibility(View.GONE);
             if (game.shortcutRailTrigger != null) game.shortcutRailTrigger.setVisibility(View.GONE);
-            if (dock != null) dock.setVisibility(StreamLayout.rightDockEnabled(game.layoutPrefs) ? View.VISIBLE : View.GONE);
             return;
         }
 
@@ -213,7 +214,12 @@ final class GameShortcutRailController {
         List<String> actions = ShortcutRailConfiguration.orderedSelection(migratedActions);
         if (!game.prefConfig.shortcutRailEnabled || actions.isEmpty()) {
             game.shortcutRail.setVisibility(View.GONE);
-            game.shortcutRailHandle.setVisibility(View.GONE);
+            if (game.shortcutRailTrigger != null) {
+                game.shortcutRailTrigger.setVisibility(View.GONE);
+            }
+            if (dock == null && game.shortcutRailHandle != null) {
+                game.shortcutRailHandle.setVisibility(View.GONE);
+            }
             return;
         }
 
@@ -283,7 +289,12 @@ final class GameShortcutRailController {
 
         game.shortcutRailOpen = false;
         game.shortcutRail.setVisibility(View.GONE);
-        game.shortcutRailHandle.setVisibility(View.VISIBLE);
+        if (game.shortcutRailTrigger != null) {
+            game.shortcutRailTrigger.setVisibility(View.VISIBLE);
+        }
+        if (game.shortcutRailHandle != null) {
+            game.shortcutRailHandle.setVisibility(showRightDock ? View.VISIBLE : View.GONE);
+        }
         game.shortcutRailTrigger.setOnClickListener(view -> {
             setShortcutRailOpen(!game.shortcutRailOpen, true);
             if (game.shortcutRailOpen) {
@@ -664,14 +675,16 @@ final class GameShortcutRailController {
                         game.shortcutRail.setVisibility(View.GONE);
                         game.shortcutRail.setTranslationX(0);
                         if (!game.isHidingOverlays) {
-                            game.shortcutRailHandle.setVisibility(View.VISIBLE);
+                            game.shortcutRailHandle.setVisibility(
+                                    StreamLayout.rightDockEnabled(game.layoutPrefs) ? View.VISIBLE : View.GONE);
                         }
                     })
                     .start();
         } else {
             game.shortcutRail.setVisibility(View.GONE);
             game.shortcutRail.setTranslationX(0);
-            game.shortcutRailHandle.setVisibility(View.VISIBLE);
+            game.shortcutRailHandle.setVisibility(
+                    StreamLayout.rightDockEnabled(game.layoutPrefs) ? View.VISIBLE : View.GONE);
         }
         updateStreamOverlayScrim();
     }
@@ -686,19 +699,26 @@ final class GameShortcutRailController {
 
     void restoreShortcutRailVisibility() {
         boolean showRightDock = StreamLayout.rightDockEnabled(game.layoutPrefs);
+        View dock = game.findViewById(R.id.streamQuickDock);
         if (game.usesBottomShortcuts()) {
-            View dock = game.findViewById(R.id.streamQuickDock);
             if (dock != null) dock.setVisibility(showRightDock ? View.VISIBLE : View.GONE);
             return;
+        }
+        if (dock != null) {
+            dock.setVisibility(game.shortcutRailOpen || !showRightDock ? View.GONE : View.VISIBLE);
         }
         if (game.shortcutRail == null || game.shortcutRailHandle == null ||
                 !game.prefConfig.shortcutRailEnabled ||
                 ShortcutRailConfiguration.orderedSelection(game.prefConfig.shortcutRailActions).isEmpty()) {
+            if (game.shortcutRail != null) game.shortcutRail.setVisibility(View.GONE);
+            if (game.shortcutRailTrigger != null) game.shortcutRailTrigger.setVisibility(View.GONE);
             return;
         }
 
         game.shortcutRail.setVisibility(game.shortcutRailOpen ? View.VISIBLE : View.GONE);
         game.shortcutRail.setTranslationX(0);
-        game.shortcutRailHandle.setVisibility(game.shortcutRailOpen || !showRightDock ? View.GONE : View.VISIBLE);
+        if (game.shortcutRailHandle != dock) {
+            game.shortcutRailHandle.setVisibility(game.shortcutRailOpen || !showRightDock ? View.GONE : View.VISIBLE);
+        }
     }
 }

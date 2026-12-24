@@ -68,44 +68,75 @@ pub(super) fn render_script_wiring() -> String {
       document.getElementById('host-detail-panel').style.display = 'none';
     }});
     document.getElementById('btn-refresh-sessions').addEventListener('click', refreshSessions);
-    document.getElementById('ctrl-privacy-screen').addEventListener('change', (e) => {{
+    const ctrlSel = document.getElementById('ctrl-session-select');
+    if (ctrlSel) {{
+      ctrlSel.addEventListener('change', () => {{
+        const muteBtn = document.getElementById('btn-ctrl-mute');
+        const voBtn = document.getElementById('btn-ctrl-view-only');
+        if (muteBtn) muteBtn.classList.remove('p-primary');
+        if (voBtn) voBtn.classList.remove('p-primary');
+      }});
+    }}
+    document.getElementById('ctrl-privacy-screen').addEventListener('change', async (e) => {{
       const enabled = !!e.target.checked;
-      const prefPs = document.getElementById('pref-privacy-screen');
-      if (prefPs) prefPs.checked = enabled;
-      sendStreamControl(
+      const ok = await sendStreamControl(
         {{ command: 'setPrivacyScreen', enabled }},
         enabled
           ? (CURRENT_LANG.startsWith('zh') ? '已开启隐私屏' : 'Privacy screen enabled')
           : (CURRENT_LANG.startsWith('zh') ? '已关闭隐私屏' : 'Privacy screen disabled')
       );
+      if (!ok) {{
+        e.target.checked = !enabled;
+        return;
+      }}
+      const prefPs = document.getElementById('pref-privacy-screen');
+      if (prefPs) prefPs.checked = enabled;
     }});
-    document.getElementById('ctrl-lock-disconnect').addEventListener('change', (e) => {{
+    document.getElementById('ctrl-lock-disconnect').addEventListener('change', async (e) => {{
       const enabled = !!e.target.checked;
-      const prefLd = document.getElementById('pref-lock-on-disconnect');
-      if (prefLd) prefLd.checked = enabled;
-      sendStreamControl(
+      const ok = await sendStreamControl(
         {{ command: 'setLockOnDisconnect', enabled }},
         enabled
           ? (CURRENT_LANG.startsWith('zh') ? '已启用断开后锁定主机' : 'Lock host on disconnect enabled')
           : (CURRENT_LANG.startsWith('zh') ? '已关闭断开后锁定主机' : 'Lock host on disconnect disabled')
       );
+      if (!ok) {{
+        e.target.checked = !enabled;
+        return;
+      }}
+      const prefLd = document.getElementById('pref-lock-on-disconnect');
+      if (prefLd) prefLd.checked = enabled;
     }});
-    document.getElementById('btn-ctrl-bitrate').addEventListener('click', () => {{
+    document.getElementById('btn-ctrl-bitrate').addEventListener('click', async () => {{
       const kbps = Number(document.getElementById('ctrl-bitrate-select').value) || 20000;
-      const prefBr = document.getElementById('pref-bitrate');
-      if (prefBr) prefBr.value = String(kbps);
-      sendStreamControl(
+      await sendStreamControl(
         {{ command: 'setBitrateKbps', value: kbps }},
         (CURRENT_LANG.startsWith('zh') ? '已调整码率至 ' : 'Bitrate set to ') + kbps + ' kbps'
       );
     }});
-    document.getElementById('btn-ctrl-mute').addEventListener('click', (e) => {{
-      e.currentTarget.classList.toggle('p-primary');
-      sendStreamControl({{ command: 'toggleMute' }}, CURRENT_LANG.startsWith('zh') ? '已切换静音状态' : 'Toggled mute');
+    document.getElementById('btn-ctrl-mute').addEventListener('click', async (e) => {{
+      const btn = e.currentTarget;
+      const targetSid = activeControlSessionId();
+      const ok = await sendStreamControl(
+        {{ command: 'toggleMute' }},
+        CURRENT_LANG.startsWith('zh') ? '已切换静音状态' : 'Toggled mute',
+        targetSid
+      );
+      if (ok && targetSid && activeControlSessionId() === targetSid) {{
+        btn.classList.toggle('p-primary');
+      }}
     }});
-    document.getElementById('btn-ctrl-view-only').addEventListener('click', (e) => {{
-      e.currentTarget.classList.toggle('p-primary');
-      sendStreamControl({{ command: 'toggleViewOnly' }}, CURRENT_LANG.startsWith('zh') ? '已切换仅观看模式' : 'Toggled view-only mode');
+    document.getElementById('btn-ctrl-view-only').addEventListener('click', async (e) => {{
+      const btn = e.currentTarget;
+      const targetSid = activeControlSessionId();
+      const ok = await sendStreamControl(
+        {{ command: 'toggleViewOnly' }},
+        CURRENT_LANG.startsWith('zh') ? '已切换仅观看模式' : 'Toggled view-only mode',
+        targetSid
+      );
+      if (ok && targetSid && activeControlSessionId() === targetSid) {{
+        btn.classList.toggle('p-primary');
+      }}
     }});
     document.getElementById('btn-ctrl-stats').addEventListener('click', () => {{
       sendStreamControl({{ command: 'toggleStats' }}, CURRENT_LANG.startsWith('zh') ? '已切换性能 HUD' : 'Toggled stats HUD');
@@ -234,6 +265,16 @@ pub(super) fn render_script_wiring() -> String {
         await runAuthorizeHost(PENDING_AUTH_UUID, document.getElementById('auth-password-input').value);
       }} catch (e) {{ toast(e.message, true); }}
     }});
+    function syncLocalHostPasswordBadge(isSet) {{
+      const badges = document.getElementById('lh-status-badges');
+      if (!badges) return;
+      const pwBadge = badges.querySelector('[data-lh-pw-badge]')
+        || Array.from(badges.querySelectorAll('.pl-badge')).find(el => el.textContent.includes('Password:'));
+      if (pwBadge) {{
+        pwBadge.textContent = isSet ? 'Password: Set' : 'Password: Open';
+        pwBadge.classList.toggle('ok', !!isSet);
+      }}
+    }}
     document.getElementById('btn-lh-pw-set').addEventListener('click', async () => {{
       const pw = document.getElementById('lh-access-pw-input').value || '';
       const chars = Array.from(pw);
@@ -249,13 +290,19 @@ pub(super) fn render_script_wiring() -> String {
       try {{
         await api('local-host/access-password', {{ action: 'set', password: pw }});
         document.getElementById('lh-access-pw-input').value = '';
+        syncLocalHostPasswordBadge(true);
         toast(alreadySet ? '本机访问密码已更新，已断开当前远端连接' : '本机访问密码已设置');
         await refreshLocalHost();
       }} catch (e) {{ toast(e.message, true); }}
     }});
     document.getElementById('btn-lh-pw-clear').addEventListener('click', async () => {{
+      const alreadySet = document.getElementById('lh-status-badges').textContent.includes('Password: Set');
+      if (alreadySet && !window.__PIULINK_AUTOMATION__ && !window.confirm('确定清除本机访问密码并切换为无密码状态吗？')) {{
+        return;
+      }}
       try {{
         await api('local-host/access-password', {{ action: 'clear' }});
+        syncLocalHostPasswordBadge(false);
         toast('Access password cleared');
         await refreshLocalHost();
       }} catch (e) {{ toast(e.message, true); }}
@@ -313,14 +360,20 @@ pub(super) fn render_script_wiring() -> String {
       if (REMOTE_PARENT_PATH) loadRemoteDir(REMOTE_PARENT_PATH);
     }});
     document.getElementById('btn-file-enqueue').addEventListener('click', async () => {{
+      const isZh = CURRENT_LANG.startsWith('zh');
+      const hostUuid = document.getElementById('file-target-host').value;
+      const localPath = document.getElementById('file-local-path').value.trim();
+      if (!localPath) {{
+        toast(isZh ? '请先输入本地文件路径' : 'Please enter a local file path', true);
+        return;
+      }}
       try {{
-        await api('files/enqueue', {{
-          hostUuid: document.getElementById('file-target-host').value,
-          localPath: document.getElementById('file-local-path').value.trim()
-        }});
-        toast('File queued');
+        await api('files/enqueue', {{ hostUuid, localPath }});
+        toast(isZh ? '已加入后台上传队列' : 'Added to background upload queue');
         await refreshFiles();
-      }} catch (e) {{ toast(e.message, true); }}
+      }} catch (e) {{
+        toast(e.message, true);
+      }}
     }});
     document.getElementById('btn-files-clear').addEventListener('click', async () => {{
       await api('files/clear', {{}});
@@ -381,16 +434,26 @@ pub(super) fn render_script_wiring() -> String {
       const isMatchClient = resPresetEl && resPresetEl.value === 'match_client';
       const w = Number(document.getElementById('pref-width').value);
       const h = Number(document.getElementById('pref-height').value);
+      const fps = Number(document.getElementById('pref-fps').value);
+      const bitrateKbps = Number(document.getElementById('pref-bitrate').value);
       if (!isMatchClient && (!Number.isInteger(w) || !Number.isInteger(h) || w < 320 || w > 7680 || h < 320 || h > 7680 || w % 2 !== 0 || h % 2 !== 0)) {{
         toast(isZh ? '分辨率须为偶数宽高（320–7680）' : 'Resolution must be even integers (320–7680)', true);
+        return;
+      }}
+      if (!Number.isInteger(fps) || fps < 15 || fps > 240) {{
+        toast(isZh ? '帧率须为 15–240 的整数' : 'FPS must be an integer between 15 and 240', true);
+        return;
+      }}
+      if (!Number.isInteger(bitrateKbps) || bitrateKbps < 500 || bitrateKbps > 150000) {{
+        toast(isZh ? '码率须为 500–150000 kbps 的整数' : 'Bitrate must be an integer between 500 and 150000 kbps', true);
         return;
       }}
       const resolutionMode = resPresetEl && resPresetEl.value === 'match_client' ? 'match_client' : 'fixed';
       try {{
         const payload = {{
           resolutionMode: isMatchClient ? 'match_client' : 'fixed',
-          fps: Number(document.getElementById('pref-fps').value),
-          bitrateKbps: Number(document.getElementById('pref-bitrate').value),
+          fps,
+          bitrateKbps,
           codec: document.getElementById('pref-codec').value,
           audioConfig: document.getElementById('pref-audio').value,
           framePacing: document.getElementById('pref-pacing').value,
@@ -419,38 +482,40 @@ pub(super) fn render_script_wiring() -> String {
           try {{
             const savedUi = await api('ui-prefs', {{ [key]: !!el.checked }});
             syncInStreamControlsFromPrefs(null, savedUi);
-            toast(isZh ? '偏好已保存' : 'Preference saved');
-          }} catch (e) {{ toast(e.message, true); }}
+            const isLiveSynced = key === 'privacyScreen' || key === 'lockOnDisconnect';
+            if (savedUi && savedUi.ipcDeferred) {{
+              const note = savedUi.ipcNote ? ` (${{savedUi.ipcNote}})` : '';
+              toast(
+                isZh
+                  ? `偏好已保存，当前会话延后生效${{note}}`
+                  : `Preference saved; deferred for active session${{note}}`
+              );
+            }} else if (isLiveSynced && activeControlSessionId()) {{
+              toast(isZh ? '偏好已保存，已应用到当前会话' : 'Preference saved and applied to active session');
+            }} else {{
+              toast(isZh ? '偏好已保存' : 'Preference saved');
+            }}
+          }} catch (e) {{
+            el.checked = !el.checked;
+            toast(e.message, true);
+          }}
         }});
       }}
     }});
 
     // ===== Linux Host First-Install Onboarding Wizard =====
     let obStep = 0;
-    let obAllowSkip = true;
-    const OB_STEPS = ['1. 功能总览', '2. 局域网连接', '3. 异地 P2P', '4. AI 诊断工具', '5. 提 Bug 与日志'];
+    const OB_STEPS = ['1. 功能总览', '2. 局域网连接', '3. 异地 P2P'];
     const OB_TITLES = [
-      '欢迎使用 PiuLink Linux Host · 核心功能一览',
+      '欢迎使用 PiuLink Linux · 核心功能一览',
       '第一步先试：局域网（同 Wi-Fi）连接',
-      '第二步进阶：异地 P2P 穿透直连',
-      '遇到问题别慌：优先使用 AI 诊断工具',
-      '如何正确提 Bug 与上传日志'
+      '第二步进阶：异地 P2P 穿透直连'
     ];
     const OB_NEXT = [
-      '下一步：学习局域网连接 →',
-      '下一步：学习异地 P2P 连接 →',
-      '下一步：了解 AI 诊断工具 →',
-      '下一步：如何提 Bug 与上传日志 →',
-      '我已了解，开始使用 PiuLink'
+      '下一步：局域网连接 →',
+      '下一步：异地 P2P 连接 →',
+      '开始使用 PiuLink'
     ];
-    const OB_BUG_TEMPLATE =
-      '【电脑与系统】电脑型号 + Linux 发行版与桌面环境（例如：Ubuntu 24.04 / Arch + GNOME Wayland / Niri / X11）\n' +
-      '【显卡信息】显卡型号与驱动（例如：RTX 4070 / RX 7800XT / Intel VA-API）\n' +
-      '【连接端设备】手机/平板/电脑型号与 PiuLink 版本（例如：iPad / 小米平板 / Android 0.3.x）\n' +
-      '【网络环境】局域网同 Wi-Fi / 异地 P2P / Tailscale（选一个）\n' +
-      '【执行的操作】我在执行什么操作时遇到了问题？（例如：启动被控端 / 开始串流 / 切换会话模式 / P2P 输入密码后）\n' +
-      '【遇到的问题】实际现象或报错提示是什么？（例如：一直转圈 / 黑屏 / 键鼠无响应）\n' +
-      '【AI诊断/日志】已运行 piulink-suite doctor 或 AI 诊断排查，附带诊断 JSON 与 ~/.local/share/piulink/logs/host.log';
 
     function obCard(title, body, extraHtml = '') {{
       return `<div style="padding:13px 15px;border-radius:12px;margin-bottom:10px;background:var(--soft);border:1px solid var(--line);">
@@ -461,26 +526,20 @@ pub(super) fn render_script_wiring() -> String {
     }}
 
     function renderHostOnboarding() {{
-      const s = Math.max(0, Math.min(4, obStep));
-      document.getElementById('ob-step-counter').textContent = `第 ${{s + 1}} 步 / 共 5 步`;
+      const maxStep = OB_STEPS.length - 1;
+      const s = Math.max(0, Math.min(maxStep, obStep));
+      document.getElementById('ob-step-counter').textContent = `第 ${{s + 1}} 步 / 共 ${{OB_STEPS.length}} 步`;
       document.getElementById('ob-step-title').textContent = OB_TITLES[s];
       document.getElementById('btn-ob-next').textContent = OB_NEXT[s];
       document.getElementById('btn-ob-prev').style.display = s > 0 ? '' : 'none';
-      document.getElementById('btn-ob-skip').style.display = obAllowSkip ? '' : 'none';
-      document.getElementById('btn-ob-close').style.display = obAllowSkip ? '' : 'none';
+      document.getElementById('btn-ob-skip').style.display = '';
+      document.getElementById('btn-ob-close').style.display = '';
 
       const badge = document.getElementById('ob-badge');
-      if (obAllowSkip) {{
-        badge.style.background = 'var(--tint)';
-        badge.style.border = '1px solid transparent';
-        badge.style.color = 'var(--blue)';
-        badge.textContent = '随时可跳过 · 可在「设置 → 本机被控 → 新手引导」再次查看';
-      }} else {{
-        badge.style.background = 'var(--sand)';
-        badge.style.border = '1px solid transparent';
-        badge.style.color = 'var(--warn)';
-        badge.textContent = '首次安装必读 · 请依次了解 5 步核心用法（完成后不再自动弹出）';
-      }}
+      badge.style.background = 'var(--tint)';
+      badge.style.border = '1px solid transparent';
+      badge.style.color = 'var(--blue)';
+      badge.textContent = '随时可跳过 · 可在「设置 → 本机被控 → 新手引导」再次查看';
 
       document.getElementById('ob-pills').innerHTML = OB_STEPS.map((label, i) => {{
         const st = i === s
@@ -493,106 +552,60 @@ pub(super) fn render_script_wiring() -> String {
 
       let html = '';
       if (s === 0) {{
-        html = '<p class="pl-muted" style="margin:0 0 10px;">这台 Linux 电脑同时内置了客户端与「本机被控端（Host）」。先用 30 秒了解被控端各个模块的作用：</p>' +
-          obCard('1. 被控服务与会话模式（Desktop / Niri / Headless）', '内置纯 Rust 串流引擎，支持 X11 / Wayland / Niri / 无头模式，通过 VA-API / GStreamer 低延迟硬件编码桌面画面。') +
-          obCard('2. 连接访问密码与设备授权', '在「本机被控端」设置访问密码，或在新设备首次连接时在「待确认设备连接」中批准，支持随时查看与管理已连接设备。') +
-          obCard('3. 异地 P2P 远程邀请链接', '无需公网 IP 或端口映射，一键开启 P2P 邀请链接，出门在外用手机或笔记本也能直接打洞连回本机。') +
-          obCard('4. SSH 终端与文件传输', '支持批准 OpenSSH 公钥请求、远程命令行与文件队列传输（带 SHA-256 校验）。') +
-          obCard('5. 诊断与更新（AI 诊断工具）', '连不上、黑屏或硬件编码异常时，可在「诊断与更新」或终端运行 piulink-suite doctor 快速定位。');
+        html = '<p class="pl-muted" style="margin:0 0 10px;">这台 Linux 电脑同时支持控制其他电脑与作为被控端接收连接，快速了解核心用法：</p>' +
+          obCard('1. 被控服务与会话模式（Desktop / Niri / Headless）', '内置纯 Rust 串流引擎，支持 X11 / Wayland / Niri / 无头模式，低延迟硬件编码桌面画面。') +
+          obCard('2. 连接访问密码与设备授权', '在「本机被控」设置连接访问密码，或在新设备首次连接时弹窗确认，支持随时管理已授权设备。') +
+          obCard('3. 异地 P2P 远程邀请链接', '无需公网 IP 或路由器端口映射，一键开启 P2P 邀请链接，出门在外也能直接加密连回本机。') +
+          obCard('4. SSH 终端与双向文件传输', '支持远程命令行与双向文件传输，方便日常开发与文件互传。');
       }} else if (s === 1) {{
-        html = obCard('为什么先试局域网（同 Wi-Fi）连接？', '手机和电脑连在同一个路由器/Wi-Fi 下延迟最低、最稳，建议新装后先在局域网跑通，再试异地 P2P。') +
-          obCard('第 1 步：启动「本机被控端」并选择会话模式', '切到左侧「本机被控端」，按你的桌面环境选择 Desktop / Niri / Headless，并点击「启动被控端」。') +
-          obCard('第 2 步：在客户端输入本机局域网 IP', '在手机/平板/另一台电脑打开 PiuLink，同一局域网会自动发现本机，或手动输入本机 IP（默认端口 48989）。') +
-          obCard('第 3 步：完成访问密码或弹窗授权', '输入你在本机设置的访问密码，或在「本机被控端 → 待确认设备连接」点击批准，即可选择 Desktop 开始串流。') +
-          obCard('小白避坑提示', '• 确保手机和 Linux 主机在同一个路由器下（非访客 Wi-Fi / AP 隔离）。<br>• 如果开启了 ufw / firewalld，请放行 TCP/UDP 48989、48984、48011 与 48010。');
-      }} else if (s === 2) {{
-        html = obCard('出门在外怎么连回这台 Linux？用 P2P 打洞直连！', '无需公网 IP，也不需要路由器端口映射，通过 P2P 邀请链接即可跨网加密直连。') +
-          obCard('第 1 步：先设置「连接访问密码」', '在「本机被控端」输入并保存一个访问密码，保障异地连接安全。') +
-          obCard('第 2 步：开启并复制「远程邀请链接 (P2P)」', '点击「开启邀请」生成链接并点「复制」（随时可以「轮换」或「关闭」使旧链接失效）。') +
-          obCard('第 3 步：在客户端粘贴邀请链接打洞', '在客户端点「粘贴邀请链接」，首次连接输入刚才设置的访问密码，PiuLink 会并发测速打洞服务器并直连。') +
-          obCard('如果异地 P2P 偶尔打洞失败怎么办？', '部分公司内网/校园网或严格对称 NAT 会限制 UDP 打洞；建议先用局域网或手机 5G 热点交叉验证，或在「设置」检查打洞服务器。');
-      }} else if (s === 3) {{
-        html = '<div style="padding:13px 15px;border-radius:12px;margin-bottom:10px;background:rgba(22,163,74,0.14);border:1px solid rgba(22,163,74,0.35);">' +
-          '<div style="font-size:13.5px;font-weight:700;margin-bottom:4px;">⭐ 强烈推荐：遇到任何问题，优先使用 AI 诊断工具！</div>' +
-          '<div style="font-size:12.5px;line-height:1.65;">连不上、黑屏、花屏、键鼠失灵、VA-API 编码失败……90% 的环境问题先看一键诊断或交给 AI 诊断工具，1 分钟就能定位原因和修复命令！</div>' +
-          '</div>' +
-          obCard('方式一：在「诊断与更新」查看一键诊断 JSON', '自动检测 Wayland/X11、PipeWire、VA-API、GStreamer/FFmpeg、输入权限与引擎状态。',
-            '<div style="margin-top:8px;"><button id="btn-ob-goto-diag" class="p-btn pl-mini-btn" type="button">立即刷新诊断数据</button></div>') +
-          obCard('方式二：终端运行 piulink-suite doctor / 配合 AI 诊断 Skill', '在终端执行 <code>piulink-suite doctor --json</code> 或将 <code>piulink-diagnose</code> Skill 放入 Claude Code / Codex / Cursor，让 AI 自动读日志并给出修复方案。');
+        html = obCard('为什么先试局域网（同 Wi-Fi）连接？', '手机和电脑连在同一个路由器/Wi-Fi 下延迟最低、最稳，建议首次使用先在局域网跑通，再试异地 P2P。') +
+          obCard('第 1 步：启动「本机被控」并选择会话模式', '进入「设置 → 本机被控」，按当前桌面环境选择 Desktop / Niri / Headless，并点击「启动被控端」。') +
+          obCard('第 2 步：在客户端连接本机', '在手机、平板或另一台电脑打开 PiuLink，同一局域网会自动发现本机，或手动输入本机 IP（默认端口 48989）。') +
+          obCard('第 3 步：完成访问密码或弹窗授权', '输入在本机设置的连接密码，或在「待确认设备连接」点击批准，即可选择 Desktop 开始串流。');
       }} else {{
-        html = '<div style="padding:12px 14px;border-radius:12px;margin-bottom:10px;background:rgba(217,119,6,0.14);border:1px solid rgba(217,119,6,0.35);">' +
-          '<div style="font-size:13.5px;font-weight:700;margin-bottom:4px;">提问前请记住：只说「连不上 / 黑屏 / 闪退」完全无法排查！</div>' +
-          '<div style="font-size:12.5px;line-height:1.65;">如果 AI 诊断工具仍未解决，请按下面的标准模板说清楚你的电脑、系统与桌面环境、显卡、执行的操作和现象，并附上诊断 JSON 与日志：</div>' +
-          '</div>' +
-          `<div style="margin-bottom:10px;">
-            <div class="pl-row-between" style="margin-bottom:6px;">
-              <strong style="font-size:12.5px;">标准 Bug 提问模板</strong>
-              <button id="btn-ob-copy-tpl" class="p-btn pl-mini-btn" type="button">一键复制提问模板</button>
-            </div>
-            <textarea class="pl-input" readonly rows="7" style="width:100%;font-family:monospace;font-size:12px;line-height:1.55;">${{escapeHtml(OB_BUG_TEMPLATE)}}</textarea>
-          </div>` +
-          obCard('日志路径与反馈方式', '日志位于 <code>~/.local/share/piulink/logs/host.log</code>，也可以在「诊断与更新」复制诊断结果，连同上面的提问模板发到反馈群或 GitHub Issue。');
+        html = obCard('出门在外怎么连回这台 Linux？用 P2P 打洞直连！', '无需公网 IP，也不需要路由器端口映射，通过 P2P 邀请链接即可跨网加密直连。') +
+          obCard('第 1 步：先设置「连接访问密码」', '在「设置 → 本机被控」保存一个 8 位以上的连接密码，保障异地连接安全。') +
+          obCard('第 2 步：开启并复制「远程邀请链接 (P2P)」', '点击「开启邀请」生成链接并复制（随时可「轮换」或「关闭」使旧链接失效）。') +
+          obCard('第 3 步：在客户端粘贴邀请链接', '在客户端点击「粘贴邀请链接」，首次连接输入刚才设置的访问密码即可跨网直连。');
       }}
 
       const bodyEl = document.getElementById('ob-body');
       bodyEl.innerHTML = html;
       bodyEl.scrollTop = 0;
-
-      const copyBtn = document.getElementById('btn-ob-copy-tpl');
-      if (copyBtn) {{
-        copyBtn.addEventListener('click', async () => {{
-          try {{
-            await navigator.clipboard.writeText(OB_BUG_TEMPLATE);
-            copyBtn.textContent = '已复制模板 ✓';
-            toast('已复制标准提问模板');
-          }} catch (_) {{
-            toast('请手动选中上方模板复制', true);
-          }}
-        }});
-      }}
-      const diagBtn = document.getElementById('btn-ob-goto-diag');
-      if (diagBtn) {{
-        diagBtn.addEventListener('click', () => {{
-          refreshDiagnostics().catch(() => {{}});
-          toast('已刷新本机诊断数据，完成后可在「诊断与更新」查看');
-        }});
-      }}
     }}
 
-    function openHostOnboarding(allowSkip) {{
-      obAllowSkip = !!allowSkip;
+    function openHostOnboarding() {{
       obStep = 0;
       renderHostOnboarding();
       document.getElementById('modal-host-onboarding').style.display = 'flex';
     }}
 
-    function closeHostOnboarding(force) {{
-      if (!force && !obAllowSkip) return;
+    async function closeHostOnboarding(markComplete) {{
       document.getElementById('modal-host-onboarding').style.display = 'none';
+      if (markComplete) {{
+        try {{ await api('onboarding/complete', {{}}); }} catch (_) {{}}
+      }}
     }}
 
-    document.getElementById('btn-lh-onboarding').addEventListener('click', () => openHostOnboarding(true));
-    document.getElementById('btn-ob-skip').addEventListener('click', () => closeHostOnboarding(false));
-    document.getElementById('btn-ob-close').addEventListener('click', () => closeHostOnboarding(false));
+    document.getElementById('btn-lh-onboarding').addEventListener('click', () => openHostOnboarding());
+    document.getElementById('btn-ob-skip').addEventListener('click', () => closeHostOnboarding(true));
+    document.getElementById('btn-ob-close').addEventListener('click', () => closeHostOnboarding(true));
     document.getElementById('btn-ob-prev').addEventListener('click', () => {{
       if (obStep > 0) {{ obStep -= 1; renderHostOnboarding(); }}
     }});
     document.getElementById('btn-ob-next').addEventListener('click', async () => {{
-      if (obStep < 4) {{
+      if (obStep < OB_STEPS.length - 1) {{
         obStep += 1;
         renderHostOnboarding();
         return;
       }}
-      try {{ await api('onboarding/complete', {{}}); }} catch (_) {{}}
-      obAllowSkip = true;
-      closeHostOnboarding(true);
-      toast('已完成被控端新手引导');
+      await closeHostOnboarding(true);
+      toast('已完成新手引导');
     }});
     document.addEventListener('keydown', e => {{
       const modal = document.getElementById('modal-host-onboarding');
       if (e.key === 'Escape' && modal && modal.style.display === 'flex') {{
-        if (!obAllowSkip) {{ e.preventDefault(); return; }}
-        closeHostOnboarding(false);
+        closeHostOnboarding(true);
       }}
     }});
 
@@ -606,7 +619,7 @@ pub(super) fn render_script_wiring() -> String {
       refreshHosts().catch(() => {{}});
       if (!SMOKE && !VERIFY_ALL_BUTTONS) {{
         api('onboarding/status').then(r => {{
-          if (r && r.firstInstallPending) openHostOnboarding(false);
+          if (r && r.firstInstallPending) openHostOnboarding();
         }}).catch(() => {{}});
       }}
       if (VERIFY_ALL_BUTTONS) {{
@@ -883,7 +896,6 @@ pub(super) fn render_script_wiring() -> String {
         }}, 120);
       }}
     }}
-  }})();
   (function initPiuLinkNotices() {{
     const stack = document.getElementById('pl-notices-stack');
     if (!stack || typeof api !== 'function') return;
@@ -945,7 +957,7 @@ pub(super) fn render_script_wiring() -> String {
             render();
           }} catch (e) {{
             btn.disabled = false;
-            if (typeof showToast === 'function') showToast('关闭公告失败: ' + (e && e.message ? e.message : String(e)), true);
+            toast('关闭公告失败: ' + (e && e.message ? e.message : String(e)), true);
           }}
         }});
       }});
@@ -959,7 +971,7 @@ pub(super) fn render_script_wiring() -> String {
             render();
           }} catch (e) {{
             btn.disabled = false;
-            if (typeof showToast === 'function') showToast('跳过版本失败: ' + (e && e.message ? e.message : String(e)), true);
+            toast('跳过版本失败: ' + (e && e.message ? e.message : String(e)), true);
           }}
         }});
       }});
@@ -973,6 +985,7 @@ pub(super) fn render_script_wiring() -> String {
         }}
       }})
       .catch(() => {{}});
+  }})();
   }})();
   </script>
 </body>

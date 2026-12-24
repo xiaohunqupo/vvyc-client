@@ -120,19 +120,25 @@ namespace platf {
     bool
     high_resolution() const noexcept { return high_resolution_; }
 
+    /** True when the waitable event and timer handles were created successfully. */
+    bool
+    valid() const noexcept { return wake_ != nullptr && timer_ != nullptr; }
+
     /**
      * Hold an isochronous reply until the end of its slot.  The slot is
      * `packets` periods long and starts when the previous URB of the same
      * endpoint ended, or now when the endpoint ran dry.
      */
-    void
+    bool
     schedule_iso(lane which, std::uint32_t sequence, std::uint32_t packets, std::vector<std::uint8_t> wire) {
+      if (!valid()) return false;
       std::lock_guard lock(mutex_);
       auto &next = next_free_[static_cast<std::size_t>(which)];
       const auto start = std::max(clock::now(), next);
       const auto end = start + kIsoPacketPeriod * packets;
       next = end;
       insert_locked(end, sequence, [wire = std::move(wire)]() mutable { return std::move(wire); });
+      return true;
     }
 
     /**
@@ -140,15 +146,17 @@ namespace platf {
      * a device that streams live data (a microphone) delivers the freshest
      * packets the bus clock allows instead of data fixed at submit time.
      */
-    void
+    bool
     schedule_iso_lazy(lane which, std::uint32_t sequence, std::uint32_t packets,
       std::chrono::nanoseconds packet_period, make_wire_t make_wire) {
+      if (!valid()) return false;
       std::lock_guard lock(mutex_);
       auto &next = next_free_[static_cast<std::size_t>(which)];
       const auto start = std::max(clock::now(), next);
       const auto end = start + packet_period * packets;
       next = end;
       insert_locked(end, sequence, std::move(make_wire));
+      return true;
     }
 
     /**
@@ -157,8 +165,9 @@ namespace platf {
      * reply otherwise.  The payload is built when the reply is due so it
      * carries the latest state.
      */
-    void
+    bool
     schedule_interrupt(lane which, std::uint32_t sequence, interrupt_wire_t make_wire) {
+      if (!valid()) return false;
       std::lock_guard lock(mutex_);
       auto &lane_state = interrupt_[static_cast<std::size_t>(which)];
       const bool was_empty = lane_state.held() == 0;
@@ -166,6 +175,7 @@ namespace platf {
       /* The due time of a held reply does not depend on which URB it answers, so another URB
        * behind one that is already held needs no wake of the worker. */
       if (was_empty && wake_) SetEvent(wake_);
+      return true;
     }
 
     /**
@@ -176,6 +186,7 @@ namespace platf {
      */
     void
     notify_interrupt_data(lane which, report_change change = report_change::stream) {
+      if (!valid()) return;
       std::lock_guard lock(mutex_);
       auto &lane_state = interrupt_[static_cast<std::size_t>(which)];
       /* The worker only needs to wake when the due time of the held reply moves up: from the
@@ -238,19 +249,22 @@ namespace platf {
       if (wake_) SetEvent(wake_);
     }
 
-    void
+    bool
     arm_timer(clock::duration delay) {
       const auto ticks = std::max<long long>(1, std::chrono::duration_cast<std::chrono::nanoseconds>(delay).count() / 100);
       LARGE_INTEGER due;
       due.QuadPart = -ticks;
-      SetWaitableTimer(timer_, &due, 0, nullptr, nullptr, FALSE);
+      return SetWaitableTimer(timer_, &due, 0, nullptr, nullptr, FALSE) != 0;
     }
 
     void
     run() {
       SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
       const std::array<HANDLE, 2> handles { wake_, timer_ };
+      std::chrono::milliseconds wait_error_backoff(1);
+      constexpr std::chrono::milliseconds kMaxWaitErrorBackoff(50);
       for (;;) {
+        bool arm_failed = false;
         {
           /* The send happens under the lock so cancel() can tell a reply that
            * is still held from one that is already on the wire. */
@@ -281,13 +295,28 @@ namespace platf {
             armed_.reset();
           }
           else if (!armed_ || *armed_ != *wake || *armed_ <= now) {
-            arm_timer(*wake - now);
-            armed_ = *wake;
+            if (arm_timer(*wake - now)) {
+              armed_ = *wake;
+            }
+            else {
+              armed_.reset();
+              arm_failed = true;
+            }
           }
         }
+        if (arm_failed) {
+          std::this_thread::sleep_for(wait_error_backoff);
+          wait_error_backoff = std::min(wait_error_backoff * 2, kMaxWaitErrorBackoff);
+          continue;
+        }
         const DWORD wait = WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, INFINITE);
-        if (wait == WAIT_FAILED) {
-          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (wait == WAIT_OBJECT_0 || wait == WAIT_OBJECT_0 + 1) {
+          wait_error_backoff = std::chrono::milliseconds(1);
+        }
+        else {
+          // WAIT_FAILED or unexpected status: back off instead of busy-spinning 100% CPU.
+          std::this_thread::sleep_for(wait_error_backoff);
+          wait_error_backoff = std::min(wait_error_backoff * 2, kMaxWaitErrorBackoff);
         }
       }
     }

@@ -380,6 +380,10 @@ impl Window {
             .cancel
             .take()
             .is_some_and(|flag| flag.load(Ordering::Acquire));
+        let finished_stream_target = self
+            .stream
+            .as_ref()
+            .map(|stream| stream.target().to_owned());
         let Some(result) = self.finish_stream(cancelled, result) else {
             return;
         };
@@ -390,6 +394,11 @@ impl Window {
             return;
         }
         self.sync_worker_ui();
+        if let Some(stream_target) = finished_stream_target {
+            if !matches!(&result, Ok(Reply::StreamReadyToReconfigure(_))) {
+                self.sync_player_preferences_after_stream(&stream_target);
+            }
+        }
         let status = match result {
             Ok(Reply::Devices(devices)) => {
                 let target = self.selected().map(|device| device.target().to_owned());

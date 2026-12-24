@@ -146,6 +146,8 @@ pub struct WireState {
     pub mic_ready: bool,
     pub mic_has_package: bool,
     pub mic_status: String,
+    #[serde(default)]
+    pub vigembus_installed: bool,
     pub tailscale_ready: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tailscale_ip: Option<String>,
@@ -164,6 +166,8 @@ pub struct WireState {
     #[serde(default)]
     pub service_stopped: bool,
     pub active_stream_count: u32,
+    #[serde(default)]
+    pub active_stream_fingerprints: Vec<String>,
     pub companion_listening: bool,
     pub file_transfer_listening: bool,
     pub file_inbox: String,

@@ -65,7 +65,7 @@ pub(super) fn render_shell_html(
 
           <div id="pl-notices-stack" class="p-notice-stack" style="display:none;"></div>
 
-          <section id="first-time-access" class="pl-card pl-banner">
+          <section id="first-time-access" class="pl-card pl-banner" style="display:none;">
             <div>
               <strong data-i18n="firstTimeTitle">首次连接设备</strong>
               <div class="pl-muted" data-i18n="firstTimeHint">未授权主机需先完成设备指纹验证与授权，再拉取远程应用列表。</div>
@@ -205,7 +205,7 @@ pub(super) fn render_shell_html(
               <select id="file-target-host" class="pl-input" style="max-width:260px;"></select>
               <input id="file-local-path" class="pl-input" placeholder="/home/user/example.zip" />
               <button id="btn-file-upload" class="p-btn p-primary" type="button" data-i18n="uploadFileNow">立即上传</button>
-              <button id="btn-file-enqueue" class="p-btn" type="button" data-i18n="enqueueFile">加入队列</button>
+              <button id="btn-file-enqueue" class="p-btn" type="button" title="加入后台上传队列" data-i18n="enqueueFile">加入队列</button>
             </div>
           </div>
 
@@ -284,9 +284,9 @@ pub(super) fn render_shell_html(
                         <option value="3440x1440">3440×1440</option>
                         <option value="3840x2160">3840×2160</option>
                       </select>
-                      <input id="pref-width" class="pl-input" type="number" min="320" max="8192" step="2" value="1920" aria-label="Width" />
+                      <input id="pref-width" class="pl-input" type="number" min="320" max="7680" step="2" value="1920" aria-label="Width" />
                       <span class="pl-muted">×</span>
-                      <input id="pref-height" class="pl-input" type="number" min="240" max="8192" step="2" value="1080" aria-label="Height" />
+                      <input id="pref-height" class="pl-input" type="number" min="320" max="7680" step="2" value="1080" aria-label="Height" />
                     </div>
                   </div>
                   <div class="pl-srow">
@@ -295,7 +295,7 @@ pub(super) fn render_shell_html(
                       <small data-i18n="prefFpsHint">目标串流刷新率</small>
                     </div>
                     <div class="pl-srow-widget">
-                      <input id="pref-fps" class="pl-input" type="number" value="60" aria-label="FPS" />
+                      <input id="pref-fps" class="pl-input" type="number" min="15" max="240" value="60" aria-label="FPS" />
                     </div>
                   </div>
                   <div class="pl-srow">
@@ -534,8 +534,8 @@ pub(super) fn render_shell_html(
 
             <section class="sec-row">
               <div class="sec-meta">
-                <h2 data-i18n="accessPasswordCard">连接访问密码 (Windows/Android 对齐)</h2>
-                <p data-i18n="accessPasswordHint">远程设备首次连接通过 TCP 48011 Marker 0x01 证书+访问密码授权（已停用 4 位 PIN）。</p>
+                <h2 data-i18n="accessPasswordCard">连接访问密码</h2>
+                <p data-i18n="accessPasswordHint">远程设备首次连接需验证证书与连接访问密码，或在主机端弹窗确认授权。</p>
               </div>
               <div class="sec-card">
                 <div class="surface pad">
@@ -694,7 +694,7 @@ pub(super) fn render_shell_html(
     <div class="pl-modal-card" style="max-width:680px;width:92vw;max-height:86vh;display:flex;flex-direction:column;">
       <div class="pl-row-between" style="margin-bottom:8px;">
         <div>
-          <div id="ob-step-counter" class="pl-muted" style="font-size:12px;">第 1 步 / 共 5 步</div>
+          <div id="ob-step-counter" class="pl-muted" style="font-size:12px;">第 1 步 / 共 3 步</div>
           <h2 id="ob-step-title" style="margin:2px 0 0;">PiuLink Host · 首次使用引导</h2>
         </div>
         <button id="btn-ob-close" class="p-btn pl-mini-btn" type="button" aria-label="关闭">×</button>

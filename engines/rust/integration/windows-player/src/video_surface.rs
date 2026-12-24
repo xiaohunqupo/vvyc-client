@@ -1,4 +1,4 @@
-use crate::{D3dPresenter, GpuFrame, VideoColor};
+use crate::{D3dPresenter, GpuFrame, PresentOutcome, VideoColor};
 use std::{
     io,
     ptr::{null, null_mut},
@@ -7,8 +7,10 @@ use std::{
         mpsc, Arc, Condvar, Mutex,
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+const PRESENT_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 use windows_sys::{
     core::w,
     Win32::{
@@ -69,6 +71,12 @@ struct RenderShared {
     painting: AtomicBool,
 }
 
+impl RenderShared {
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, RenderState> {
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
 #[derive(Clone)]
 pub struct VideoSurfaceHandle {
     shared: Arc<RenderShared>,
@@ -79,7 +87,7 @@ impl VideoSurfaceHandle {
         if self.shared.failed.load(Ordering::Acquire) {
             return;
         }
-        let mut state = self.shared.state.lock().unwrap();
+        let mut state = self.shared.lock_state();
         if state.stopped {
             return;
         }
@@ -103,7 +111,7 @@ impl VideoSurfaceHandle {
         if self.shared.failed.load(Ordering::Acquire) {
             return;
         }
-        let mut state = self.shared.state.lock().unwrap();
+        let mut state = self.shared.lock_state();
         if state.stopped {
             return;
         }
@@ -130,7 +138,7 @@ impl VideoSurfaceHandle {
         on_presented: Arc<dyn Fn(u64, Duration) + Send + Sync>,
         on_failure: Arc<dyn Fn() + Send + Sync>,
     ) {
-        let mut state = self.shared.state.lock().unwrap();
+        let mut state = self.shared.lock_state();
         state.on_presented = Some(on_presented);
         state.on_failure = Some(on_failure);
     }
@@ -229,7 +237,7 @@ impl VideoSurface {
             Ok(Ok(())) => {}
             Ok(Err(err)) => {
                 {
-                    let mut state = shared.state.lock().unwrap();
+                    let mut state = shared.lock_state();
                     state.stopped = true;
                     shared.wake.notify_one();
                 }
@@ -293,7 +301,7 @@ impl VideoSurface {
             unsafe { ShowWindow(self.window, SW_SHOWNOACTIVATE) };
             self.visible = true;
         }
-        let mut state = self.shared.state.lock().unwrap();
+        let mut state = self.shared.lock_state();
         let target_changed = state.target_size != size;
         state.target_size = size;
         state.vsync = vsync;
@@ -327,7 +335,7 @@ impl VideoSurface {
             serial: 0,
         };
         let target_seq = {
-            let mut state = self.shared.state.lock().unwrap();
+            let mut state = self.shared.lock_state();
             if self.shared.failed.load(Ordering::Acquire) || state.stopped {
                 return Err(io::Error::other("D3D11 present unavailable"));
             }
@@ -339,12 +347,34 @@ impl VideoSurface {
             self.shared.wake.notify_one();
             seq
         };
-        let mut state = self.shared.state.lock().unwrap();
+        let deadline = Instant::now() + PRESENT_WAIT_TIMEOUT;
+        let mut state = self.shared.lock_state();
         while !state.stopped
             && !self.shared.failed.load(Ordering::Acquire)
             && state.completed_seq < target_seq
         {
-            state = self.shared.done.wait(state).unwrap();
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "D3D11 present timed out",
+                ));
+            };
+            let (guard, timeout) = self
+                .shared
+                .done
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state = guard;
+            if timeout.timed_out()
+                && !state.stopped
+                && !self.shared.failed.load(Ordering::Acquire)
+                && state.completed_seq < target_seq
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "D3D11 present timed out",
+                ));
+            }
         }
         if self.shared.failed.load(Ordering::Acquire) {
             return Err(io::Error::other("D3D11 present failed"));
@@ -361,7 +391,7 @@ impl VideoSurface {
         if self.shared.failed.load(Ordering::Acquire) {
             return Err(io::Error::other("D3D11 present failed"));
         }
-        let mut state = self.shared.state.lock().unwrap();
+        let mut state = self.shared.lock_state();
         state.monitor_changed = true;
         state.layout_dirty = true;
         self.shared.wake.notify_one();
@@ -425,7 +455,7 @@ impl VideoSurface {
 
 fn render_loop(shared: &RenderShared, presenter: &mut D3dPresenter) {
     let mut last_frame: Option<PendingFrame> = None;
-    let mut state = shared.state.lock().unwrap();
+    let mut state = shared.lock_state();
     loop {
         if state.stopped {
             break;
@@ -443,7 +473,10 @@ fn render_loop(shared: &RenderShared, presenter: &mut D3dPresenter) {
             None
         };
         let Some((frame, seq)) = frame_to_draw else {
-            state = shared.wake.wait(state).unwrap();
+            state = shared
+                .wake
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             continue;
         };
         state.layout_dirty = false;
@@ -456,7 +489,7 @@ fn render_loop(shared: &RenderShared, presenter: &mut D3dPresenter) {
         drop(state);
 
         if !painting {
-            state = shared.state.lock().unwrap();
+            state = shared.lock_state();
             state.completed_seq = state.completed_seq.max(seq);
             shared.done.notify_all();
             continue;
@@ -480,19 +513,16 @@ fn render_loop(shared: &RenderShared, presenter: &mut D3dPresenter) {
         } else {
             presenter.present_with_vsync(frame.bytes.as_bytes(), frame.source, target_size, vsync)
         };
-        match present_result
-        {
-            Ok(blit_duration) => {
-                if let Some(cb) = on_presented {
-                    cb(frame.serial, blit_duration);
-                }
-                state = shared.state.lock().unwrap();
+        match present_result {
+            Ok(outcome) => {
+                dispatch_present_outcome(outcome, frame.serial, on_presented.as_ref());
+                state = shared.lock_state();
                 state.completed_seq = state.completed_seq.max(seq);
                 shared.done.notify_all();
             }
             Err(_) => {
                 shared.failed.store(true, Ordering::Release);
-                state = shared.state.lock().unwrap();
+                state = shared.lock_state();
                 state.completed_seq = state.completed_seq.max(seq);
                 shared.done.notify_all();
                 drop(state);
@@ -508,7 +538,7 @@ fn render_loop(shared: &RenderShared, presenter: &mut D3dPresenter) {
 impl Drop for VideoSurface {
     fn drop(&mut self) {
         {
-            let mut state = self.shared.state.lock().unwrap();
+            let mut state = self.shared.lock_state();
             state.stopped = true;
             self.shared.wake.notify_one();
             self.shared.done.notify_all();
@@ -538,6 +568,22 @@ unsafe extern "system" fn window_proc(
     }
 }
 
+fn dispatch_present_outcome(
+    outcome: PresentOutcome,
+    serial: u64,
+    on_presented: Option<&Arc<dyn Fn(u64, Duration) + Send + Sync>>,
+) -> bool {
+    match outcome {
+        PresentOutcome::Presented(blit_duration) => {
+            if let Some(cb) = on_presented {
+                cb(serial, blit_duration);
+            }
+            true
+        }
+        PresentOutcome::Skipped => false,
+    }
+}
+
 fn rect_eq(a: RECT, b: RECT) -> bool {
     (a.left, a.top, a.right, a.bottom) == (b.left, b.top, b.right, b.bottom)
 }
@@ -554,6 +600,30 @@ fn dimensions(area: RECT) -> io::Result<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skipped_present_outcome_does_not_invoke_on_presented_callback() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let cb_calls = Arc::clone(&calls);
+        let cb: Arc<dyn Fn(u64, Duration) + Send + Sync> = Arc::new(move |serial, dur| {
+            cb_calls.lock().unwrap().push((serial, dur));
+        });
+
+        assert!(!dispatch_present_outcome(
+            PresentOutcome::Skipped,
+            42,
+            Some(&cb)
+        ));
+        assert!(calls.lock().unwrap().is_empty());
+
+        let elapsed = Duration::from_millis(3);
+        assert!(dispatch_present_outcome(
+            PresentOutcome::Presented(elapsed),
+            43,
+            Some(&cb)
+        ));
+        assert_eq!(*calls.lock().unwrap(), vec![(43, elapsed)]);
+    }
 
     #[test]
     #[ignore = "requires a DXGI graphics adapter and a Win32 desktop"]

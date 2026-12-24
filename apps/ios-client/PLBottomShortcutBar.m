@@ -182,9 +182,19 @@ static NSString *const kPLBottomCustomShortcutsKey = @"piulink.stream.customShor
 }
 
 - (void)updateAppearance {
-    // Pearl Mist single-row frosted pill strip (matches Android & HarmonyOS)
-    _glassView.contentView.backgroundColor = [UIColor colorWithRed:0xF5/255.0 green:0xF7/255.0 blue:0xFB/255.0 alpha:PLMatteSolid() ? 0.98 : 0.95];
-    _glassView.layer.borderColor = [UIColor colorWithRed:0x0F/255.0 green:0x17/255.0 blue:0x2A/255.0 alpha:0.12].CGColor;
+    UIUserInterfaceStyle style = PLPreferredInterfaceStyle();
+    self.overrideUserInterfaceStyle = style;
+    BOOL isDark = style == UIUserInterfaceStyleDark ||
+        (style == UIUserInterfaceStyleUnspecified && self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    if (!PLMatteSolid()) {
+        _glassView.effect = [UIBlurEffect effectWithStyle:isDark ? UIBlurEffectStyleSystemChromeMaterialDark : UIBlurEffectStyleSystemChromeMaterialLight];
+    }
+    _glassView.contentView.backgroundColor = isDark
+        ? [UIColor colorWithRed:0x18/255.0 green:0x1F/255.0 blue:0x2E/255.0 alpha:PLMatteSolid() ? 0.98 : 0.92]
+        : [UIColor colorWithRed:0xF5/255.0 green:0xF7/255.0 blue:0xFB/255.0 alpha:PLMatteSolid() ? 0.98 : 0.95];
+    _glassView.layer.borderColor = isDark
+        ? [UIColor colorWithRed:1.0 green:1.0 blue:1.0 alpha:0.14].CGColor
+        : [UIColor colorWithRed:0x0F/255.0 green:0x17/255.0 blue:0x2A/255.0 alpha:0.12].CGColor;
 }
 
 - (void)loadCustomShortcuts {
@@ -192,8 +202,13 @@ static NSString *const kPLBottomCustomShortcutsKey = @"piulink.stream.customShor
     NSArray *saved = [NSUserDefaults.standardUserDefaults arrayForKey:kPLBottomCustomShortcutsKey];
     if ([saved isKindOfClass:NSArray.class]) {
         for (id item in saved) {
-            if ([item isKindOfClass:NSDictionary.class] && [item[@"vk"] isKindOfClass:NSNumber.class]) {
-                [self.customShortcuts addObject:item];
+            if ([item isKindOfClass:NSDictionary.class] &&
+                [item[@"vk"] isKindOfClass:NSNumber.class] &&
+                [item[@"vk"] integerValue] > 0) {
+                NSMutableDictionary *copy = [item mutableCopy];
+                NSInteger rawMods = [item[@"mods"] isKindOfClass:NSNumber.class] ? [item[@"mods"] integerValue] : 0;
+                copy[@"mods"] = @(rawMods & 0x0F);
+                [self.customShortcuts addObject:copy];
             }
         }
     }
@@ -381,8 +396,12 @@ static NSString *const kPLBottomCustomShortcutsKey = @"piulink.stream.customShor
         preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:PLClientText(@"Cancel", @"取消") style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:PLClientText(@"Delete", @"删除") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-        if (idx < (NSInteger)self.customShortcuts.count) {
-            [self.customShortcuts removeObjectAtIndex:(NSUInteger)idx];
+        NSUInteger currentIdx = [self.customShortcuts indexOfObjectIdenticalTo:entry];
+        if (currentIdx == NSNotFound) {
+            currentIdx = [self.customShortcuts indexOfObject:entry];
+        }
+        if (currentIdx != NSNotFound) {
+            [self.customShortcuts removeObjectAtIndex:currentIdx];
             [self saveCustomShortcuts];
             [self reloadShortcuts];
         }

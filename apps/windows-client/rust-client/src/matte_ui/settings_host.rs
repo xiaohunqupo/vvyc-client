@@ -190,7 +190,6 @@ pub(super) fn render_host_settings_body(mut state: Signal<MatteUiState>) -> Elem
                                             disabled: busy || !host.installed,
                                             onclick: move |_| {
                                                 spawn_refresh_host_all(state);
-                                                announce(state, "已刷新本机被控服务与 UIPI 提权状态");
                                             },
                                             "刷新服务与提权状态"
                                         }
@@ -259,16 +258,16 @@ pub(super) fn render_host_settings_body(mut state: Signal<MatteUiState>) -> Elem
                                 state.write().host_engine_cfg.hevc_mode = from_select_value(e.value());
                             },
                             option { value: AUTO_SELECT_SENTINEL, selected: engine_cfg.hevc_mode.is_empty(), "自动" }
-                            option { value: "0", selected: engine_cfg.hevc_mode == "0", "0 · 禁用" }
-                            option { value: "1", selected: engine_cfg.hevc_mode == "1", "1 · 仅通告" }
-                            option { value: "2", selected: engine_cfg.hevc_mode == "2", "2 · 启用 (含 HDR)" }
-                            option { value: "3", selected: engine_cfg.hevc_mode == "3", "3 · 强制启用" }
+                            option { value: "0", selected: engine_cfg.hevc_mode == "0", "0 · 自动探测 (推荐)" }
+                            option { value: "1", selected: engine_cfg.hevc_mode == "1", "1 · 禁用" }
+                            option { value: "2", selected: engine_cfg.hevc_mode == "2", "2 · 启用 (仅 8-bit)" }
+                            option { value: "3", selected: engine_cfg.hevc_mode == "3", "3 · 启用 (含 10-bit / HDR)" }
                         }
                     }
                     label { class: "p-setting-row",
                         span {
                             "AV1 编码模式"
-                            small { "新一代高压缩率编码，需 GPU 硬件支持" }
+                            small { "新一代高压缩率编码，需 GPU 硬件支持；软件编码下启用 AV1 将使用高占用的实验性 CPU 路径" }
                         }
                         select {
                             class: "p-field",
@@ -278,10 +277,10 @@ pub(super) fn render_host_settings_body(mut state: Signal<MatteUiState>) -> Elem
                                 state.write().host_engine_cfg.av1_mode = from_select_value(e.value());
                             },
                             option { value: AUTO_SELECT_SENTINEL, selected: engine_cfg.av1_mode.is_empty(), "自动" }
-                            option { value: "0", selected: engine_cfg.av1_mode == "0", "0 · 禁用" }
-                            option { value: "1", selected: engine_cfg.av1_mode == "1", "1 · 仅通告" }
-                            option { value: "2", selected: engine_cfg.av1_mode == "2", "2 · 启用 (含 HDR)" }
-                            option { value: "3", selected: engine_cfg.av1_mode == "3", "3 · 强制启用" }
+                            option { value: "0", selected: engine_cfg.av1_mode == "0", "0 · 自动探测 (推荐)" }
+                            option { value: "1", selected: engine_cfg.av1_mode == "1", "1 · 禁用" }
+                            option { value: "2", selected: engine_cfg.av1_mode == "2", "2 · 启用 (仅 8-bit)" }
+                            option { value: "3", selected: engine_cfg.av1_mode == "3", "3 · 启用 (含 10-bit / HDR)" }
                         }
                     }
                                 div { class: "v6-field-block",
@@ -330,7 +329,7 @@ pub(super) fn render_host_settings_body(mut state: Signal<MatteUiState>) -> Elem
                             onchange: move |e| {
                                 state.write().host_engine_cfg.nvenc_preset = from_select_value(e.value());
                             },
-                            option { value: AUTO_SELECT_SENTINEL, selected: engine_cfg.nvenc_preset.is_empty(), "自动" }
+                            option { value: AUTO_SELECT_SENTINEL, selected: engine_cfg.nvenc_preset.is_empty(), "自动（默认 P2）" }
                             option { value: "1", selected: engine_cfg.nvenc_preset == "1", "P1 · 极速最低延迟" }
                             option { value: "2", selected: engine_cfg.nvenc_preset == "2", "P2 · 更快" }
                             option { value: "3", selected: engine_cfg.nvenc_preset == "3", "P3 · 快速" }
@@ -351,7 +350,7 @@ pub(super) fn render_host_settings_body(mut state: Signal<MatteUiState>) -> Elem
                             onchange: move |e| {
                                 state.write().host_engine_cfg.nvenc_twopass = from_select_value(e.value());
                             },
-                            option { value: AUTO_SELECT_SENTINEL, selected: engine_cfg.nvenc_twopass.is_empty(), "自动" }
+                            option { value: AUTO_SELECT_SENTINEL, selected: engine_cfg.nvenc_twopass.is_empty(), "自动（默认禁用）" }
                             option { value: "disabled", selected: engine_cfg.nvenc_twopass == "disabled", "禁用" }
                             option { value: "quarter_res", selected: engine_cfg.nvenc_twopass == "quarter_res", "四分之一分辨率 (推荐)" }
                             option { value: "full_res", selected: engine_cfg.nvenc_twopass == "full_res", "全分辨率" }
@@ -360,7 +359,7 @@ pub(super) fn render_host_settings_body(mut state: Signal<MatteUiState>) -> Elem
                     label { class: "p-setting-row",
                         span {
                             "NVENC 分片编码 (Split Encode)"
-                            small { "双 NVENC 芯片并行编码高分辨率画面" }
+                            small { "双 NVENC 芯片并行编码高分辨率画面（仅原生 DXGI NVENC 路径生效，FFmpeg 回退路径将忽略并告警）" }
                         }
                         select {
                             class: "p-field",
@@ -420,6 +419,8 @@ pub(super) fn render_host_settings_body(mut state: Signal<MatteUiState>) -> Elem
                             option { value: "ultralowlatency", selected: engine_cfg.amd_usage == "ultralowlatency", "超低延迟 (ultralowlatency)" }
                             option { value: "lowlatency", selected: engine_cfg.amd_usage == "lowlatency", "低延迟 (lowlatency)" }
                             option { value: "lowlatency_high_quality", selected: engine_cfg.amd_usage == "lowlatency_high_quality", "低延迟高画质" }
+                            option { value: "transcoding", selected: engine_cfg.amd_usage == "transcoding", "转码 (transcoding)" }
+                            option { value: "webcam", selected: engine_cfg.amd_usage == "webcam", "视频会议 (webcam)" }
                         }
                     }
                     label { class: "p-setting-row",
@@ -457,6 +458,8 @@ pub(super) fn render_host_settings_body(mut state: Signal<MatteUiState>) -> Elem
                             option { value: "fast", selected: engine_cfg.qsv_preset == "fast", "fast" }
                             option { value: "medium", selected: engine_cfg.qsv_preset == "medium", "medium" }
                             option { value: "slow", selected: engine_cfg.qsv_preset == "slow", "slow" }
+                            option { value: "slower", selected: engine_cfg.qsv_preset == "slower", "slower" }
+                            option { value: "veryslow", selected: engine_cfg.qsv_preset == "veryslow", "veryslow" }
                         }
                     }
                     label { class: "p-setting-row",
@@ -476,6 +479,9 @@ pub(super) fn render_host_settings_body(mut state: Signal<MatteUiState>) -> Elem
                             option { value: "faster", selected: engine_cfg.sw_preset == "faster", "faster" }
                             option { value: "fast", selected: engine_cfg.sw_preset == "fast", "fast" }
                             option { value: "medium", selected: engine_cfg.sw_preset == "medium", "medium" }
+                            option { value: "slow", selected: engine_cfg.sw_preset == "slow", "slow" }
+                            option { value: "slower", selected: engine_cfg.sw_preset == "slower", "slower" }
+                            option { value: "veryslow", selected: engine_cfg.sw_preset == "veryslow", "veryslow" }
                         }
                     }
                                 if !engine_err.is_empty() {
@@ -492,7 +498,7 @@ pub(super) fn render_host_settings_body(mut state: Signal<MatteUiState>) -> Elem
                                                 match settings::save_host_engine_config(&cfg) {
                                                     Ok(()) => {
                                                         state.write().host_engine_error.clear();
-                                                        announce(state, "编码配置已保存至 host.conf");
+                                                        announce(state, "编码配置已保存至 host.conf，重启串流引擎后生效");
                                                     }
                                                     Err(err) => {
                                                         state.write().host_engine_error = err.clone();
@@ -608,16 +614,43 @@ pub(super) fn spawn_host_action(
     });
 }
 
+pub(super) fn spawn_set_local_file_inbox(
+    mut state: Signal<MatteUiState>,
+    dir: String,
+    notice: &'static str,
+) {
+    let (exe, tx, pwd) = {
+        let s = state.read();
+        (
+            s.exe_path.clone(),
+            s.tx.clone(),
+            effective_host_action_password(&s),
+        )
+    };
+    state.write().local_host_busy = true;
+    std::thread::spawn(move || {
+        let stop = AtomicBool::new(false);
+        let pwd_opt = (!pwd.is_empty()).then_some(pwd.as_str());
+        let result = settings::set_local_file_inbox(&exe, &dir, pwd_opt, &stop);
+        let _ = tx.send(UiEvent::LocalHostSettingsUpdated {
+            kind: HostUpdateKind::General,
+            result,
+            notice,
+            clear_passwords: false,
+        });
+    });
+}
+
 pub(super) fn spawn_refresh_host_all(mut state: Signal<MatteUiState>) {
     let (exe, tx) = {
-        let s = state.read();
-        (s.exe_path.clone(), s.tx.clone())
-    };
-    {
         let mut s = state.write();
+        if s.local_host_busy {
+            return;
+        }
         s.local_host_busy = true;
         s.auth_devices_loading = true;
-    }
+        (s.exe_path.clone(), s.tx.clone())
+    };
     std::thread::spawn(move || {
         let stop = AtomicBool::new(false);
         let result = settings::run_local_host_action(&exe, "refreshStatus", None, &stop);

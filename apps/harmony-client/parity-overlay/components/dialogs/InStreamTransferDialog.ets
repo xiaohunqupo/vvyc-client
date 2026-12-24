@@ -11,8 +11,17 @@ import {
   TransferFileEntry,
   TransferRootEntry
 } from '../../service/HostCompanionService';
+import { PreferencesUtil } from '../../utils/PreferencesUtil';
+import { SettingsKeys } from '../../service/SettingsService';
 import { StringUtil } from '../../utils/StringUtil';
 import { ToastQueue } from '../../utils/ToastQueue';
+
+function isSensitiveClipboardText(text: string): boolean {
+  if (/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(text)) return true;
+  if (/^(ghp_|gho_|github_pat_|sk-[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16})/.test(text)) return true;
+  if (/^eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}$/.test(text)) return true;
+  return false;
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 0) return '0 B';
@@ -42,6 +51,7 @@ export struct InStreamTransferDialog {
   controller: CustomDialogController;
   host: string = '';
   companionPort: number = DEFAULT_COMPANION_PORT;
+  tunnelFilePort: number = 0;
   computerName: string = '目标主机';
   serverCert?: string = undefined;
   onDismiss: () => void = () => {};
@@ -58,16 +68,25 @@ export struct InStreamTransferDialog {
   @State private textToSend: string = '';
   @State private isSendingText: boolean = false;
   @State private isPickingFiles: boolean = false;
+  @State private isUploadingFiles: boolean = false;
+  @State private uploadProgressText: string = '';
+  @State private activeUploadTaskId: number = 0;
   @State private recentResults: string[] = [];
 
   private sessionId: string = StringUtil.generateUUID();
   private clipboardSeq: number = 1;
+  private uploadCancelled: boolean = false;
 
   aboutToAppear(): void {
     this.loadRoots().catch(() => {});
   }
 
   aboutToDisappear(): void {
+    if (this.activeUploadTaskId > 0) {
+      this.uploadCancelled = true;
+      HostCompanionService.cancelTransferUpload(this.activeUploadTaskId);
+      this.activeUploadTaskId = 0;
+    }
     this.onDismiss();
   }
 
@@ -147,7 +166,19 @@ export struct InStreamTransferDialog {
         // already exists
       }
       const safeName = sanitizeFileName(entry.name);
-      const destPath = `${downloadDir}/${safeName}`;
+      let destPath = `${downloadDir}/${safeName}`;
+      if (fileIo.accessSync(destPath)) {
+        const dotIdx = safeName.lastIndexOf('.');
+        const stem = dotIdx > 0 ? safeName.slice(0, dotIdx) : safeName;
+        const ext = dotIdx > 0 ? safeName.slice(dotIdx) : '';
+        for (let idx = 1; idx < 1000; idx++) {
+          const candidate = `${downloadDir}/${stem} (${idx})${ext}`;
+          if (!fileIo.accessSync(candidate)) {
+            destPath = candidate;
+            break;
+          }
+        }
+      }
       const result = await HostCompanionService.downloadTransferFile(
         this.host,
         this.companionPort,
@@ -184,6 +215,11 @@ export struct InStreamTransferDialog {
   private async sendText(): Promise<void> {
     const content = this.textToSend.trim();
     if (!content || this.isSendingText || !this.host) return;
+    const privacyFilter = await PreferencesUtil.get<boolean>(SettingsKeys.CLIPBOARD_PRIVACY_FILTER, true);
+    if (privacyFilter && isSensitiveClipboardText(content)) {
+      ToastQueue.show({ message: '已拦截疑似敏感密钥/令牌内容（可在设置中关闭剪贴板隐私过滤）', duration: 2400 });
+      return;
+    }
     this.isSendingText = true;
     try {
       const res = await HostCompanionService.syncClipboard(
@@ -209,36 +245,80 @@ export struct InStreamTransferDialog {
   }
 
   private async pickFilesToSend(): Promise<void> {
-    if (this.isPickingFiles) return;
+    if (this.isPickingFiles || this.isUploadingFiles) return;
+    if (!this.host) {
+      ToastQueue.show({ message: '当前会话缺少有效主机地址', duration: 2000 });
+      return;
+    }
     this.isPickingFiles = true;
     try {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const docPicker = new picker.DocumentViewPicker(ctx);
       const uris: string[] = await docPicker.select({ maxSelectNumber: 5 });
       if (!uris || uris.length === 0) return;
+
+      this.isUploadingFiles = true;
+      this.uploadCancelled = false;
+      let succeeded = 0;
+      let failed = 0;
       for (let i = 0; i < uris.length; i++) {
-        const name = extractNameFromUri(uris[i]);
-        let sizeText = '';
-        try {
-          const opened = fileIo.openSync(uris[i], fileIo.OpenMode.READ_ONLY);
-          try {
-            sizeText = formatBytes(fileIo.statSync(opened.fd).size);
-          } finally {
-            fileIo.closeSync(opened);
-          }
-        } catch (_e) {
-          sizeText = '未知大小';
+        if (this.uploadCancelled) {
+          break;
         }
-        this.pushResult(`上传未发送: ${name} (${sizeText}) · 暂未实现上传通道`);
+        const uri = uris[i];
+        const name = extractNameFromUri(uri);
+        const taskId = ((Date.now() + i) & 0x7fffffff) || 1;
+        this.activeUploadTaskId = taskId;
+        this.uploadProgressText = `正在上传 ${name} (${i + 1}/${uris.length})...`;
+        const res = await HostCompanionService.uploadTransferFile(
+          this.host,
+          this.companionPort,
+          uri,
+          name,
+          this.serverCert,
+          (sent: number, total: number) => {
+            if (total > 0) {
+              const pct = Math.min(100, Math.round((sent / total) * 100));
+              this.uploadProgressText = `上传中 ${name} (${pct}%)`;
+            } else {
+              this.uploadProgressText = `上传中 ${name} (${formatBytes(sent)})`;
+            }
+          },
+          this.tunnelFilePort,
+          taskId,
+          ctx.cacheDir
+        );
+        this.activeUploadTaskId = 0;
+        if (res.ok) {
+          succeeded++;
+          const sizeStr = formatBytes(res.size ?? 0);
+          this.pushResult(`已上传: ${res.fileName || name} (${sizeStr})`);
+        } else if (this.uploadCancelled) {
+          this.pushResult(`已取消上传: ${name}`);
+          break;
+        } else {
+          failed++;
+          const errText = res.error || '未知错误';
+          this.pushResult(`上传失败: ${name} (${errText})`);
+          ToastQueue.show({ message: `上传失败: ${name} - ${errText}`, duration: 2600 });
+        }
       }
-      ToastQueue.show({
-        message: `未发送 ${uris.length} 个文件：需完成文件上传传输通道后方可使用`,
-        duration: 3000
-      });
+      if (this.uploadCancelled) {
+        ToastQueue.show({ message: '已取消文件上传', duration: 1800 });
+      } else if (succeeded > 0 && failed === 0) {
+        ToastQueue.show({ message: `已成功上传 ${succeeded} 个文件`, duration: 2200 });
+      } else if (succeeded > 0 && failed > 0) {
+        ToastQueue.show({ message: `上传完成：成功 ${succeeded} 个，失败 ${failed} 个`, duration: 2600 });
+      } else if (failed > 0) {
+        ToastQueue.show({ message: `${failed} 个文件上传失败`, duration: 2600 });
+      }
     } catch (err) {
-      ToastQueue.show({ message: `选择文件失败: ${(err as Error).message}`, duration: 2000 });
+      ToastQueue.show({ message: `选择或上传文件失败: ${(err as Error).message}`, duration: 2200 });
     } finally {
       this.isPickingFiles = false;
+      this.isUploadingFiles = false;
+      this.activeUploadTaskId = 0;
+      this.uploadProgressText = '';
     }
   }
 
@@ -441,6 +521,29 @@ export struct InStreamTransferDialog {
               this.textToSend = val;
             })
 
+          if (this.uploadProgressText) {
+            Row({ space: 8 }) {
+              Text(this.uploadProgressText)
+                .fontSize(12)
+                .fontColor('#63DFB6')
+                .layoutWeight(1)
+              if (this.isUploadingFiles && this.activeUploadTaskId > 0) {
+                Button('取消')
+                  .height(26)
+                  .fontSize(11)
+                  .fontColor('#FF949A')
+                  .backgroundColor('#47212C')
+                  .borderRadius(7)
+                  .padding({ left: 8, right: 8 })
+                  .onClick(() => {
+                    this.uploadCancelled = true;
+                    HostCompanionService.cancelTransferUpload(this.activeUploadTaskId);
+                  })
+              }
+            }
+            .width('100%')
+          }
+
           Row({ space: 8 }) {
             Button(this.isSendingText ? '发送中...' : '发送文本到电脑')
               .layoutWeight(1)
@@ -453,14 +556,14 @@ export struct InStreamTransferDialog {
               .onClick(() => {
                 this.sendText().catch(() => {});
               })
-            Button(this.isPickingFiles ? '选择中...' : '选择文件上传')
+            Button(this.isUploadingFiles ? '上传中...' : '选择文件上传')
               .layoutWeight(1)
               .height(38)
               .fontSize(13)
-              .fontColor('#94B7FF')
-              .backgroundColor('#20365A')
+              .fontColor('#FFFFFF')
+              .backgroundColor('#138A68')
               .borderRadius(9)
-              .enabled(!this.isPickingFiles)
+              .enabled(!this.isPickingFiles && !this.isUploadingFiles && this.host.length > 0)
               .onClick(() => {
                 this.pickFilesToSend().catch(() => {});
               })

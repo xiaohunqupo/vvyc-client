@@ -1,21 +1,25 @@
 use super::approvals::{ApprovalDecision, PendingApprovalQueue};
 use super::auth::{authorize_http_route_with_transport, canonical_peer_ip};
 use super::lease::{
-    acquire_display_lease, release_display_lease, renew_display_lease, ActiveDisplayLease,
+    acquire_display_lease, release_display_lease, renew_display_lease, revoke_display_lease,
+    ActiveDisplayLease,
 };
+use super::sessions::{ActiveSessionGuard, SessionKind};
 use super::transport::{
     read_body_with_deadline, read_headers_with_deadline, write_http_json, CompanionIo,
 };
 use super::{
     CompanionServerConfig, DisplayRefresherCell, LeaseCell, LockStateProbeCell,
-    UnlockControllerCell, MAX_BODY_BYTES,
+    StreamDisconnectCell, UnlockControllerCell, MAX_BODY_BYTES,
 };
 use crate::auto_unlock::{is_screen_locked, is_valid_credential, trigger_unlock, AutoUnlockController};
 use crate::display::{
     build_companion_inventory, create_virtual_display, remove_virtual_display, validate_selection,
     virtual_display_status, DisplayRestoreJournal, LinuxDisplay,
 };
-use crate::host_state::{HostStateData, PairedDevice, FILE_TRANSFER_PORT};
+use crate::host_state::{
+    load_paired_fingerprints_from_file, HostStateData, PairedDevice, FILE_TRANSFER_PORT,
+};
 use crate::microphone::{
     LinuxMicrophoneOutput, LinuxMicrophoneSlotGuard, MicrophoneManager, MIC_PCM_FRAME_BYTES,
 };
@@ -99,6 +103,7 @@ pub fn handle_http_request(
     let lock_probe: LockStateProbeCell = Arc::new(RwLock::new(None));
     let unlock_ctrl: UnlockControllerCell =
         Arc::new(Mutex::new(AutoUnlockController::default()));
+    let stream_disconnect: StreamDisconnectCell = Arc::new(RwLock::new(None));
     handle_http_request_io(
         stream,
         first_byte,
@@ -111,6 +116,7 @@ pub fn handle_http_request(
         &refresher,
         &lock_probe,
         &unlock_ctrl,
+        &stream_disconnect,
         deadline,
         deadline,
     )
@@ -129,6 +135,7 @@ pub(super) fn handle_http_request_io<S: CompanionIo>(
     refresher: &DisplayRefresherCell,
     lock_probe: &LockStateProbeCell,
     unlock_ctrl: &UnlockControllerCell,
+    stream_disconnect: &StreamDisconnectCell,
     header_deadline: Instant,
     deadline: Instant,
 ) -> std::io::Result<()> {
@@ -292,6 +299,109 @@ pub(super) fn handle_http_request_io<S: CompanionIo>(
             let resp = serde_json::json!({ "pending": pending });
             write_http_json(stream, 200, "OK", &serde_json::to_vec(&resp).unwrap())?;
         }
+        ("POST", "/v1/sessions/disconnect") => {
+            let parsed = if body.is_empty() {
+                Ok(serde_json::json!({ "scope": "all" }))
+            } else {
+                serde_json::from_slice::<serde_json::Value>(&body)
+            };
+            match parsed {
+                Ok(val) => {
+                    let scope = val
+                        .get("scope")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("all")
+                        .trim();
+                    let peer_filter = if scope.eq_ignore_ascii_case("peer") {
+                        let fp = val
+                            .get("fingerprint")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let Some(fp) = fp else {
+                            let resp = serde_json::json!({ "error": "missing_fingerprint" });
+                            return write_http_json(
+                                stream,
+                                400,
+                                "Bad Request",
+                                &serde_json::to_vec(&resp).unwrap(),
+                            );
+                        };
+                        Some(fp.to_ascii_uppercase())
+                    } else if scope.eq_ignore_ascii_case("all") {
+                        None
+                    } else {
+                        let resp = serde_json::json!({ "error": "invalid_scope" });
+                        return write_http_json(
+                            stream,
+                            400,
+                            "Bad Request",
+                            &serde_json::to_vec(&resp).unwrap(),
+                        );
+                    };
+
+                    let filter_ref = peer_filter.as_deref();
+                    let lease_released = revoke_display_lease(leases, filter_ref);
+                    let mic_disconnected =
+                        super::sessions::disconnect_sessions(SessionKind::Microphone, filter_ref);
+                    if let Some(ref mic_path) = snapshot.microphone_state_path {
+                        if let Ok(mut mgr) = MicrophoneManager::open(mic_path.clone()) {
+                            let _ = mgr.revoke_leases(filter_ref);
+                        }
+                    }
+                    let files_disconnected =
+                        super::sessions::disconnect_sessions(SessionKind::FileTransfer, filter_ref);
+                    let terminal_disconnected = super::terminal::disconnect_sessions(filter_ref);
+
+                    if let Some(fp) = filter_ref {
+                        if let Ok(mut guard) = state.write() {
+                            guard
+                                .paired_fingerprints
+                                .retain(|existing| !existing.eq_ignore_ascii_case(fp));
+                        }
+                        approvals.deny_for_fingerprint(fp);
+                    } else {
+                        if let Some(ref hs_path) = snapshot.host_state_path {
+                            if let Ok(fps) = load_paired_fingerprints_from_file(hs_path) {
+                                if let Ok(mut guard) = state.write() {
+                                    guard.paired_fingerprints = fps;
+                                }
+                            }
+                        }
+                        approvals.deny_all();
+                    }
+
+                    let (has_stream_handler, stream_disconnected) = match stream_disconnect
+                        .read()
+                        .ok()
+                        .and_then(|g| g.clone())
+                    {
+                        Some(cb) => (true, cb(filter_ref)),
+                        None => (false, false),
+                    };
+                    let disconnected = !has_stream_handler || stream_disconnected;
+                    let resp = serde_json::json!({
+                        "ok": true,
+                        "disconnected": disconnected,
+                        "streamDisconnected": stream_disconnected,
+                        "microphoneDisconnected": mic_disconnected,
+                        "filesDisconnected": files_disconnected,
+                        "terminalDisconnected": terminal_disconnected,
+                        "leaseReleased": lease_released,
+                    });
+                    write_http_json(stream, 200, "OK", &serde_json::to_vec(&resp).unwrap())?;
+                }
+                Err(_) => {
+                    let resp = serde_json::json!({ "error": "invalid_request" });
+                    write_http_json(
+                        stream,
+                        400,
+                        "Bad Request",
+                        &serde_json::to_vec(&resp).unwrap(),
+                    )?;
+                }
+            }
+        }
         ("POST", "/v1/approvals/decide") => {
             match serde_json::from_slice::<serde_json::Value>(&body) {
                 Ok(val) => {
@@ -409,30 +519,41 @@ pub(super) fn handle_http_request_io<S: CompanionIo>(
             let parsed: Result<DisplaySelectionRequest, _> = serde_json::from_slice(&body);
             match parsed {
                 Ok(sel) => {
+                    let raw_json = serde_json::from_slice::<serde_json::Value>(&body).ok();
+                    let smart_super_screen = raw_json.as_ref().and_then(|v| {
+                        v.get("smartSuperScreen")
+                            .or_else(|| v.get("smart_super_screen"))
+                            .and_then(serde_json::Value::as_bool)
+                    });
+                    let explicit_device_id = sel
+                        .device_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
                     let displays =
                         refresh_displays_if_configured(state, refresher, &snapshot.displays);
-                    let target = displays
-                        .iter()
-                        .find(|d| {
-                            sel.device_id
-                                .as_deref()
-                                .map(|id| d.device_id == id)
-                                .unwrap_or(d.is_primary)
-                        })
-                        .or_else(|| displays.first())
-                        .cloned();
+                    let target = if let Some(id) = explicit_device_id {
+                        displays.iter().find(|d| d.device_id == id)
+                    } else if smart_super_screen == Some(true) {
+                        displays
+                            .iter()
+                            .find(|d| d.is_virtual)
+                            .or_else(|| displays.iter().find(|d| d.is_primary))
+                    } else {
+                        displays.iter().find(|d| d.is_primary)
+                    }
+                    .or_else(|| displays.first())
+                    .cloned();
                     match target {
                         Some(disp) if validate_selection(&disp, &sel).is_ok() => {
-                            let req_request_id = serde_json::from_slice::<serde_json::Value>(&body)
-                                .ok()
-                                .and_then(|v| {
-                                    v.get("requestId")
-                                        .or_else(|| v.get("request_id"))
-                                        .and_then(|id| id.as_str())
-                                        .map(str::trim)
-                                        .filter(|s| !s.is_empty())
-                                        .map(str::to_string)
-                                });
+                            let req_request_id = raw_json.as_ref().and_then(|v| {
+                                v.get("requestId")
+                                    .or_else(|| v.get("request_id"))
+                                    .and_then(|id| id.as_str())
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string)
+                            });
                             let mut journal_written = false;
                             let mut conflict = false;
                             let mut acquired_lease: Option<ActiveDisplayLease> = None;
@@ -481,6 +602,27 @@ pub(super) fn handle_http_request_io<S: CompanionIo>(
                                     "selectedDeviceId": disp.device_id,
                                     "journalWritten": journal_written,
                                 });
+                                if let Some(smart) = smart_super_screen {
+                                    resp["smartSuperScreen"] = serde_json::Value::Bool(smart);
+                                    resp["selectedIsVirtual"] =
+                                        serde_json::Value::Bool(disp.is_virtual);
+                                    if smart {
+                                        let fallback =
+                                            explicit_device_id.is_none() && !disp.is_virtual;
+                                        resp["virtualDisplayFallback"] =
+                                            serde_json::Value::Bool(fallback);
+                                        resp["displaySelectionMode"] = serde_json::Value::String(
+                                            if explicit_device_id.is_some() {
+                                                "explicit"
+                                            } else if disp.is_virtual {
+                                                "virtual"
+                                            } else {
+                                                "primary_fallback"
+                                            }
+                                            .to_string(),
+                                        );
+                                    }
+                                }
                                 if let Some(lease) = acquired_lease {
                                     resp["leaseId"] = serde_json::Value::String(lease.lease_id);
                                     resp["leaseGeneration"] =
@@ -942,7 +1084,7 @@ pub(super) fn handle_http_request_io<S: CompanionIo>(
             super::files::handle_list(stream, &body)?;
         }
         ("POST", "/v1/transfer/download") => {
-            super::files::handle_download(stream, &body)?;
+            super::files::handle_download(stream, &body, owner)?;
         }
         ("GET", "/v1/displays/clipboard") => {
             match super::clipboard::read_text() {
@@ -1269,20 +1411,52 @@ pub(super) fn handle_http_request_io<S: CompanionIo>(
             if stream.write_all(upgrade_resp.as_bytes()).is_err() || stream.flush().is_err() {
                 return Ok(());
             }
-            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let mic_session = ActiveSessionGuard::register(SessionKind::Microphone, owner);
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(250)));
             let mut frame = [0u8; MIC_PCM_FRAME_BYTES];
+            let mut filled = 0usize;
+            let mut last_rx = Instant::now();
             let mut frames_until_ack: u8 = 1;
-            while stream.read_exact(&mut frame).is_ok() {
-                if let Err(err) = output.write_frame(&frame) {
-                    eprintln!("[piulink-linux-host] virtual microphone write failed: {err}");
+            loop {
+                if mic_session.is_cancelled() {
                     break;
                 }
-                frames_until_ack -= 1;
-                if frames_until_ack == 0 {
-                    if stream.write_all(&[1u8]).is_err() || stream.flush().is_err() {
-                        break;
+                match stream.read(&mut frame[filled..]) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        filled += n;
+                        last_rx = Instant::now();
+                        if filled == MIC_PCM_FRAME_BYTES {
+                            filled = 0;
+                            if let Err(err) = output.write_frame(&frame) {
+                                eprintln!(
+                                    "[piulink-linux-host] virtual microphone write failed: {err}"
+                                );
+                                break;
+                            }
+                            frames_until_ack -= 1;
+                            if frames_until_ack == 0 {
+                                if stream.write_all(&[1u8]).is_err() || stream.flush().is_err() {
+                                    break;
+                                }
+                                frames_until_ack = 5;
+                            }
+                        }
                     }
-                    frames_until_ack = 5;
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        if mic_session.is_cancelled()
+                            || last_rx.elapsed() >= std::time::Duration::from_secs(5)
+                        {
+                            break;
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
                 }
             }
         }
@@ -1379,7 +1553,7 @@ pub(super) fn handle_http_request_io<S: CompanionIo>(
             }
         }
         ("GET", p) | ("POST", p) | ("DELETE", p) if p.starts_with("/v1/terminal") => {
-            super::terminal::handle_terminal_http(stream, method, p, &body)?;
+            super::terminal::handle_terminal_http(stream, method, p, &body, owner)?;
         }
         _ => {
             let resp = serde_json::json!({ "error": "not_found" });

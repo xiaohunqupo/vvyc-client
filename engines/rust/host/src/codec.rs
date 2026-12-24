@@ -188,6 +188,11 @@ impl Backend {
                     };
                     command.args(["-multipass", value]);
                 }
+                if let Some(split) = options.nvenc.split {
+                    eprintln!(
+                        "WARN: codec: nvenc_split_encode={split} is not supported on the FFmpeg NVENC fallback path and will be ignored"
+                    );
+                }
                 match codec {
                     Codec::Avc => {
                         command.args(["-aud", "1", "-bsf:v", "filter_units=remove_types=12"])
@@ -321,7 +326,7 @@ impl Backend {
             Self::Software => {
                 command.args([
                     "-preset",
-                    "ultrafast",
+                    options.software_preset.unwrap_or("ultrafast"),
                     "-tune",
                     "zerolatency",
                     "-bufsize",
@@ -450,7 +455,9 @@ fn cache_entry_reusable(
         return false;
     }
     if factory_is_current {
-        return avc_supported || age < Duration::from_secs(8);
+        // Negative probe results only need periodic rechecks while the DXGI factory is unchanged;
+        // an 8s TTL caused /serverinfo health probes to block on ffmpeg/vendor re-probes (~800ms+).
+        return avc_supported || age < Duration::from_secs(60);
     }
     // Display topology shifts (e.g. activating a virtual display) invalidate IDXGIFactory1
     // without changing the physical GPU adapters that run the hardware encoder.
@@ -624,6 +631,13 @@ fn probe_backend(
     options: EncoderOptions,
     hardware_420: &mut [[bool; 2]; 3],
 ) -> Probe {
+    // Skip spawning probe child processes when the corresponding GPU vendor is absent.
+    match backend {
+        Backend::Nvenc if !adapter_present(0x10de) => return Probe::default(),
+        Backend::AmdVce if !adapter_present(0x1002) => return Probe::default(),
+        Backend::QuickSync if !adapter_present(0x8086) => return Probe::default(),
+        _ => {}
+    }
     let vendor = VendorFrames::for_backend(backend).filter(|input| adapter_present(input.vendor()));
     let amf_version = if backend == Backend::AmdVce { amf_runtime_version() } else { None };
     let native = |args: &[&str]| {
@@ -789,7 +803,53 @@ mod cache_tests {
         assert!(!cache_entry_reusable(opts, other, true, Duration::ZERO, false, &adapters_a, &adapters_a));
         assert!(!cache_entry_reusable(opts, opts, false, Duration::ZERO, false, &adapters_a, &adapters_a));
         assert!(cache_entry_reusable(opts, opts, false, Duration::from_secs(2), true, &adapters_a, &adapters_a));
-        assert!(!cache_entry_reusable(opts, opts, false, Duration::from_secs(10), true, &adapters_a, &adapters_a));
+        assert!(cache_entry_reusable(opts, opts, false, Duration::from_secs(10), true, &adapters_a, &adapters_a));
+        assert!(!cache_entry_reusable(opts, opts, false, Duration::from_secs(61), true, &adapters_a, &adapters_a));
+    }
+
+    #[test]
+    fn software_encoder_honors_sw_preset_for_avc_and_hevc() {
+        let configured = VideoSettings::read("encoder=software\nsw_preset=veryfast");
+        assert_eq!(configured.encoder_options.software_preset, Some("veryfast"));
+        for codec in [Codec::Avc, Codec::Hevc] {
+            let mut command = Command::new("ffmpeg");
+            assert!(Backend::Software.configure(
+                &mut command,
+                codec,
+                1920,
+                1080,
+                10_000,
+                60,
+                0,
+                configured.encoder_options,
+            ));
+            let args: Vec<String> = command
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let pos = args.iter().position(|a| a == "-preset").expect("preset arg");
+            assert_eq!(args[pos + 1], "veryfast");
+        }
+
+        let default_opts = VideoSettings::read("encoder=software").encoder_options;
+        assert_eq!(default_opts.software_preset, None);
+        let mut command = Command::new("ffmpeg");
+        assert!(Backend::Software.configure(
+            &mut command,
+            Codec::Avc,
+            1920,
+            1080,
+            10_000,
+            60,
+            0,
+            default_opts,
+        ));
+        let args: Vec<String> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let pos = args.iter().position(|a| a == "-preset").expect("preset arg");
+        assert_eq!(args[pos + 1], "ultrafast");
     }
 }
 

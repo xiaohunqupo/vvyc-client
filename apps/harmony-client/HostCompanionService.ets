@@ -6,6 +6,8 @@
  */
 
 import socket from '@ohos.net.socket';
+import { buffer } from '@kit.ArkTS';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { HttpClient, HttpClientConfig, HttpResponse } from '../utils/HttpClient';
 import { CryptoUtil } from '../utils/CryptoUtil';
@@ -14,6 +16,7 @@ import { PreferencesUtil } from '../utils/PreferencesUtil';
 import { StringUtil } from '../utils/StringUtil';
 import { Logger } from '../common/Logger';
 import { connectTcp } from './DeviceAccess';
+import { MoonBridge } from './streaming/MoonBridge';
 
 const TAG = 'HostCompanionService';
 export const DEFAULT_COMPANION_PORT = 48011;
@@ -106,6 +109,23 @@ export interface TransferDownloadResult {
   fileName?: string;
   destPath?: string;
   bytesWritten?: number;
+  error?: string;
+}
+
+export interface TransferUploadResult {
+  ok: boolean;
+  fileName?: string;
+  size?: number;
+  savedPath?: string;
+  statusCode?: number;
+  error?: string;
+}
+
+interface TransferUploadWireReply {
+  ok?: boolean;
+  fileName?: string;
+  size?: number;
+  savedPath?: string;
   error?: string;
 }
 
@@ -674,6 +694,7 @@ export class HostCompanionService {
             const lines = headerText.split('\r\n');
             const statusMatch = /^HTTP\/1\.[01]\s+(\d{3})/.exec(lines[0] || '');
             statusCode = statusMatch ? parseInt(statusMatch[1], 10) : 0;
+            let transferEncoding = '';
             for (let i = 1; i < lines.length; i++) {
               const colon = lines[i].indexOf(':');
               if (colon < 1) continue;
@@ -684,6 +705,8 @@ export class HostCompanionService {
                 if (!isNaN(parsedLen) && parsedLen >= 0) {
                   expectedLength = parsedLen;
                 }
+              } else if (k === 'transfer-encoding') {
+                transferEncoding = v.toLowerCase();
               } else if (k === 'x-file-name') {
                 try {
                   fileName = decodeURIComponent(v);
@@ -710,8 +733,13 @@ export class HostCompanionService {
               return;
             }
 
+            if (transferEncoding.includes('chunked')) {
+              finish('不支持分块传输编码 (Transfer-Encoding: chunked)');
+              return;
+            }
+
             outFile = fileIo.openSync(
-              destPath,
+              `${destPath}.part`,
               fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC
             );
             if (expectedLength === 0) {
@@ -784,9 +812,26 @@ export class HostCompanionService {
 
       await donePromise;
 
+      const tmpPath = `${destPath}.part`;
+      if (outFile) {
+        try {
+          fileIo.closeSync(outFile);
+        } catch (_e) {
+          // ignore
+        }
+        outFile = null;
+      }
+
       if (streamError) {
+        try {
+          fileIo.unlinkSync(tmpPath);
+        } catch (_e) {
+          // ignore
+        }
         return { ok: false, error: streamError };
       }
+
+      fileIo.renameSync(tmpPath, destPath);
       return {
         ok: true,
         fileName: fileName || remotePath.split(/[\\/]/).pop() || 'download.bin',
@@ -810,6 +855,175 @@ export class HostCompanionService {
         tls.close().catch(() => {});
       } else if (tcp) {
         tcp.close().catch(() => {});
+      }
+    }
+  }
+
+  static cancelTransferUpload(taskId: number): boolean {
+    if (taskId <= 0) {
+      return false;
+    }
+    return MoonBridge.mobileCancelSendFile(taskId);
+  }
+
+  static async uploadTransferFile(
+    host: string,
+    companionPort: number,
+    fileUri: string,
+    fileName: string,
+    serverCert?: string,
+    onProgress?: (sent: number, total: number) => void,
+    tunnelFilePort: number = 0,
+    taskId: number = 0,
+    cacheDir?: string
+  ): Promise<TransferUploadResult> {
+    if (!host || !host.trim()) {
+      return { ok: false, error: '缺少有效的主机地址' };
+    }
+    if (!fileUri || !fileUri.trim()) {
+      return { ok: false, error: '缺少待上传的文件 URI' };
+    }
+    const port = companionPort > 0 ? companionPort : DEFAULT_COMPANION_PORT;
+    const filesDir = PreferencesUtil.getFilesDir();
+    if (!filesDir) {
+      return { ok: false, error: '未找到客户端证书目录' };
+    }
+    const certPath = `${filesDir}/client_cert.pem`;
+    const keyPath = `${filesDir}/client_key.pem`;
+    const pinnedCert = HostCompanionService.normalizePinnedCert(serverCert);
+    if (!pinnedCert) {
+      return { ok: false, error: '缺少主机钉扎证书，已拒绝上传连接' };
+    }
+    try {
+      if (!fileIo.accessSync(certPath) || !fileIo.accessSync(keyPath)) {
+        return { ok: false, error: '缺少客户端证书或私钥，无法建立上传连接' };
+      }
+    } catch (_err) {
+      return { ok: false, error: '缺少客户端证书或私钥，无法建立上传连接' };
+    }
+
+    const safeFileName = (fileName || 'upload.bin').replace(/[\\/:*?"<>|]/g, '_').trim() || 'upload.bin';
+    const stageBaseDir = `${cacheDir || filesDir}/piulink_upload_tmp`;
+    let stagedPath = '';
+    let inFile: fileIo.File | undefined = undefined;
+    let outFile: fileIo.File | undefined = undefined;
+
+    try {
+      const readAllBytes = (path: string): Uint8Array => {
+        const st = fileIo.statSync(path);
+        const buf = new ArrayBuffer(st.size);
+        const f = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
+        try {
+          fileIo.readSync(f.fd, buf);
+        } finally {
+          fileIo.closeSync(f);
+        }
+        return new Uint8Array(buf);
+      };
+
+      const clientCertPem = readAllBytes(certPath);
+      const clientKeyPem = readAllBytes(keyPath);
+      const rawHostCert = buffer.from(pinnedCert, 'base64');
+      const hostCertDer = new Uint8Array(rawHostCert.buffer, rawHostCert.byteOffset, rawHostCert.length);
+
+      try {
+        fileIo.mkdirSync(stageBaseDir, true);
+      } catch (_mkdirErr) {
+        // already exists
+      }
+      stagedPath = `${stageBaseDir}/${Date.now()}_${Math.floor(Math.random() * 100000)}_${safeFileName}`;
+
+      inFile = fileIo.openSync(fileUri, fileIo.OpenMode.READ_ONLY);
+      const stat = fileIo.statSync(inFile.fd);
+      const totalSize = stat.size;
+      if (totalSize < 0) {
+        return { ok: false, error: '无法读取有效的本地文件大小' };
+      }
+
+      outFile = fileIo.openSync(
+        stagedPath,
+        fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC
+      );
+      if (totalSize > 0) {
+        const copyBuf = new ArrayBuffer(65536);
+        let copied = 0;
+        while (copied < totalSize) {
+          const readLen = fileIo.readSync(inFile.fd, copyBuf);
+          if (readLen <= 0) {
+            break;
+          }
+          const slice = readLen === copyBuf.byteLength ? copyBuf : copyBuf.slice(0, readLen);
+          fileIo.writeSync(outFile.fd, slice);
+          copied += readLen;
+        }
+        if (copied < totalSize) {
+          return { ok: false, error: `读取本地文件未完成 (${copied}/${totalSize})` };
+        }
+      }
+      fileIo.closeSync(outFile);
+      outFile = undefined;
+      fileIo.closeSync(inFile);
+      inFile = undefined;
+
+      const normalizedHost = host.trim().replace(/^\[/, '').replace(/\]$/, '');
+      const deviceName = deviceInfo.marketName || deviceInfo.productModel || 'HarmonyOS';
+      const nativeRes = await MoonBridge.mobileSendFile(
+        normalizedHost,
+        port,
+        tunnelFilePort > 0 ? tunnelFilePort : 0,
+        hostCertDer,
+        clientCertPem,
+        clientKeyPem,
+        deviceName,
+        stagedPath,
+        taskId > 0 ? taskId : 0,
+        onProgress
+      );
+
+      if (nativeRes.code === 0) {
+        return {
+          ok: true,
+          fileName: safeFileName,
+          size: totalSize,
+          statusCode: 200
+        };
+      }
+      if (nativeRes.code === -2) {
+        return {
+          ok: false,
+          error: nativeRes.error || '主机未确认保存，重试前请检查电脑的下载文件夹'
+        };
+      }
+      return {
+        ok: false,
+        error: nativeRes.error || '上传文件失败'
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: (err as Error).message || '上传失败'
+      };
+    } finally {
+      if (outFile) {
+        try {
+          fileIo.closeSync(outFile);
+        } catch (_e) {
+          // ignore
+        }
+      }
+      if (inFile) {
+        try {
+          fileIo.closeSync(inFile);
+        } catch (_e) {
+          // ignore
+        }
+      }
+      if (stagedPath) {
+        try {
+          fileIo.unlinkSync(stagedPath);
+        } catch (_e) {
+          // ignore
+        }
       }
     }
   }

@@ -65,24 +65,10 @@ fn save_custom_shortcuts(items: &[CustomShortcut]) -> Result<(), String> {
     let Some(path) = custom_shortcuts_path() else {
         return Err("无法定位本机配置目录。".into());
     };
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| format!("无法创建配置目录（{err}）。"))?;
-    }
     let body = serde_json::to_string_pretty(items)
         .map_err(|err| format!("无法编码快捷组合键（{err}）。"))?;
-    let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
-    if std::fs::write(&tmp, &body).is_ok() {
-        if std::fs::rename(&tmp, &path).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-            std::fs::write(&path, &body)
-                .map_err(|err| format!("无法保存快捷组合键（{err}）。"))?;
-        }
-    } else {
-        std::fs::write(&path, &body)
-            .map_err(|err| format!("无法保存快捷组合键（{err}）。"))?;
-    }
-    Ok(())
+    atomic_write_file(&path, body.as_bytes())
+        .map_err(|err| format!("无法保存快捷组合键（{err}）。"))
 }
 
 fn format_shortcut_combo(vk: u8, modifiers: u8) -> String {
@@ -182,7 +168,7 @@ pub(super) fn ClientStreamTab(mut state: Signal<MatteUiState>) -> Element {
                         if let Some(d) = dev {
                             div { class: "p-setting-row",
                                 span {
-                                    "当前配置设备：{d.name}（同时更新默认设置）"
+                                    "当前配置设备：{d.name}（独立配置，不影响其他设备或默认设置）"
                                     if let Some(active_disp) = display_caps.active_display.as_ref() {
                                         {
                                             let kind = if active_disp.is_virtual { "虚拟屏" } else { "物理屏" };
@@ -536,31 +522,48 @@ pub(super) fn ClientStreamTab(mut state: Signal<MatteUiState>) -> Element {
                 }
                 div { class: "sec-card",
                     div { class: "v6-card-rows",
-                        label { class: "p-setting-row",
-                            span { "高动态范围画面（HDR）" }
-                            input {
-                                class: "p-switch",
-                                r#type: "checkbox",
-                                checked: stgs.enable_hdr,
-                                onchange: move |e| {
-                                    state.write().draft_settings.enable_hdr = e.checked();
-                                    persist_draft_settings(state);
-                                },
-                            }
-                        }
-                        label { class: "p-setting-row",
-                            span {
-                                "4:4:4 色度采样"
-                                small { "Windows 支持原生 D3D11VA HEVC RExt 硬件解码，无需付费 HEVC 扩展" }
-                            }
-                            input {
-                                class: "p-switch",
-                                r#type: "checkbox",
-                                checked: stgs.extras.enable_yuv444,
-                                onchange: move |e| {
-                                    state.write().draft_settings.extras.enable_yuv444 = e.checked();
-                                    persist_draft_settings(state);
-                                },
+                        {
+                            let h264_selected = stgs.video_codec.eq_ignore_ascii_case("h.264")
+                                || stgs.video_codec.eq_ignore_ascii_case("h264");
+                            rsx! {
+                                label { class: "p-setting-row",
+                                    span {
+                                        "高动态范围画面（HDR）"
+                                        if h264_selected {
+                                            small { "当前视频编码为 H.264，不支持 HDR；请将视频编码切换为「自动」、HEVC 或 AV1。" }
+                                        }
+                                    }
+                                    input {
+                                        class: "p-switch",
+                                        r#type: "checkbox",
+                                        disabled: h264_selected,
+                                        checked: stgs.enable_hdr && !h264_selected,
+                                        onchange: move |e| {
+                                            state.write().draft_settings.enable_hdr = e.checked();
+                                            persist_draft_settings(state);
+                                        },
+                                    }
+                                }
+                                label { class: "p-setting-row",
+                                    span {
+                                        "4:4:4 色度采样"
+                                        if h264_selected {
+                                            small { "当前视频编码为 H.264，不支持 YUV 4:4:4；请将视频编码切换为「自动」、HEVC 或 AV1。" }
+                                        } else {
+                                            small { "Windows 支持原生 D3D11VA HEVC RExt 硬件解码，无需付费 HEVC 扩展" }
+                                        }
+                                    }
+                                    input {
+                                        class: "p-switch",
+                                        r#type: "checkbox",
+                                        disabled: h264_selected,
+                                        checked: stgs.extras.enable_yuv444 && !h264_selected,
+                                        onchange: move |e| {
+                                            state.write().draft_settings.extras.enable_yuv444 = e.checked();
+                                            persist_draft_settings(state);
+                                        },
+                                    }
+                                }
                             }
                         }
                         label { class: "p-setting-row",
@@ -639,9 +642,13 @@ pub(super) fn ClientStreamTab(mut state: Signal<MatteUiState>) -> Element {
                             input {
                                 class: "p-switch",
                                 r#type: "checkbox",
-                                checked: stgs.extras.show_performance_overlay,
+                                checked: stgs.extras.effective_hud_mode() != "off",
                                 onchange: move |e| {
-                                    state.write().draft_settings.extras.show_performance_overlay = e.checked();
+                                    state
+                                        .write()
+                                        .draft_settings
+                                        .extras
+                                        .set_performance_overlay_enabled(e.checked());
                                     persist_draft_settings(state);
                                 },
                             }
@@ -899,6 +906,28 @@ pub(super) fn ClientInputTab(mut state: Signal<MatteUiState>) -> Element {
                                 },
                             }
                         }
+                        div { class: "p-setting-row",
+                            span {
+                                "键盘按键重映射"
+                                small { "自定义串流时的键盘按键映射规则（独立窗口管理并保存）" }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "p-btn p-ghost v6-sm",
+                                "data-act": "open-key-mappings",
+                                onclick: move |_| {
+                                    spawn(async move {
+                                        let res = tokio::task::spawn_blocking(crate::stream::edit_key_mappings).await;
+                                        match res {
+                                            Ok(Ok(())) => {}
+                                            Ok(Err(err)) => announce(state, err),
+                                            Err(err) => announce(state, format!("无法打开按键映射窗口：{err}")),
+                                        }
+                                    });
+                                },
+                                "打开按键映射"
+                            }
+                        }
                     }
                 }
             }
@@ -1083,14 +1112,22 @@ pub(super) fn render_client_ports_and_rendezvous(mut state: Signal<MatteUiState>
                             checked: custom_port_enabled,
                             onchange: move |e| {
                                 let on = e.checked();
-                                let mut st = state.write();
-                                st.custom_port_enabled = on;
-                                st.custom_port_error.clear();
+                                let prev_input = {
+                                    let mut st = state.write();
+                                    let prev = st.custom_port_input.clone();
+                                    st.custom_port_enabled = on;
+                                    st.custom_port_error.clear();
+                                    if !on {
+                                        st.custom_port_input = crate::devices::DEFAULT_PORT.to_string();
+                                    }
+                                    prev
+                                };
                                 if !on {
-                                    st.custom_port_input = crate::devices::DEFAULT_PORT.to_string();
-                                    drop(st);
                                     if let Err(err) = crate::devices::set_custom_port(None) {
-                                        state.write().custom_port_error = err;
+                                        let mut st = state.write();
+                                        st.custom_port_enabled = true;
+                                        st.custom_port_input = prev_input;
+                                        st.custom_port_error = err;
                                     } else {
                                         announce(state, format!("已恢复默认连接端口 {}", crate::devices::DEFAULT_PORT));
                                     }

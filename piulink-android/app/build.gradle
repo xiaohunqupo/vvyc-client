@@ -36,8 +36,8 @@ android {
         minSdk 26
         targetSdk 36
 
-        versionName "0.7.2"
-        versionCode = 702
+        versionName "0.7.3"
+        versionCode = 703
         buildConfigField "String", "UPDATE_CHANNEL", project.hasProperty("piulinkAbi") ? '"android-arm64"' : '"android-client"'
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
 
@@ -258,6 +258,7 @@ def rustAndroid = tasks.register('buildPiuLinkRustCore', Exec) {
     inputs.file(rootProject.file('../Cargo.lock'))
     inputs.files(fileTree(rootProject.file('../crates/piulink-client-app')) { exclude 'target/**' })
     inputs.files(fileTree(new File(rustRoot, 'integration/android-core')) { exclude 'target/**' })
+    inputs.files(fileTree(new File(rustRoot, 'integration/android-host')) { exclude 'target/**' })
     inputs.files(fileTree(new File(rustRoot, 'integration/wire')) { exclude 'target/**' })
     inputs.files(fileTree(new File(rustRoot, 'client-core')) { exclude 'target/**' })
     inputs.files(fileTree(new File(rustRoot, 'client-engine')) { exclude 'target/**' })

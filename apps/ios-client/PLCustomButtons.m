@@ -1,4 +1,5 @@
 #import "PLCustomButtons.h"
+#import "PLGamepadLayout.h"
 #import "PLRightDock.h"
 
 static NSString *const PLCustomButtonsDefaultsKey = @"PiuLink.CustomScreenButtons.v1";
@@ -492,7 +493,9 @@ static const char PLCBModMeta  = 0x08;
                                ((p.model.modifiers & 4) ? PLCBModAlt   : 0) |
                                ((p.model.modifiers & 8) ? PLCBModMeta  : 0));
             if (mods != 0) {
-                if (pressed && strongSelf.onChordTap) {
+                if (strongSelf.onKeyEvent) {
+                    strongSelf.onKeyEvent((short)p.model.keyCode, mods, pressed);
+                } else if (pressed && strongSelf.onChordTap) {
                     strongSelf.onChordTap((short)p.model.keyCode, mods);
                 }
             } else if (strongSelf.onKeyEvent) {
@@ -685,13 +688,111 @@ static const char PLCBModMeta  = 0x08;
 }
 
 - (void)resetAllTapped {
-    [_models removeAllObjects];
-    [self saveModels];
-    [self rebuildPads];
+    if (_models.count == 0) return;
+    UIViewController *vc = self.presenter;
+    if (!vc) return;
+    while (vc.presentedViewController && !vc.presentedViewController.isBeingDismissed) {
+        vc = vc.presentedViewController;
+    }
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:@"清空自定义按键"
+        message:@"确定移除全部自定义屏幕按键吗？此操作不可撤销。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"清空" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [strongSelf->_models removeAllObjects];
+        [strongSelf saveModels];
+        [strongSelf rebuildPads];
+    }]];
+    [vc presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)doneEditingTapped {
     [self setEditing:NO animated:YES];
+}
+
+- (nullable NSString *)exportButtonsJSONString {
+    NSMutableArray *arr = [NSMutableArray arrayWithCapacity:_models.count];
+    for (PLCustomScreenButton *m in _models) {
+        [arr addObject:[m toDictionary]];
+    }
+    NSData *payloadData = [NSJSONSerialization dataWithJSONObject:arr options:0 error:nil];
+    if (!payloadData) return nil;
+    NSString *payloadStr = [[NSString alloc] initWithData:payloadData encoding:NSUTF8StringEncoding];
+    NSDictionary *envelope = @{
+        @"format": @"piulink-virtual-control-preset",
+        @"version": @(1),
+        @"kind": @"keys",
+        @"presets": @[@{@"name": @"当前布局", @"data": payloadStr ?: @"[]"}],
+    };
+    NSData *envData = [NSJSONSerialization dataWithJSONObject:envelope options:NSJSONWritingPrettyPrinted error:nil];
+    return envData ? [[NSString alloc] initWithData:envData encoding:NSUTF8StringEncoding] : nil;
+}
+
+- (BOOL)applyButtonsArrayJSONString:(NSString *)jsonString error:(NSError * _Nullable * _Nullable)error {
+    NSData *raw = [jsonString dataUsingEncoding:NSUTF8StringEncoding];
+    if (!raw) {
+        if (error) *error = [NSError errorWithDomain:@"PiuLink.CustomButtons" code:1 userInfo:@{NSLocalizedDescriptionKey: @"无效的按键 JSON"}];
+        return NO;
+    }
+    id parsed = [NSJSONSerialization JSONObjectWithData:raw options:0 error:error];
+    if (![parsed isKindOfClass:NSArray.class]) {
+        if (error && !*error) *error = [NSError errorWithDomain:@"PiuLink.CustomButtons" code:2 userInfo:@{NSLocalizedDescriptionKey: @"按键数据必须为数组"}];
+        return NO;
+    }
+    NSMutableArray<PLCustomScreenButton *> *next = [NSMutableArray array];
+    for (id obj in (NSArray *)parsed) {
+        PLCustomScreenButton *btn = [PLCustomScreenButton fromDictionary:obj];
+        if (btn) [next addObject:btn];
+    }
+    [self releaseAllKeys];
+    _models = next;
+    [self saveModels];
+    [self rebuildPads];
+    [self syncVisibility];
+    return YES;
+}
+
+- (BOOL)importButtonsJSONString:(NSString *)jsonString error:(NSError * _Nullable * _Nullable)error {
+    NSArray<PLVirtualControlPresetRecord *> *imported = [PLVirtualControlPresetStore importPresetsFromJSONString:jsonString forKind:PLVirtualControlKindKeys error:error];
+    if (imported.count == 0) {
+        return NO;
+    }
+    PLVirtualControlPresetRecord *first = imported.firstObject;
+    // Only mark active after applying succeeds so failed imports never switch active preset.
+    if (![self applyButtonsArrayJSONString:first.data error:error]) {
+        return NO;
+    }
+    [PLVirtualControlPresetStore setActivePresetId:first.presetId forKind:PLVirtualControlKindKeys];
+    return YES;
+}
+
+- (void)saveCurrentAsPresetNamed:(NSString *)name {
+    NSMutableArray *arr = [NSMutableArray arrayWithCapacity:_models.count];
+    for (PLCustomScreenButton *m in _models) {
+        [arr addObject:[m toDictionary]];
+    }
+    NSData *data = [NSJSONSerialization dataWithJSONObject:arr options:0 error:nil];
+    NSString *dataStr = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"[]";
+    PLVirtualControlPresetRecord *rec = [PLVirtualControlPresetStore addOrUpdatePresetWithName:name data:dataStr forKind:PLVirtualControlKindKeys];
+    [PLVirtualControlPresetStore setActivePresetId:rec.presetId forKind:PLVirtualControlKindKeys];
+}
+
+- (BOOL)applyPresetWithId:(NSString *)presetId {
+    if (presetId.length == 0) return NO;
+    for (PLVirtualControlPresetRecord *rec in [PLVirtualControlPresetStore presetsForKind:PLVirtualControlKindKeys]) {
+        if ([rec.presetId isEqualToString:presetId]) {
+            if ([self applyButtonsArrayJSONString:rec.data error:nil]) {
+                [PLVirtualControlPresetStore setActivePresetId:rec.presetId forKind:PLVirtualControlKindKeys];
+                return YES;
+            }
+            return NO;
+        }
+    }
+    return NO;
 }
 
 @end

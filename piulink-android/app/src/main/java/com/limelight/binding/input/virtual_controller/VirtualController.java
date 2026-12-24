@@ -27,6 +27,10 @@ public class VirtualController {
         void onMouseLookMove(short dx, short dy);
     }
 
+    public interface LayoutSavedListener {
+        void onLayoutSaved();
+    }
+
     public static class ControllerInputContext {
         public short inputMap = 0x0000;
         public byte leftTrigger = 0x00;
@@ -49,6 +53,7 @@ public class VirtualController {
     private final Context context;
     private final Handler handler;
     private MouseLookListener mouseLookListener;
+    private LayoutSavedListener layoutSavedListener;
     private boolean rightStickMouseLook;
 
     private final Runnable delayedRetransmitRunnable = new Runnable() {
@@ -207,6 +212,16 @@ public class VirtualController {
         }
     }
 
+    public void setLayoutSavedListener(LayoutSavedListener listener) {
+        this.layoutSavedListener = listener;
+    }
+
+    private void notifyLayoutSaved() {
+        if (layoutSavedListener != null) {
+            layoutSavedListener.onLayoutSaved();
+        }
+    }
+
     public void cycleConfigurationMode() {
         int messageRes;
 
@@ -220,6 +235,7 @@ public class VirtualController {
         } else {
             currentMode = ControllerMode.Active;
             VirtualControllerConfigurationLoader.saveProfile(VirtualController.this, context);
+            notifyLayoutSaved();
             messageRes = R.string.stream_osc_mode_saved;
         }
 
@@ -241,6 +257,7 @@ public class VirtualController {
         } else {
             currentMode = ControllerMode.Active;
             VirtualControllerConfigurationLoader.saveProfile(VirtualController.this, context);
+            notifyLayoutSaved();
             Toast.makeText(context, R.string.stream_osc_mode_saved, Toast.LENGTH_SHORT).show();
         }
         buttonConfigure.invalidate();
@@ -274,12 +291,31 @@ public class VirtualController {
         Toast.makeText(context, R.string.stream_osc_layout_reset, Toast.LENGTH_SHORT).show();
     }
 
+    public void applyLayoutPreset(int presetIndex) {
+        currentMode = ControllerMode.Active;
+        VirtualControllerConfigurationLoader.applyLayoutPreset(this, context, presetIndex);
+        show();
+    }
+
     Handler getHandler() {
         return handler;
     }
 
+    public void exitConfigurationMode() {
+        if (currentMode != ControllerMode.Active) {
+            currentMode = ControllerMode.Active;
+            if (buttonConfigure != null) {
+                buttonConfigure.invalidate();
+            }
+            for (VirtualControllerElement element : elements) {
+                element.invalidate();
+            }
+        }
+    }
+
     public void hide() {
         hidden = true;
+        exitConfigurationMode();
         resetInputState();
         for (VirtualControllerElement element : elements) {
             element.setVisibility(View.INVISIBLE);

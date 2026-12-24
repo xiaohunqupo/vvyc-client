@@ -199,10 +199,30 @@ pub(crate) fn is_excluded_apple_iface(name: &str) -> bool {
     lower.is_empty()
         || [
             "lo", "utun", "tun", "tap", "awdl", "llw", "anpi", "bridge", "vmenet", "vmnet",
-            "feth", "gif", "stf", "xhc", "ipsec", "ppp", "wg", "zt",
+            "feth", "gif", "stf", "xhc", "ipsec", "wg", "zt",
         ]
         .iter()
         .any(|prefix| lower.starts_with(prefix))
+}
+
+fn is_public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            !v4.is_private()
+                && !v4.is_loopback()
+                && !v4.is_link_local()
+                && !v4.is_broadcast()
+                && !v4.is_documentation()
+                && !v4.is_multicast()
+                && !v4.is_unspecified()
+                && !(o[0] == 100 && (64..=127).contains(&o[1]))
+                && !(o[0] == 198 && (o[1] == 18 || o[1] == 19))
+        }
+        std::net::IpAddr::V6(v6) => {
+            v6.to_ipv4_mapped().is_none() && (v6.segments()[0] & 0xe000) == 0x2000
+        }
+    }
 }
 
 fn detect_physical_default_interface() -> Option<String> {
@@ -226,7 +246,24 @@ fn detect_physical_default_interface() -> Option<String> {
     None
 }
 
+fn is_valid_rfc1123_hostname(host: &str) -> bool {
+    let trimmed = host.trim_end_matches('.');
+    if trimmed.is_empty() || trimmed.len() > 253 {
+        return false;
+    }
+    trimmed.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    })
+}
+
 fn resolve_ipv4_via_doh(iface: &str, host: &str) -> Option<String> {
+    if !is_valid_rfc1123_hostname(host) {
+        return None;
+    }
     let doh_url = format!("https://223.5.5.5/resolve?name={host}&type=A");
     let out = Command::new("/usr/bin/curl")
         .args([
@@ -591,7 +628,13 @@ fn parse_ifconfig_candidate_ips(text: &str) -> Vec<String> {
             continue;
         }
         if let Ok(ip) = token.parse::<std::net::IpAddr>() {
-            if is_candidate_ip(ip) {
+            let is_ppp = block.name.to_ascii_lowercase().starts_with("ppp");
+            let allowed = if is_ppp {
+                is_public_ip(ip)
+            } else {
+                is_candidate_ip(ip)
+            };
+            if allowed {
                 let s = ip.to_string();
                 if !block.addrs.contains(&s) {
                     block.addrs.push(s);
@@ -777,6 +820,36 @@ fn p2p_log(msg: &str) {
     }
 }
 
+struct ActiveDirectChild {
+    cert_fingerprint: String,
+    child: Child,
+    stdin: Option<ChildStdin>,
+}
+
+fn normalize_cert_fingerprint(cert: &str) -> String {
+    cert.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+fn evict_children_for_cert(active_children: &mut Vec<ActiveDirectChild>, cert_fp: &str) -> usize {
+    if cert_fp.is_empty() {
+        return 0;
+    }
+    let mut evicted = 0usize;
+    let mut kept = Vec::with_capacity(active_children.len());
+    for mut entry in active_children.drain(..) {
+        if entry.cert_fingerprint == cert_fp {
+            drop(entry.stdin.take());
+            let _ = entry.child.kill();
+            let _ = entry.child.wait();
+            evicted += 1;
+        } else {
+            kept.push(entry);
+        }
+    }
+    *active_children = kept;
+    evicted
+}
+
 fn run_loop(
     stop: Arc<AtomicBool>,
     service_base: String,
@@ -795,7 +868,7 @@ fn run_loop(
     let mut bypass_cache = DirectBypassCache::from_base_url(&base);
     let mut last_publish = Instant::now() - Duration::from_secs(60);
     let mut consecutive_failures: u32 = 0;
-    let mut active_children: Vec<(Child, Option<ChildStdin>)> = Vec::new();
+    let mut active_children: Vec<ActiveDirectChild> = Vec::new();
     let mut seen_offers: Vec<String> = Vec::new();
     p2p_log(&format!(
         "runner started server={base} host_id={host_id} direct_bin={}",
@@ -803,7 +876,7 @@ fn run_loop(
     ));
 
     while !stop.load(Ordering::Relaxed) {
-        active_children.retain_mut(|(child, _)| matches!(child.try_wait(), Ok(None)));
+        active_children.retain_mut(|entry| matches!(entry.child.try_wait(), Ok(None)));
 
         if last_publish.elapsed() >= Duration::from_secs(60) {
             let addresses = collect_local_candidate_ips();
@@ -863,7 +936,6 @@ fn run_loop(
                     && job.offer.time >= now - 65
                     && job.offer.time <= now + 45
                     && !seen_offers.contains(&job.offer.id)
-                    && active_children.len() < 4
                 {
                     if seen_offers.len() >= 128 {
                         seen_offers.remove(0);
@@ -877,6 +949,24 @@ fn run_loop(
                         p2p_log(&format!("rejected offer {}: signature verification failed", job.offer.id));
                         continue;
                     }
+                    // Evict any stale piulink-direct child belonging to the same client
+                    // certificate before checking capacity so retries from the same device
+                    // never exhaust all 4 slots and lock out the host with HTTP 429.
+                    let client_cert_fp = normalize_cert_fingerprint(&job.offer.cert);
+                    let evicted = evict_children_for_cert(&mut active_children, &client_cert_fp);
+                    if evicted > 0 {
+                        p2p_log(&format!(
+                            "evicted {evicted} stale piulink-direct child(ren) for same client cert before offer {}",
+                            job.offer.id
+                        ));
+                    }
+                    if active_children.len() >= 4 {
+                        p2p_log(&format!(
+                            "skipping offer {}: all 4 direct tunnel slots occupied by distinct clients",
+                            job.offer.id
+                        ));
+                        continue;
+                    }
                     p2p_log(&format!("received verified punch offer id={} server={base}", job.offer.id));
                     match (direct_bin.as_ref(), decrypt_offer_secret(&profile_dir, &job.offer.wrapped)) {
                         (Some(bin), Some(secret)) => {
@@ -887,7 +977,8 @@ fn run_loop(
                                 "role": "host",
                                 "clientId": "host",
                                 "privateCompanion": true,
-                                "tcpPorts": [48984, 48989, 49010, 48011],
+                                "reverseFileTransfer": true,
+                                "tcpPorts": [48984, 48989, 49010, 48011, 48012],
                                 "lease": {
                                     "serviceBase": base,
                                     "leaseId": job.offer.id,
@@ -924,7 +1015,11 @@ fn run_loop(
                                         });
                                     }
                                     p2p_log(&format!("spawned piulink-direct pid={} for offer {} server={base}", child.id(), job.offer.id));
-                                    active_children.push((child, stdin_keep));
+                                    active_children.push(ActiveDirectChild {
+                                        cert_fingerprint: client_cert_fp,
+                                        child,
+                                        stdin: stdin_keep,
+                                    });
                                 }
                                 Err(e) => {
                                     p2p_log(&format!("failed to spawn piulink-direct: {e}"));
@@ -950,10 +1045,10 @@ fn run_loop(
         }
     }
 
-    for (mut child, stdin_keep) in active_children {
-        drop(stdin_keep);
-        let _ = child.kill();
-        let _ = child.wait();
+    for mut entry in active_children {
+        drop(entry.stdin.take());
+        let _ = entry.child.kill();
+        let _ = entry.child.wait();
     }
     p2p_log(&format!("runner stopped server={base}"));
 }

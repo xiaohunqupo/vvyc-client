@@ -80,8 +80,8 @@ pub(super) fn render_script_core(
         rotateInvite: '轮换',
         disableInvite: '关闭',
         copy: '复制',
-        accessPasswordCard: '连接访问密码 (Windows/Android 对齐)',
-        accessPasswordHint: '远程设备首次连接通过 TCP 48011 Marker 0x01 证书+访问密码授权（已停用 4 位 PIN）。',
+        accessPasswordCard: '连接访问密码',
+        accessPasswordHint: '远程设备首次连接需验证证书与连接访问密码，或在主机端弹窗确认授权。',
         setPassword: '保存密码',
         clearPassword: '清除',
         authModalTitle: '主机连接授权',
@@ -186,8 +186,8 @@ pub(super) fn render_script_core(
         rotateInvite: 'Rotate',
         disableInvite: 'Disable',
         copy: 'Copy',
-        accessPasswordCard: 'Host Access Password (Windows/Android)',
-        accessPasswordHint: 'First-time device access uses TCP 48011 Marker 0x01 cert + access password (4-digit PIN disabled).',
+        accessPasswordCard: 'Host Access Password',
+        accessPasswordHint: 'First-time remote connections verify the device certificate and access password, or require approval on the host.',
         setPassword: 'Save Password',
         clearPassword: 'Clear',
         authModalTitle: 'Host Access Authorization',
@@ -350,13 +350,25 @@ pub(super) fn render_script_core(
 
     document.getElementById('btn-toggle-theme').addEventListener('click', async () => {{
       applyTheme(CURRENT_THEME === 'dark' ? 'light' : 'dark');
-      if (TOKEN) await api('ui-prefs', {{ theme: CURRENT_THEME, language: CURRENT_LANG }}).catch(() => {{}});
+      if (TOKEN) {{
+        try {{
+          await api('ui-prefs', {{ theme: CURRENT_THEME, language: CURRENT_LANG }});
+        }} catch (e) {{
+          toast((e && e.message) || 'Failed to save theme preference', true);
+        }}
+      }}
     }});
 
     document.getElementById('btn-toggle-lang').addEventListener('click', async () => {{
       CURRENT_LANG = CURRENT_LANG.startsWith('en') ? 'zh-CN' : 'en-US';
       applyI18n();
-      if (TOKEN) await api('ui-prefs', {{ theme: CURRENT_THEME, language: CURRENT_LANG }}).catch(() => {{}});
+      if (TOKEN) {{
+        try {{
+          await api('ui-prefs', {{ theme: CURRENT_THEME, language: CURRENT_LANG }});
+        }} catch (e) {{
+          toast((e && e.message) || 'Failed to save language preference', true);
+        }}
+      }}
     }});
 
     function closeAuthModal() {{
@@ -506,6 +518,11 @@ pub(super) fn render_script_core(
     async function refreshHosts() {{
       if (!TOKEN) return;
       HOSTS = await api('hosts');
+      const firstTimeBanner = document.getElementById('first-time-access');
+      if (firstTimeBanner) {{
+        const hasUnpaired = HOSTS.some(h => h.pairState !== 'paired');
+        firstTimeBanner.style.display = hasUnpaired ? '' : 'none';
+      }}
       const grid = document.getElementById('hosts-grid');
       const fileSel = document.getElementById('file-target-host');
       grid.innerHTML = '';
@@ -648,7 +665,11 @@ pub(super) fn render_script_core(
         chip.className = 'pl-badge ' + (s.running ? 'ok' : '');
         chip.innerHTML = `${{escapeHtml(s.title)}} (PID ${{Number(s.pid) || 0}}) <button class="pl-x" data-stop="${{escapeHtml(s.sessionId)}}">×</button>`;
         chip.querySelector('button').addEventListener('click', async () => {{
-          await api('stream/stop', {{ sessionId: s.sessionId }}).catch(() => {{}});
+          try {{
+            await api('stream/stop', {{ sessionId: s.sessionId }});
+          }} catch (e) {{
+            toast(e.message || 'Failed to stop stream', true);
+          }}
           await refreshSessions();
         }});
         wrap.appendChild(chip);
@@ -672,17 +693,19 @@ pub(super) fn render_script_core(
       return running ? running.sessionId : '';
     }}
 
-    async function sendStreamControl(payload, okMsg) {{
-      const sessionId = activeControlSessionId();
+    async function sendStreamControl(payload, okMsg, explicitSessionId) {{
+      const sessionId = explicitSessionId || activeControlSessionId();
       if (!sessionId) {{
         toast(CURRENT_LANG.startsWith('zh') ? '当前没有运行中的串流会话' : 'No active stream session', true);
-        return;
+        return false;
       }}
       try {{
         await api('stream/control', Object.assign({{ sessionId }}, payload));
         if (okMsg) toast(okMsg);
+        return true;
       }} catch (e) {{
         toast(e.message, true);
+        return false;
       }}
     }}
 
@@ -718,7 +741,13 @@ pub(super) fn render_script_core(
 
     async function refreshLocalHost() {{
       if (!TOKEN) return;
-      const st = await api('local-host/status').catch(e => ({{ error: e.message }}));
+      let st;
+      try {{
+        st = await api('local-host/status');
+      }} catch (e) {{
+        toast(e.message || 'Failed to load local host status', true);
+        return;
+      }}
       const badges = document.getElementById('lh-status-badges');
       const mode = (st.rawStatus && st.rawStatus.sessionMode) || 'unknown';
       badges.innerHTML = `
@@ -726,7 +755,7 @@ pub(super) fn render_script_core(
         <span class="pl-badge ${{st.serviceActive ? 'ok' : ''}}">systemd: ${{st.serviceActive ? 'Active' : 'Stopped'}}</span>
         <span class="pl-badge ${{st.companionReachable ? 'ok' : ''}}">Companion 48011: ${{st.companionReachable ? 'Online' : 'Offline'}}</span>
         <span class="pl-badge ok">Mode: ${{escapeHtml(mode)}}</span>
-        <span class="pl-badge ${{st.accessPasswordConfigured ? 'ok' : ''}}">Password: ${{st.accessPasswordConfigured ? 'Set' : 'Open'}}</span>
+        <span class="pl-badge ${{st.accessPasswordConfigured ? 'ok' : ''}}" data-lh-pw-badge="1">Password: ${{st.accessPasswordConfigured ? 'Set' : 'Open'}}</span>
       `;
       document.querySelectorAll('[data-lh-mode]').forEach(b => {{
         b.classList.toggle('p-primary', b.getAttribute('data-lh-mode') === mode);

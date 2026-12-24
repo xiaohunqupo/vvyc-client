@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     marker::PhantomData,
     mem::size_of,
     ptr::{null, null_mut},
@@ -64,26 +65,126 @@ pub(crate) fn wake() {
     }
 }
 
-// Win32 tracks this request on the thread that owns the capture loop.
+const DISPLAY_AWAKE_FLAGS: u32 = ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED;
+const DISPLAY_AWAKE_RELEASE_RETRIES: usize = 3;
+
+struct DisplayAwakeThreadState {
+    refs: Cell<usize>,
+    release_failed: Cell<bool>,
+}
+
+impl DisplayAwakeThreadState {
+    const fn new() -> Self {
+        Self {
+            refs: Cell::new(0),
+            release_failed: Cell::new(false),
+        }
+    }
+
+    fn has_pending_release_failure(&self) -> bool {
+        self.release_failed.get()
+    }
+}
+
+thread_local! {
+    static DISPLAY_AWAKE_STATE: DisplayAwakeThreadState = const { DisplayAwakeThreadState::new() };
+}
+
+fn acquire_display_awake_ref(
+    state: &DisplayAwakeThreadState,
+    mut set_state: impl FnMut(u32) -> u32,
+) -> bool {
+    if set_state(DISPLAY_AWAKE_FLAGS) == 0 {
+        return false;
+    }
+    state.refs.set(state.refs.get().saturating_add(1));
+    state.release_failed.set(false);
+    true
+}
+
+fn release_display_awake_ref(
+    state: &DisplayAwakeThreadState,
+    mut set_state: impl FnMut(u32) -> u32,
+) -> bool {
+    let prev = state.refs.get();
+    if prev == 0 {
+        if state.release_failed.get() {
+            return retry_pending_display_awake_release(state, set_state);
+        }
+        return true;
+    }
+    let next = prev - 1;
+    state.refs.set(next);
+    if next == 0 {
+        for _ in 0..DISPLAY_AWAKE_RELEASE_RETRIES {
+            if set_state(ES_CONTINUOUS) != 0 {
+                state.release_failed.set(false);
+                return true;
+            }
+        }
+        state.release_failed.set(true);
+        false
+    } else {
+        true
+    }
+}
+
+fn retry_pending_display_awake_release(
+    state: &DisplayAwakeThreadState,
+    mut set_state: impl FnMut(u32) -> u32,
+) -> bool {
+    if !state.release_failed.get() || state.refs.get() > 0 {
+        return true;
+    }
+    for _ in 0..DISPLAY_AWAKE_RELEASE_RETRIES {
+        if set_state(ES_CONTINUOUS) != 0 {
+            state.release_failed.set(false);
+            return true;
+        }
+    }
+    false
+}
+
+// Win32 tracks SetThreadExecutionState per-thread; ref-count on the owning
+// thread so nested guards never prematurely clear ES_CONTINUOUS.
 pub(crate) struct DisplayAwake(PhantomData<Rc<()>>);
 
 impl DisplayAwake {
     pub(crate) fn acquire() -> Option<Self> {
-        if unsafe {
-            SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
-        } == 0
-        {
+        let acquired = DISPLAY_AWAKE_STATE.with(|state| {
+            acquire_display_awake_ref(state, |flags| unsafe { SetThreadExecutionState(flags) })
+        });
+        if !acquired {
             eprintln!("Could not keep the capture display awake");
             return None;
         }
         Some(Self(PhantomData))
     }
+
+    #[allow(dead_code)]
+    pub(crate) fn has_pending_release_failure() -> bool {
+        DISPLAY_AWAKE_STATE.with(DisplayAwakeThreadState::has_pending_release_failure)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn retry_pending_release() -> bool {
+        DISPLAY_AWAKE_STATE.with(|state| {
+            retry_pending_display_awake_release(state, |flags| unsafe {
+                SetThreadExecutionState(flags)
+            })
+        })
+    }
 }
 
 impl Drop for DisplayAwake {
     fn drop(&mut self) {
-        if unsafe { SetThreadExecutionState(ES_CONTINUOUS) } == 0 {
-            eprintln!("Could not release the capture display power request");
+        let released = DISPLAY_AWAKE_STATE.with(|state| {
+            release_display_awake_ref(state, |flags| unsafe { SetThreadExecutionState(flags) })
+        });
+        if !released {
+            eprintln!(
+                "Could not release the capture display power request after {DISPLAY_AWAKE_RELEASE_RETRIES} attempts; pending release failure recorded on owning thread"
+            );
         }
     }
 }
@@ -612,6 +713,88 @@ mod tests {
             active: Some((0, dead_worker)),
         };
         assert!(!blanker.is_active());
+    }
+
+    #[test]
+    fn display_awake_refcount_keeps_es_continuous_until_last_guard_drops() {
+        let state = DisplayAwakeThreadState::new();
+        let mut calls = Vec::new();
+
+        assert!(acquire_display_awake_ref(&state, |f| {
+            calls.push(f);
+            1
+        }));
+        assert_eq!(state.refs.get(), 1);
+        assert!(!state.has_pending_release_failure());
+        assert_eq!(calls, vec![DISPLAY_AWAKE_FLAGS]);
+
+        // Nested acquire on the same thread refreshes and increments refcount.
+        assert!(acquire_display_awake_ref(&state, |f| {
+            calls.push(f);
+            1
+        }));
+        assert_eq!(state.refs.get(), 2);
+
+        // Failed acquire must not increment refcount.
+        assert!(!acquire_display_awake_ref(&state, |f| {
+            calls.push(f);
+            0
+        }));
+        assert_eq!(state.refs.get(), 2);
+
+        // Dropping inner guard must NOT clear ES_CONTINUOUS while outer is active.
+        let calls_before_inner_drop = calls.len();
+        assert!(release_display_awake_ref(&state, |f| {
+            calls.push(f);
+            1
+        }));
+        assert_eq!(state.refs.get(), 1);
+        assert_eq!(calls.len(), calls_before_inner_drop);
+
+        // Dropping final guard clears with ES_CONTINUOUS.
+        assert!(release_display_awake_ref(&state, |f| {
+            calls.push(f);
+            1
+        }));
+        assert_eq!(state.refs.get(), 0);
+        assert!(!state.has_pending_release_failure());
+        assert_eq!(calls.last().copied(), Some(ES_CONTINUOUS));
+    }
+
+    #[test]
+    fn display_awake_final_release_retries_and_preserves_recoverable_failure_state() {
+        let state = DisplayAwakeThreadState::new();
+
+        // Transient failure on first attempt succeeds on retry.
+        assert!(acquire_display_awake_ref(&state, |_| 1));
+        let mut attempts = 0usize;
+        assert!(release_display_awake_ref(&state, |flags| {
+            assert_eq!(flags, ES_CONTINUOUS);
+            attempts += 1;
+            if attempts < 2 { 0 } else { 1 }
+        }));
+        assert_eq!(attempts, 2);
+        assert_eq!(state.refs.get(), 0);
+        assert!(!state.has_pending_release_failure());
+
+        // Persistent failure exhausts retries, records release_failed, and remains recoverable on same thread.
+        assert!(acquire_display_awake_ref(&state, |_| 1));
+        let mut fail_attempts = 0usize;
+        assert!(!release_display_awake_ref(&state, |flags| {
+            assert_eq!(flags, ES_CONTINUOUS);
+            fail_attempts += 1;
+            0
+        }));
+        assert_eq!(fail_attempts, DISPLAY_AWAKE_RELEASE_RETRIES);
+        assert_eq!(state.refs.get(), 0);
+        assert!(state.has_pending_release_failure());
+
+        // Same-thread explicit recovery clears release_failed once SetThreadExecutionState succeeds.
+        assert!(retry_pending_display_awake_release(&state, |flags| {
+            assert_eq!(flags, ES_CONTINUOUS);
+            1
+        }));
+        assert!(!state.has_pending_release_failure());
     }
 
     #[test]

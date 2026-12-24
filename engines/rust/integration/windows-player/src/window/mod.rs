@@ -5,7 +5,9 @@ use crate::{
     pads::Pads,
     virtual_pad::VirtualPad,
 };
-use piulink_windows_player::{play, BitrateController, Input, VideoColor, VideoSurface};
+use piulink_windows_player::{
+    play, AutoBitratePreference, BitrateController, Input, VideoColor, VideoSurface,
+};
 use std::{
     io,
     os::windows::ffi::OsStrExt,
@@ -25,6 +27,7 @@ use windows_sys::Win32::{
 };
 
 mod config;
+mod drop_target;
 mod hooks;
 mod input;
 mod layout;
@@ -60,9 +63,12 @@ use wndproc::wndproc;
 const NEW_FRAME: u32 = WM_APP + 1;
 const SESSION_ENDED: u32 = WM_APP + 2;
 const STARTUP_PHASE: u32 = WM_APP + 3;
+const DROP_EVENT: u32 = WM_APP + 5;
 const SPINNER: usize = 1;
 const FINISH_FOR_RECONNECT: usize = 2;
 const GUIDE_HIDE: usize = 3;
+const AUTO_FIT_DEBOUNCE: usize = 4;
+const AUTO_FIT_DEBOUNCE_MS: u32 = 300;
 const GUIDE_DURATION_MS: u32 = 6000;
 const MOUSE_LEAVE: u32 = 0x02a3;
 
@@ -122,6 +128,7 @@ pub fn run() -> io::Result<()> {
     );
     let controls = state.controls.clone();
     let ceiling = controls.bitrate_ceiling as u32;
+    let _ole_guard = drop_target::OleGuard::initialize();
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let instance = GetModuleHandleW(null());
@@ -183,10 +190,19 @@ pub fn run() -> io::Result<()> {
         };
         state.chrome.replace(Some(std::rc::Rc::new(Chrome::new(window))));
         SetWindowLongPtrW(window, GWLP_USERDATA, (&*state as *const state::State) as isize);
+        if let Some(drop_rx) =
+            drop_target::register_drop_target(window, DROP_EVENT, state.controls.virtual_file_drag)
+        {
+            state.drop_receiver.replace(Some(drop_rx));
+        }
         Chrome::apply(window);
         start_wait_animation(window);
         ShowWindow(window, SW_SHOWNORMAL);
         UpdateWindow(window);
+        state
+            .controls
+            .focused
+            .store(GetForegroundWindow() == window, Ordering::Relaxed);
         let hdr_ready = if config.hdr {
             let frame = letterbox(
                 state.viewport(window),
@@ -248,12 +264,13 @@ pub fn run() -> io::Result<()> {
             mute_on_focus_loss: config.mute_on_focus_loss,
             hdr_ready,
             sequence: 0,
-            rate: BitrateController::new(
+            rate: BitrateController::new_with_preference(
                 config.auto_bitrate,
                 config.bitrate_kbps,
                 ceiling,
                 u32::from(config.fps),
                 config.hold_quality_on_loss,
+                AutoBitratePreference::from_str_loose(&config.auto_bitrate_preference),
             ),
             rate_started: Instant::now(),
             rate_sampled: Instant::now(),

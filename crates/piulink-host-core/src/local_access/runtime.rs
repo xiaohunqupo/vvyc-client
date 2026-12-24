@@ -31,9 +31,13 @@ pub struct HostRuntimeState {
     pub companion_listening: bool,
     pub file_transfer_listening: bool,
     pub active_stream_count: u32,
+    pub active_stream_fingerprints: Vec<String>,
     pub headless: bool,
     pub shutdown_requested: Arc<AtomicBool>,
     pub open_console_requested: Arc<AtomicBool>,
+    /// Callback invoked immediately when a peer's trust is revoked or removed (`Some(fp)`),
+    /// or when the host password is changed/cleared (`None`, meaning all peers).
+    pub on_session_revoked: Option<Arc<dyn Fn(Option<&str>) + Send + Sync>>,
 }
 
 impl HostRuntimeState {
@@ -105,9 +109,11 @@ impl HostRuntimeState {
             companion_listening: false,
             file_transfer_listening: false,
             active_stream_count: 0,
+            active_stream_fingerprints: Vec::new(),
             headless: true,
             shutdown_requested,
             open_console_requested: Arc::new(AtomicBool::new(false)),
+            on_session_revoked: None,
         }
     }
 
@@ -347,6 +353,7 @@ impl HostRuntimeState {
             mic_ready,
             mic_has_package: self.cached_vdev.mic_has_package,
             mic_status,
+            vigembus_installed: self.cached_vdev.vigembus_installed,
             tailscale_ready: self.cached_tailscale_ready,
             tailscale_ip: self.cached_tailscale_ip.clone(),
             ssh_running,
@@ -359,6 +366,7 @@ impl HostRuntimeState {
             stream_engine_issue,
             service_stopped,
             active_stream_count: self.active_stream_count,
+            active_stream_fingerprints: self.active_stream_fingerprints.clone(),
             companion_listening: self.companion_listening,
             file_transfer_listening: self.file_transfer_listening,
             file_inbox: self.preferences.file_inbox.clone(),

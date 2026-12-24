@@ -156,19 +156,11 @@ public static boolean isGlobalDefaultVirtualScreen(android.content.Context conte
 
     public static void setGlobalDefaultVirtualScreen(android.content.Context context, boolean enabled) {
         if (context == null) return;
+        // Persist only the global fallback default; preserve all explicit per-host
+        // display mode preferences stored in monitor_selection.
         android.preference.PreferenceManager.getDefaultSharedPreferences(context).edit()
                 .putBoolean(PREF_GLOBAL_DEFAULT_VIRTUAL_SCREEN, enabled)
                 .apply();
-        // Make the new global default take effect for all hosts; explicit per-host choices
-        // made later inside the stream still override it until this switch changes again.
-        SharedPreferences saved = context.getSharedPreferences(PREFERENCES, 0);
-        SharedPreferences.Editor editor = saved.edit();
-        for (String savedKey : new ArrayList<>(saved.getAll().keySet())) {
-            if (savedKey.endsWith(DISPLAY_MODE_SUFFIX) || savedKey.endsWith(PREFER_SUPER_SCREEN_SUFFIX)) {
-                editor.remove(savedKey);
-            }
-        }
-        editor.apply();
     }
 
     public static String getPreferredDisplayMode(android.content.Context context, String host) {
@@ -245,7 +237,8 @@ public static boolean isGlobalDefaultVirtualScreen(android.content.Context conte
                         (android.os.SystemClock.elapsedRealtime() - inventoryStarted) + " ms");
             }
             catch (Exception error) {
-                LimeLog.warning("Unable to load display inventory for launch from " + address + ": " +
+                LimeLog.warning("Unable to load display inventory for launch from " + address
+                        + " (companion 48011 — verify PiuLink.Host is running and reachable): " +
                         error.getClass().getSimpleName() + ": " + error.getMessage());
                 activity.runOnUiThread(() -> {
                     loading.dismiss();
@@ -1930,6 +1923,8 @@ public static boolean isGlobalDefaultVirtualScreen(android.content.Context conte
                     }
                 } else {
                     LimeLog.warning("Unable to prepare display: " + result.getMessage());
+                    com.limelight.DiagnosticReport.connection(activity, "host", "display", 0,
+                            result.getClass().getSimpleName(), result.getMessage());
                     ReminderPreferences.retryNotice(activity, R.string.monitor_prepare_failed_title,
                             R.string.monitor_prepare_failed_title, preparationError(activity, result),
                             result instanceof DisplayInventoryClient.StreamActiveException ?

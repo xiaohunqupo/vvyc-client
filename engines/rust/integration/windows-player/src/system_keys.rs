@@ -27,10 +27,11 @@ pub enum Policy {
 
 impl Policy {
     pub fn from_setting(setting: &str) -> Self {
-        match setting {
-            "never" => Self::Never,
+        match setting.trim().to_ascii_lowercase().as_str() {
+            "never" | "off" | "false" => Self::Never,
             "always" => Self::Always,
-            _ => Self::Fullscreen,
+            "fullscreen" | "" => Self::Fullscreen,
+            _ => Self::Never,
         }
     }
 
@@ -128,7 +129,16 @@ unsafe extern "system" fn shortcut(code: i32, wparam: WPARAM, lparam: LPARAM) ->
                     | u32::from(event.flags & LLKHF_EXTENDED != 0) << 24
                     | u32::from(alt) << 29
                     | u32::from(!down) << 31;
-                PostMessageW(window, SYSTEM_KEY, event.vkCode as usize, options as LPARAM) != 0
+                let posted = PostMessageW(
+                    window,
+                    SYSTEM_KEY,
+                    event.vkCode as usize,
+                    options as LPARAM,
+                ) != 0;
+                if !posted {
+                    *state = KeyState::default();
+                }
+                posted
             });
             if accepted {
                 return 1;

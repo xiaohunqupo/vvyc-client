@@ -342,12 +342,12 @@ struct PcListPageV2 {
         return;
       }
 
-      // 首次使用检查免责声明
+      // 首次冷启动不弹出壁纸免责声明，默认保持内置主题背景；
+      // 仅当用户在设置中主动确认免责声明后才加载在线壁纸。
       const disclaimerAccepted = await this.backgroundUtil.isDisclaimerAccepted();
       if (generation !== this.backgroundLoadGeneration) return;
       if (!disclaimerAccepted) {
-        // 显示免责声明弹窗
-        this.showBackgroundDisclaimerDialog();
+        this.setBackgroundImage('');
         return;
       }
 
@@ -436,9 +436,6 @@ struct PcListPageV2 {
       this.computerManager.startBackgroundScan();
 
       this.isInitializing = false;
-
-      // 首次安装检测：提示从备份恢复
-      this.checkFirstLaunchRestore();
 
       // 异步刷新状态
       this.computerManager.refreshAllComputers().then(() => {
@@ -569,6 +566,7 @@ struct PcListPageV2 {
   private async loadComputerPreferences(list: ObservableComputer[]): Promise<void> {
     try {
       this.preferSuperScreen = await PreferencesUtil.get<boolean>('piulink.smartDisplay', false);
+      AppStorage.setOrCreate<boolean>('smartDisplay', this.preferSuperScreen);
       let changed = false;
       for (const c of list) {
         const saved = await PreferencesUtil.get<string>(`piulink.remark.${c.uuid}`, '');
@@ -793,6 +791,22 @@ struct PcListPageV2 {
     .onShown(() => this.onPageShow())
     .onHidden(() => this.onPageHide())
     .onBackPressed(() => {
+      if (this.showPinDialog) {
+        this.showPinDialog = false;
+        return true;
+      }
+      if (this.showRemarkDialog) {
+        this.showRemarkDialog = false;
+        return true;
+      }
+      if (this.showAutoUnlockDialog) {
+        this.showAutoUnlockDialog = false;
+        return true;
+      }
+      if (this.showAboutDialog) {
+        this.showAboutDialog = false;
+        return true;
+      }
       // 根页面：返回键退到后台（router 时代首页按返回的系统默认行为，进程保活可秒恢复）
       if (AppNav.stack.size() <= 1) {
         this.moveSelfToBackground();
@@ -845,15 +859,15 @@ struct PcListPageV2 {
         .margin({ top: 6 })
         .padding({ left: AppSpacing.Large, right: AppSpacing.Large })
 
-      // 快速操作按钮
+      // 快速操作按钮：首屏直接突出「扫码连接」主按钮 + 「输入邀请链接或 IP」次按钮
       Row({ space: 12 }) {
         Button({ type: ButtonType.Normal }) {
           Row({ space: 8 }) {
-            Image($r('app.media.ic_refresh'))
+            Image($r('app.media.ic_scan'))
               .width(18)
               .height(18)
               .fillColor('#FFFFFF')
-            Text('刷新')
+            Text('扫码连接')
               .fontSize(14.5)
               .fontWeight(FontWeight.Medium)
               .fontColor('#FFFFFF')
@@ -863,8 +877,7 @@ struct PcListPageV2 {
         .padding({ left: 22, right: 22 })
         .borderRadius(12)
         .backgroundColor('#3261E7')
-        .enabled(!this.isScanning)
-        .onClick(() => this.refreshKnownHosts())
+        .onClick(() => this.scanAndImportKeys())
 
         Button({ type: ButtonType.Normal }) {
           Row({ space: 8 }) {
@@ -872,14 +885,14 @@ struct PcListPageV2 {
               .width(18)
               .height(18)
               .fillColor(this.cBlue())
-            Text('新连接')
+            Text('输入邀请/IP')
               .fontSize(14.5)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.cBlue())
           }
         }
         .height(44)
-        .padding({ left: 22, right: 22 })
+        .padding({ left: 20, right: 20 })
         .borderRadius(12)
         .backgroundColor(this.cPaper())
         .borderWidth(1)
@@ -887,6 +900,31 @@ struct PcListPageV2 {
         .onClick(() => AppNav.push('AddPcPageV2'))
       }
       .margin({ top: AppSpacing.XXLarge })
+
+      // 底部轻量化文字链入口：刷新局域网 & 从备份文件恢复设置（替代冷启动阻断弹窗）
+      Row({ space: 18 }) {
+        Text(this.isScanning ? '正在刷新局域网...' : '刷新局域网')
+          .fontSize(13)
+          .fontColor(this.cBlue())
+          .opacity(this.isScanning ? 0.5 : 1)
+          .onClick(() => {
+            if (!this.isScanning) {
+              this.refreshKnownHosts();
+            }
+          })
+
+        Text('·')
+          .fontSize(13)
+          .fontColor(this.cMute())
+
+        Text('从备份文件恢复设置')
+          .fontSize(13)
+          .fontColor(this.cSub())
+          .onClick(async () => {
+            await SettingsBackupService.importFromFile();
+          })
+      }
+      .margin({ top: 18 })
     }
     .width('100%')
     .padding({ top: AppSpacing.Large, bottom: AppSpacing.Large })
@@ -1446,9 +1484,10 @@ struct PcListPageV2 {
     this.autoUnlockBusy = false;
     try {
       const context = UI.get().getHostContext() as common.UIAbilityContext;
-      this.autoUnlockHasSaved = await AutoUnlockService.hasCredential(context, computer.uuid);
-      if (this.autoUnlockHasSaved) {
-        this.autoUnlockCredential = await AutoUnlockService.getCredential(context, computer.uuid);
+      const readRes = await AutoUnlockService.readCredentialResult(context, computer.uuid);
+      this.autoUnlockHasSaved = readRes.state === 'ok';
+      if (readRes.state === 'decrypt_error') {
+        ToastQueue.show({ message: '已保存的解锁凭据无法解密，请重新输入并保存', duration: 2400 });
       }
     } catch (_e) {
       // 读取失败则以空表单打开
@@ -1608,7 +1647,10 @@ struct PcListPageV2 {
           .fontColor(this.cSub())
           .width('100%')
 
-        TextInput({ placeholder: '锁屏 PIN / 密码（留空保存将清除凭据）', text: this.autoUnlockCredential })
+        TextInput({
+          placeholder: this.autoUnlockHasSaved ? '已保存凭据（留空点击清除，或输入新凭据覆盖）' : '锁屏 PIN / 密码',
+          text: this.autoUnlockCredential
+        })
           .type(InputType.Password)
           .maxLength(128)
           .height(44)

@@ -58,6 +58,12 @@ pub struct PlayerConfig {
     pub hdr: bool,
     #[serde(default)]
     pub enable_yuv444: bool,
+    #[serde(default = "default_color_range")]
+    pub color_range: String,
+    #[serde(default)]
+    pub content_adaptive: bool,
+    #[serde(skip)]
+    pub content_adaptive_explicit: Option<bool>,
     #[serde(default)]
     pub show_performance_overlay: bool,
     #[serde(default)]
@@ -82,6 +88,22 @@ pub struct PlayerConfig {
     pub swap_gamepad_buttons: bool,
     #[serde(default)]
     pub audio_on_host: bool,
+    #[serde(default = "default_true")]
+    pub game_optimization: bool,
+    #[serde(default = "default_true")]
+    pub vsync: bool,
+    #[serde(default)]
+    pub frame_pacing: bool,
+    #[serde(default = "default_true")]
+    pub multi_controller: bool,
+    #[serde(default)]
+    pub mute_on_focus_loss: bool,
+    #[serde(default)]
+    pub background_gamepad: bool,
+    #[serde(default)]
+    pub quit_after: bool,
+    #[serde(default = "default_capture_system_keys")]
+    pub capture_system_keys: String,
     #[serde(default)]
     pub app_name: Option<String>,
     #[serde(default)]
@@ -108,6 +130,12 @@ fn default_audio_channels() -> u8 {
 }
 fn default_display_mode() -> String {
     "windowed".to_string()
+}
+fn default_color_range() -> String {
+    "auto".to_string()
+}
+fn default_capture_system_keys() -> String {
+    "never".to_string()
 }
 fn default_true() -> bool {
     true
@@ -143,6 +171,9 @@ impl Default for PlayerConfig {
             app_version: default_app_version(),
             hdr: false,
             enable_yuv444: false,
+            color_range: default_color_range(),
+            content_adaptive: false,
+            content_adaptive_explicit: None,
             show_performance_overlay: false,
             title: None,
             headless: false,
@@ -155,6 +186,14 @@ impl Default for PlayerConfig {
             keep_awake: true,
             swap_gamepad_buttons: false,
             audio_on_host: false,
+            game_optimization: true,
+            vsync: true,
+            frame_pacing: false,
+            multi_controller: true,
+            mute_on_focus_loss: false,
+            background_gamepad: false,
+            quit_after: false,
+            capture_system_keys: default_capture_system_keys(),
             app_name: None,
             session_id: None,
         }
@@ -300,6 +339,42 @@ impl PlayerConfig {
                 }
             }
         }
+        if self.color_range.trim().is_empty() || self.color_range.trim().eq_ignore_ascii_case("auto") {
+            if let Ok(env_range) = std::env::var("PIULINK_COLOR_RANGE") {
+                let normalized = env_range.trim().to_ascii_lowercase();
+                if matches!(normalized.as_str(), "auto" | "limited" | "full") {
+                    self.color_range = normalized;
+                }
+            }
+        } else {
+            let normalized = self.color_range.trim().to_ascii_lowercase();
+            if !matches!(normalized.as_str(), "auto" | "limited" | "full") {
+                return Err(format!(
+                    "invalid color_range '{}', expected auto|limited|full",
+                    self.color_range
+                ));
+            }
+            self.color_range = normalized;
+        }
+        match self.content_adaptive_explicit {
+            Some(explicit) => {
+                self.content_adaptive = explicit;
+            }
+            None if !self.content_adaptive => {
+                if let Ok(env_adapt) = std::env::var("PIULINK_CONTENT_ADAPTIVE") {
+                    let v = env_adapt.trim().to_ascii_lowercase();
+                    if matches!(v.as_str(), "1" | "true" | "yes" | "on") {
+                        self.content_adaptive = true;
+                    }
+                }
+            }
+            None => {}
+        }
+        let normalized_capture_keys = self.capture_system_keys.trim().to_ascii_lowercase();
+        self.capture_system_keys = match normalized_capture_keys.as_str() {
+            "fullscreen" | "always" | "never" => normalized_capture_keys,
+            _ => default_capture_system_keys(),
+        };
         Ok(())
     }
 
@@ -527,7 +602,10 @@ fn parse_stream_subcommand(args: &[String]) -> Result<CliAction, String> {
             }
             "--capture-system-keys" => {
                 i += 1;
-                let _ = args.get(i);
+                cfg.capture_system_keys = args
+                    .get(i)
+                    .ok_or("--capture-system-keys requires never|fullscreen|always")?
+                    .clone();
             }
             "--keep-awake" => cfg.keep_awake = true,
             "--no-keep-awake" => cfg.keep_awake = false,
@@ -561,21 +639,20 @@ fn parse_stream_subcommand(args: &[String]) -> Result<CliAction, String> {
                     args.get(i).ok_or("--ipc-socket requires a path")?,
                 ));
             }
-            // Known Moonlight compatibility toggles accepted silently
-            "--game-optimization"
-            | "--no-game-optimization"
-            | "--vsync"
-            | "--no-vsync"
-            | "--frame-pacing"
-            | "--no-frame-pacing"
-            | "--multi-controller"
-            | "--no-multi-controller"
-            | "--mute-on-focus-loss"
-            | "--no-mute-on-focus-loss"
-            | "--background-gamepad"
-            | "--no-background-gamepad"
-            | "--quit-after"
-            | "--no-quit-after" => {}
+            "--game-optimization" => cfg.game_optimization = true,
+            "--no-game-optimization" => cfg.game_optimization = false,
+            "--vsync" => cfg.vsync = true,
+            "--no-vsync" => cfg.vsync = false,
+            "--frame-pacing" => cfg.frame_pacing = true,
+            "--no-frame-pacing" => cfg.frame_pacing = false,
+            "--multi-controller" => cfg.multi_controller = true,
+            "--no-multi-controller" => cfg.multi_controller = false,
+            "--mute-on-focus-loss" => cfg.mute_on_focus_loss = true,
+            "--no-mute-on-focus-loss" => cfg.mute_on_focus_loss = false,
+            "--background-gamepad" => cfg.background_gamepad = true,
+            "--no-background-gamepad" => cfg.background_gamepad = false,
+            "--quit-after" => cfg.quit_after = true,
+            "--no-quit-after" => cfg.quit_after = false,
             other if !other.starts_with('-') => {
                 positionals.push(other.to_string());
             }
@@ -724,6 +801,42 @@ fn parse_direct_flags(args: &[String]) -> Result<CliAction, String> {
             "--relative-mouse" => cfg.desktop_mouse_mode = false,
             "--hdr" => cfg.hdr = true,
             "--yuv444" => cfg.enable_yuv444 = true,
+            "--color-range" => {
+                i += 1;
+                cfg.color_range = args
+                    .get(i)
+                    .ok_or("--color-range requires auto|limited|full")?
+                    .to_string();
+            }
+            "--content-adaptive" => {
+                cfg.content_adaptive = true;
+                cfg.content_adaptive_explicit = Some(true);
+            }
+            "--no-content-adaptive" => {
+                cfg.content_adaptive = false;
+                cfg.content_adaptive_explicit = Some(false);
+            }
+            "--game-optimization" => cfg.game_optimization = true,
+            "--no-game-optimization" => cfg.game_optimization = false,
+            "--vsync" => cfg.vsync = true,
+            "--no-vsync" => cfg.vsync = false,
+            "--frame-pacing" => cfg.frame_pacing = true,
+            "--no-frame-pacing" => cfg.frame_pacing = false,
+            "--multi-controller" => cfg.multi_controller = true,
+            "--no-multi-controller" => cfg.multi_controller = false,
+            "--mute-on-focus-loss" => cfg.mute_on_focus_loss = true,
+            "--no-mute-on-focus-loss" => cfg.mute_on_focus_loss = false,
+            "--background-gamepad" => cfg.background_gamepad = true,
+            "--no-background-gamepad" => cfg.background_gamepad = false,
+            "--quit-after" => cfg.quit_after = true,
+            "--no-quit-after" => cfg.quit_after = false,
+            "--capture-system-keys" => {
+                i += 1;
+                cfg.capture_system_keys = args
+                    .get(i)
+                    .ok_or("--capture-system-keys requires never|fullscreen|always")?
+                    .clone();
+            }
             "--stats-overlay" => cfg.show_performance_overlay = true,
             "--headless" | "--headless-smoke" => cfg.headless = true,
             "--headless-frames" => {
@@ -848,6 +961,14 @@ mod tests {
         assert!(cfg.enable_yuv444);
         assert!(cfg.swap_gamepad_buttons);
         assert!(cfg.desktop_mouse_mode);
+        assert!(cfg.game_optimization);
+        assert!(cfg.vsync);
+        assert!(!cfg.frame_pacing);
+        assert!(cfg.multi_controller);
+        assert!(!cfg.audio_on_host);
+        assert!(!cfg.mute_on_focus_loss);
+        assert!(!cfg.background_gamepad);
+        assert_eq!(cfg.capture_system_keys, "fullscreen");
     }
 
     #[test]

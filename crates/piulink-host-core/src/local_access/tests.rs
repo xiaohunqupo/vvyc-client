@@ -104,11 +104,33 @@ fn local_access_password_policy_only_blocks_public_invite_and_trusted_devices_wi
         let rep = rt.handle_request(req);
         assert!(rep.error.is_none(), "setHostPref({pref}) must succeed without password: {:?}", rep.error);
     }
-    for action in ["createVdd", "disableVdd", "installMic", "repairDesktop"] {
+    for action in ["createVdd", "repairDesktop"] {
         let mut req = WireRequest::simple("hostAction");
         req.action_name = Some(action.into());
         let rep = rt.handle_request(req);
         assert!(rep.error.is_none(), "hostAction({action}) must succeed without password: {:?}", rep.error);
+    }
+    for action in [
+        "disableVdd",
+        "wingetVdd",
+        "installMic",
+        "openSoundSettings",
+        "enableSsh",
+        "disableSsh",
+        "openWebAccess",
+    ] {
+        let mut req = WireRequest::simple("hostAction");
+        req.action_name = Some(action.into());
+        let rep = rt.handle_request(req);
+        assert!(
+            rep.error.is_some(),
+            "hostAction({action}) must fail honestly when allow_shell_launch=false"
+        );
+        assert_ne!(
+            rep.error.as_deref(),
+            Some("Host password is required for this operation."),
+            "hostAction({action}) must not fail with password error"
+        );
     }
     let mut pub_off = WireRequest::simple("setPublic");
     pub_off.public_enabled = Some(false);
@@ -277,6 +299,42 @@ fn open_file_name_buffer_parses_single_and_multi_selection_and_static_low_hz_per
     req.pref_value = Some(true);
     assert!(rt.handle_request(req).error.is_none());
     assert!(cfg.load_preferences().static_low_hz);
+    assert!(cfg.load_static_low_hz());
+
+    // #073: smartDisplay must NOT overwrite recoverWindows.
+    let mut rec_on = WireRequest::simple("setHostPref");
+    rec_on.pref_name = Some("recoverWindows".into());
+    rec_on.pref_value = Some(true);
+    assert!(rt.handle_request(rec_on).error.is_none());
+    let mut smart_off = WireRequest::simple("setHostPref");
+    smart_off.pref_name = Some("smartDisplay".into());
+    smart_off.pref_value = Some(false);
+    assert!(rt.handle_request(smart_off).error.is_none());
+    assert!(!cfg.load_smart_display());
+    assert!(cfg.load_recover_windows());
+
+    // #074: disableVdd under !allow_shell_launch must NOT clear exclusiveDisplay.
+    let mut excl_on = WireRequest::simple("setHostPref");
+    excl_on.pref_name = Some("exclusiveDisplay".into());
+    excl_on.pref_value = Some(true);
+    assert!(rt.handle_request(excl_on).error.is_none());
+    let mut dis_vdd = WireRequest::simple("hostAction");
+    dis_vdd.action_name = Some("disableVdd".into());
+    assert!(rt.handle_request(dis_vdd).error.is_some());
+    assert!(cfg.load_preferences().exclusive_display);
+
+    // #060: revealPassword must be refused while a remote stream is active.
+    let mut set_pwd = WireRequest::simple("setPassword");
+    set_pwd.new_password = Some("CorrectHorseBattery9!".into());
+    assert!(rt.handle_request(set_pwd).error.is_none());
+    rt.active_stream_count = 1;
+    let reveal = rt.handle_request(WireRequest::simple("revealPassword"));
+    assert!(
+        reveal.error.as_deref().is_some_and(|e| e.contains("active")),
+        "expected active stream refusal, got: {:?}",
+        reveal.error
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -320,5 +378,91 @@ fn local_access_server_returns_promptly_on_external_shutdown_without_workers() {
         .expect("serve_blocking must return promptly when stop flag is set without workers");
     assert!(res.is_ok(), "serve_blocking returned error: {res:?}");
     handle.join().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn revocation_commands_immediately_invalidate_active_sessions_and_rotate_transfer_token() {
+    let dir = std::env::temp_dir().join(format!("piulink-la-revoke-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = HostConfig::new(dir.clone());
+    let mut auth = DeviceAccessAuthority::open(dir.join("device-access.json")).unwrap();
+    let peer_fp = "AABBCCDD00112233445566778899AABBCCDDEEFF00112233445566778899AABB";
+    auth.register_device(peer_fp, "Phone", true).unwrap();
+    let rec = DisplayRecoveryJournal::new(dir.join("recovery.json"));
+    let mut rt = HostRuntimeState::new(cfg, auth, rec, Arc::new(AtomicBool::new(false)));
+
+    let initial_ft_token = rt.file_transfer.load_or_create().unwrap().token;
+    let events: Arc<std::sync::Mutex<Vec<Option<String>>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    rt.on_session_revoked = Some(Arc::new({
+        let events = events.clone();
+        move |fp| {
+            events.lock().unwrap().push(fp.map(ToOwned::to_owned));
+        }
+    }));
+
+    // 1. revokeDeviceTrust fires callback for that peer and clears active_stream_count.
+    rt.active_stream_count = 1;
+    let mut req = WireRequest::simple("revokeDeviceTrust");
+    req.device_fingerprint = Some(peer_fp.to_string());
+    assert!(rt.handle_request(req).error.is_none());
+    assert_eq!(rt.active_stream_count, 0);
+    assert_eq!(*events.lock().unwrap(), vec![Some(peer_fp.to_string())]);
+
+    // 2. removeDevice fires callback for that peer and clears active_stream_count.
+    rt.active_stream_count = 1;
+    let mut req = WireRequest::simple("removeDevice");
+    req.device_fingerprint = Some(peer_fp.to_string());
+    assert!(rt.handle_request(req).error.is_none());
+    assert_eq!(rt.active_stream_count, 0);
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec![Some(peer_fp.to_string()), Some(peer_fp.to_string())]
+    );
+
+    // 3. setPassword fires global revocation (None), clears active_stream_count, and rotates file transfer token.
+    rt.active_stream_count = 1;
+    let mut req = WireRequest::simple("setPassword");
+    req.new_password = Some("NewHostPass123!".to_string());
+    assert!(rt.handle_request(req).error.is_none());
+    assert_eq!(rt.active_stream_count, 0);
+    let token_after_set = rt.file_transfer.load_or_create().unwrap().token;
+    assert_ne!(token_after_set, initial_ft_token);
+    assert_eq!(events.lock().unwrap().last(), Some(&None));
+
+    // 4. clearPassword fires global revocation (None) and rotates file transfer token again.
+    rt.active_stream_count = 1;
+    let mut req = WireRequest::simple("clearPassword");
+    req.password = Some("NewHostPass123!".to_string());
+    assert!(rt.handle_request(req).error.is_none());
+    assert_eq!(rt.active_stream_count, 0);
+    let token_after_clear = rt.file_transfer.load_or_create().unwrap().token;
+    assert_ne!(token_after_clear, token_after_set);
+    assert_eq!(events.lock().unwrap().len(), 4);
+    assert_eq!(events.lock().unwrap().last(), Some(&None));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wire_state_exposes_vigembus_installed_in_json() {
+    let dir = std::env::temp_dir().join(format!("piulink-la-vigem-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = HostConfig::new(dir.clone());
+    let authority = DeviceAccessAuthority::open(dir.join("device-access.json")).unwrap();
+    let recovery = DisplayRecoveryJournal::new(dir.join("recovery.json"));
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut rt = HostRuntimeState::new(config, authority, recovery, stop);
+
+    let state_false = rt.snapshot_state(false, false, None, false);
+    let json_false = serde_json::to_value(&state_false).unwrap();
+    assert_eq!(json_false.get("vigembusInstalled"), Some(&serde_json::Value::Bool(false)));
+
+    rt.cached_vdev.vigembus_installed = true;
+    let state_true = rt.snapshot_state(false, false, None, false);
+    let json_true = serde_json::to_value(&state_true).unwrap();
+    assert_eq!(json_true.get("vigembusInstalled"), Some(&serde_json::Value::Bool(true)));
+
     let _ = std::fs::remove_dir_all(&dir);
 }
