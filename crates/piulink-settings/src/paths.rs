@@ -2,12 +2,12 @@
 //!
 //! Strictly separates:
 //! - User-mode Client settings (`settings.json`), writable by the interactive user:
-//!   - Windows: `%LOCALAPPDATA%\VVRemote\settings.json`
+//!   - Windows: `%LOCALAPPDATA%\vvyc\settings.json`
 //!   - macOS:   `~/Library/Application Support/PiuLink/settings.json`
 //!   - Linux:   `$XDG_CONFIG_HOME/piulink/settings.json` (fallback `~/.config/piulink/settings.json`)
 //!   - Mobile:  `<app_files_dir>/piulink/settings.json`
 //! - Admin / Service Host settings (`host-settings.json`), protected by SYSTEM/root ACLs:
-//!   - Windows: `%ProgramData%\VVRemote\\host-settings.json`
+//!   - Windows: `%ProgramData%\vvyc\\host-settings.json`
 //!   - macOS:   `/Library/Application Support/PiuLink/host-settings.json`
 //!   - Linux:   `/etc/piulink/host-settings.json`
 
@@ -112,7 +112,7 @@ pub fn ensure_distinct_privilege_boundary(client_path: &Path, host_path: &Path) 
 }
 
 /// Returns the canonical user-mode client settings path for the current platform:
-/// - Windows: `%LOCALAPPDATA%\VVRemote\settings.json`
+/// - Windows: `%LOCALAPPDATA%\vvyc\settings.json`
 /// - macOS:   `~/Library/Application Support/PiuLink/settings.json`
 /// - Linux:   `$XDG_CONFIG_HOME/piulink/settings.json` (or `$HOME/.config/piulink/settings.json`)
 pub fn default_client_settings_path() -> PathBuf {
@@ -120,21 +120,19 @@ pub fn default_client_settings_path() -> PathBuf {
     {
         if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
             if !local_app_data.trim().is_empty() {
-                return PathBuf::from(local_app_data)
-                    .join("VVRemote")
+                return crate::product::windows_product_dir(local_app_data)
                     .join(CLIENT_SETTINGS_FILENAME);
             }
         }
         if let Ok(profile) = std::env::var("USERPROFILE") {
             if !profile.trim().is_empty() {
-                return PathBuf::from(profile)
-                    .join("AppData")
-                    .join("Local")
-                    .join("VVRemote")
-                    .join(CLIENT_SETTINGS_FILENAME);
+                return crate::product::windows_product_dir(
+                    PathBuf::from(profile).join("AppData").join("Local"),
+                )
+                .join(CLIENT_SETTINGS_FILENAME);
             }
         }
-        PathBuf::from("VVRemote").join(CLIENT_SETTINGS_FILENAME)
+        PathBuf::from("vvyc").join(CLIENT_SETTINGS_FILENAME)
     }
 
     #[cfg(target_os = "macos")]
@@ -173,7 +171,7 @@ pub fn default_client_settings_path() -> PathBuf {
 }
 
 /// Returns the canonical admin/service host settings path for the current platform:
-/// - Windows: `%ProgramData%\VVRemote\\host-settings.json`
+/// - Windows: `%ProgramData%\vvyc\\host-settings.json`
 /// - macOS:   `/Library/Application Support/PiuLink/host-settings.json`
 /// - Linux:   `/etc/piulink/host-settings.json`
 pub fn default_service_host_settings_path() -> PathBuf {
@@ -181,14 +179,11 @@ pub fn default_service_host_settings_path() -> PathBuf {
     {
         if let Ok(program_data) = std::env::var("ProgramData") {
             if !program_data.trim().is_empty() {
-                return PathBuf::from(program_data)
-                    .join("VVRemote")
+                return crate::product::windows_product_dir(program_data)
                     .join(HOST_SETTINGS_FILENAME);
             }
         }
-        PathBuf::from(r"C:\ProgramData")
-            .join("VVRemote")
-            .join(HOST_SETTINGS_FILENAME)
+        crate::product::windows_product_dir(r"C:\ProgramData").join(HOST_SETTINGS_FILENAME)
     }
 
     #[cfg(target_os = "macos")]

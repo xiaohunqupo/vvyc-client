@@ -222,7 +222,7 @@ pub(super) struct NoticesPrefs {
 }
 
 fn notices_prefs_path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("VVRemote").join("notices-state.json"))
+    std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("vvyc").join("notices-state.json"))
 }
 
 pub(super) fn load_notices_prefs() -> NoticesPrefs {
@@ -315,6 +315,7 @@ pub(super) fn save_notices_prefs(prefs: &NoticesPrefs) {
 impl MatteUiState {
     pub(super) fn new(exe_path: PathBuf, tx: tokio_mpsc::UnboundedSender<UiEvent>, open_host_on_start: bool) -> Self {
         let installed = settings::local_host_installed(&exe_path);
+        let vdd = piulink_host_core::virtual_devices::inspect_vdd(None);
         let engine_cfg = settings::load_host_engine_config();
         let engine_fec_input = engine_cfg.fec_percentage.to_string();
         let engine_ping_input = engine_cfg.ping_timeout.to_string();
@@ -385,6 +386,8 @@ impl MatteUiState {
             local_host: LocalHostSummary {
                 installed,
                 host_port: crate::devices::DEFAULT_PORT,
+                vdd_installed: vdd.installed,
+                vdd_enabled: vdd.enabled,
                 ..LocalHostSummary::default()
             },
             local_host_gen: 0,

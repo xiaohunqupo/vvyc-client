@@ -49,19 +49,24 @@ void ApplyBundleWindowIcon(HWND hwnd) {
 }
 
 std::wstring RoleFolder(const std::wstring& root, const Role& role) {
-    return root + L"\\VVRemote " + role.package;
+    return root + L"\\vvyc " + role.package;
 }
 
 std::wstring InstalledRoleFolder(const Role& role) {
-    const auto key = std::wstring(role.package) == L"Host" ? std::wstring(L"Software\\VVRemote\\Host")
-                                                         : std::wstring(L"Software\\VVRemote\\Client");
-    wchar_t path[MAX_PATH]{};
-    DWORD bytes = sizeof(path);
-    if (RegGetValueW(HKEY_LOCAL_MACHINE, key.c_str(), L"InstallLocation", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
-                     nullptr, path, &bytes) == ERROR_SUCCESS) {
-        std::wstring folder(path);
-        while (!folder.empty() && folder.back() == L'\\') folder.pop_back();
-        if (!folder.empty()) return folder;
+    const bool host = std::wstring(role.package) == L"Host";
+    const wchar_t* keys[] = {
+        host ? L"Software\\vvyc\\Host" : L"Software\\vvyc\\Client",
+        host ? L"Software\\VVRemote\\Host" : L"Software\\VVRemote\\Client",
+    };
+    for (const auto* key : keys) {
+        wchar_t path[MAX_PATH]{};
+        DWORD bytes = sizeof(path);
+        if (RegGetValueW(HKEY_LOCAL_MACHINE, key, L"InstallLocation", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
+                         nullptr, path, &bytes) == ERROR_SUCCESS) {
+            std::wstring folder(path);
+            while (!folder.empty() && folder.back() == L'\\') folder.pop_back();
+            if (!folder.empty()) return folder;
+        }
     }
     return RoleFolder(defaultInstallFolder, role);
 }
@@ -97,7 +102,7 @@ bool ValidateInstallRoot(std::wstring& root, const Role& role) {
 }
 
 bool ConfirmDefaultFolder() {
-    const auto explanation = L"所选目录或其上级目录允许普通用户修改，无法安全安装。建议直接在目标盘新建专用目录（如 D:\\VVRemote），或改用默认安装位置：\n\n";
+    const auto explanation = L"所选目录或其上级目录允许普通用户修改，无法安全安装。建议直接在目标盘新建专用目录（如 D:\\vvyc），或改用默认安装位置：\n\n";
     const auto message = std::wstring(explanation) + defaultInstallFolder;
     return MessageBoxW(setupWindow, message.c_str(), L"VV远程",
                        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
@@ -139,7 +144,7 @@ void RemoveOwnedStartup() {
     HKEY key;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
                       0, KEY_QUERY_VALUE | KEY_SET_VALUE, &key) != ERROR_SUCCESS) return;
-    const wchar_t* valueNames[] = {L"VVRemote Host", L"VVRemoteHost", L"VVRemote"};
+    const wchar_t* valueNames[] = {L"vvyc-host", L"vvyc Host", L"vvycHost", L"vvyc", L"VVRemoteHost", L"VVRemote Host", L"VVRemote"};
     const auto hostQuoted = L"\"" + roles[0].path + L"\"";
     const auto clientQuoted = L"\"" + roles[1].path + L"\"";
     for (const wchar_t* valueName : valueNames) {
@@ -200,7 +205,7 @@ HRESULT DetectLocalHost() {
         const bool installedRust = GetFileAttributesW(rustService.c_str()) != INVALID_FILE_ATTRIBUTES;
         if (installedHost && (!rustHost || !installedRust)) {
             engine->Log(BOOTSTRAPPER_LOG_LEVEL_ERROR,
-                L"The legacy VVRemote Host and an independent Sunshine installation share a service name. The upgrade cannot safely remove the legacy Host.");
+                L"The legacy vvyc Host and an independent Sunshine installation share a service name. The upgrade cannot safely remove the legacy Host.");
             if (interactive) MessageBoxW(setupWindow,
                 L"旧版 VV远程被控端和独立 Sunshine 共用服务名。请先核对旧版服务归属，再升级，以免中断现有串流。",
                 L"VV远程", MB_OK | MB_ICONERROR);
@@ -514,7 +519,7 @@ extern "C" __declspec(dllexport) HRESULT WINAPI BAFunctionsCreate(const BA_FUNCT
     HRESULT hr = SHGetKnownFolderPath(FOLDERID_ProgramFilesX64, 0, nullptr, &folder);
     if (FAILED(hr)) return hr;
     try {
-        defaultInstallFolder = std::wstring(folder) + L"\\VVRemote";
+        defaultInstallFolder = std::wstring(folder) + L"\\vvyc";
         for (auto& role : roles) {
             const auto installed = InstalledRoleFolder(role);
             role.path = installed + L"\\" + role.executable;

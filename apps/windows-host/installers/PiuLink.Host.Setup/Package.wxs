@@ -1,9 +1,10 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:firewall="http://wixtoolset.org/schemas/v4/wxs/firewall"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
-  <Package Id="VVRemote.Host"
-           Name="VVRemote Host"
-           Manufacturer="VVRemote"
+  <Package Id="vvyc.Host"
+           Name="vvyc Host"
+           Manufacturer="vvyc"
+           UpgradeCode="{BB341A09-77A3-5ADD-BCD0-D8E80C544F7F}"
            Version="$(var.HostVersion)"
            Codepage="936" Language="2052"
            Scope="perMachine">
@@ -31,7 +32,7 @@
          native launcher in ShareTarget\ so the runtime is packaged once. -->
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" MaximumUncompressedMediaSize="1024" />
     <Property Id="INSTALLFOLDER" Secure="yes">
-      <RegistrySearch Id="PreviousHostInstallFolder" Root="HKLM" Key="Software\VVRemote\Host"
+      <RegistrySearch Id="PreviousHostInstallFolder" Root="HKLM" Key="Software\vvyc\Host"
                       Name="InstallLocation" Type="raw" Bitness="always64" />
     </Property>
     <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" Sequence="execute" />
@@ -54,7 +55,7 @@
     <Launch Condition="Installed OR NOT WIX_UPGRADE_DETECTED OR PIULINK_EXISTING_RUST_SERVICE OR PIULINK_PREVIOUS_RUST_SERVICE OR NOT PIULINK_EXISTING_SUNSHINE_SERVICE OR KnownLegacySunshineImages ~&gt;&lt; SunshineImage OR KnownLegacyEngineImages ~&gt;&lt; SunshineImage"
             Message="旧版 VV远程被控端和独立 Sunshine 共用服务名。请先核对旧版服务归属，再升级。" />
     <Property Id="PIULINK_HOST_TRAY_STARTUP_DEFAULT" Secure="yes">
-      <RegistrySearch Id="ExistingTrayStartupDefault" Root="HKLM" Key="Software\VVRemote\Host"
+      <RegistrySearch Id="ExistingTrayStartupDefault" Root="HKLM" Key="Software\vvyc\Host"
                       Name="TrayStartupDefault" Type="raw" Bitness="always64" />
     </Property>
     <?endif?>
@@ -134,31 +135,34 @@
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <?endif?>
     <CustomAction Id="CleanupLegacyPiuLinkServiceOnInstall" Directory="System64Folder"
-                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;$ip=(gp 'HKLM:\SYSTEM\CurrentControlSet\Services\SunshineService' -EA 0).ImagePath; if($ip){ $ip=[Environment]::ExpandEnvironmentVariables($ip.Trim()); $q=[char]34; if($ip.StartsWith($q)){ $exe=$ip.Substring(1).Split($q)[0] } elseif($ip -match '^(.+?\.exe)(?:\s|$)'){ $exe=$matches[1] } else { $exe=$ip }; $roots=@((Join-Path $env:ProgramFiles 'VVRemote\VVRemote Host')); $inst='[INSTALLFOLDER]'; if($inst){ $roots+=$inst }; $ok=$false; try{ $full=[IO.Path]::GetFullPath($exe); foreach($r in $roots){ if($r){ $prefix=[IO.Path]::GetFullPath($r).TrimEnd('\')+'\'; if($full.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)){ $ok=$true; break } } } }catch{}; if($ok){ sc.exe stop SunshineService | Out-Null; for($i=0; $i -lt 40; $i++){ $s=Get-Service SunshineService -EA 0; if(-not $s -or $s.Status -eq 'Stopped'){break}; Start-Sleep -Milliseconds 500 }; sc.exe delete SunshineService | Out-Null; for($i=0; $i -lt 20; $i++){ if(-not (Get-Service SunshineService -EA 0)){break}; Start-Sleep -Milliseconds 500 } } }&quot;"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;$ip=(gp 'HKLM:\SYSTEM\CurrentControlSet\Services\SunshineService' -EA 0).ImagePath; if($ip){ $ip=[Environment]::ExpandEnvironmentVariables($ip.Trim()); $q=[char]34; if($ip.StartsWith($q)){ $exe=$ip.Substring(1).Split($q)[0] } elseif($ip -match '^(.+?\.exe)(?:\s|$)'){ $exe=$matches[1] } else { $exe=$ip }; $roots=@((Join-Path $env:ProgramFiles 'vvyc\vvyc Host')); $inst='[INSTALLFOLDER]'; if($inst){ $roots+=$inst }; $ok=$false; try{ $full=[IO.Path]::GetFullPath($exe); foreach($r in $roots){ if($r){ $prefix=[IO.Path]::GetFullPath($r).TrimEnd('\')+'\'; if($full.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)){ $ok=$true; break } } } }catch{}; if($ok){ sc.exe stop SunshineService | Out-Null; for($i=0; $i -lt 40; $i++){ $s=Get-Service SunshineService -EA 0; if(-not $s -or $s.Status -eq 'Stopped'){break}; Start-Sleep -Milliseconds 500 }; sc.exe delete SunshineService | Out-Null; for($i=0; $i -lt 20; $i++){ if(-not (Get-Service SunshineService -EA 0)){break}; Start-Sleep -Milliseconds 500 } } }&quot;"
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="CleanupPiuLinkDisplayRecoveryOnUninstall" Directory="System64Folder"
-                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoP -W Hidden -C &quot;$r=Join-Path $env:LOCALAPPDATA 'VVRemote'; foreach($d in 'DisplayRecovery','RustAudioRecovery','TerminalHistory'){ri (Join-Path $r $d) -Rec -Fo -EA 0}; ri (Join-Path $r 'RustHost\*.log') -Fo -EA 0; if((Test-Path -LiteralPath $r) -and -not (gci -LiteralPath $r -Force -EA 0)){ri -LiteralPath $r -Fo -EA 0}&quot;"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoP -W Hidden -C &quot;$r=Join-Path $env:LOCALAPPDATA 'vvyc'; foreach($d in 'DisplayRecovery','RustAudioRecovery','TerminalHistory'){ri (Join-Path $r $d) -Rec -Fo -EA 0}; ri (Join-Path $r 'RustHost\*.log') -Fo -EA 0; if((Test-Path -LiteralPath $r) -and -not (gci -LiteralPath $r -Force -EA 0)){ri -LiteralPath $r -Fo -EA 0}&quot;"
                   Execute="deferred" Impersonate="yes" Return="ignore" />
     <CustomAction Id="CleanupPiuLinkHostUserDataOnUninstall" Directory="System64Folder"
-                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoP -W Hidden -C &quot;$r=Join-Path $env:LOCALAPPDATA 'VVRemote'; ri (Join-Path $r 'RustHost') -Rec -Fo -EA 0; if((Test-Path -LiteralPath $r) -and -not (gci -LiteralPath $r -Force -EA 0)){ri -LiteralPath $r -Fo -EA 0}&quot;"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoP -W Hidden -C &quot;$r=Join-Path $env:LOCALAPPDATA 'vvyc'; ri (Join-Path $r 'RustHost') -Rec -Fo -EA 0; if((Test-Path -LiteralPath $r) -and -not (gci -LiteralPath $r -Force -EA 0)){ri -LiteralPath $r -Fo -EA 0}&quot;"
                   Execute="deferred" Impersonate="yes" Return="ignore" />
     <CustomAction Id="StopPiuLinkHostBeforeInstall" Directory="System64Folder"
                   ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;foreach($svc in 'vvyc-host','VVRemoteStream'){ sc.exe stop $svc | Out-Null; for($i=0; $i -lt 20; $i++){ $s=Get-Service $svc -EA 0; if(-not $s -or $s.Status -eq 'Stopped'){break}; Start-Sleep -Milliseconds 500 } }; $raw='[INSTALLFOLDER]'; if($raw){ $dir=[IO.Path]::GetFullPath($raw).TrimEnd('\')+'\'; $names=@('vvyc-host','vvyc-stream-host','vvyc-stream-service','vvyc-web-host','vvyc-direct'); Get-Process -Name $names -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir,[StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue; for($i=0; $i -lt 15; $i++){ if(-not (Get-Process -Name $names -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir,[StringComparison]::OrdinalIgnoreCase) })){ break }; Start-Sleep -Milliseconds 200 } }&quot;"
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="RemovePreviousRustServiceOnInstall" Directory="System64Folder"
-                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;$ip=(gp 'HKLM:\SYSTEM\CurrentControlSet\Services\VVRemoteStream' -EA 0).ImagePath; if($ip){ $ip=[Environment]::ExpandEnvironmentVariables($ip.Trim()); $q=[char]34; if($ip.StartsWith($q)){ $exe=$ip.Substring(1).Split($q)[0] } elseif($ip -match '^(.+?\.exe)(?:\s|$)'){ $exe=$matches[1] } else { $exe=$ip }; $roots=@((Join-Path $env:ProgramFiles 'VVRemote\VVRemote Host')); $inst='[INSTALLFOLDER]'; if($inst){ $roots+=$inst }; $ok=$false; try{ $full=[IO.Path]::GetFullPath($exe); foreach($r in $roots){ if($r){ $prefix=[IO.Path]::GetFullPath($r).TrimEnd('\')+'\'; if($full.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)){ $ok=$true; break } } } }catch{}; if($ok){ sc.exe stop VVRemoteStream | Out-Null; sc.exe delete VVRemoteStream | Out-Null } }&quot;"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;$ip=(gp 'HKLM:\SYSTEM\CurrentControlSet\Services\VVRemoteStream' -EA 0).ImagePath; if($ip){ $ip=[Environment]::ExpandEnvironmentVariables($ip.Trim()); $q=[char]34; if($ip.StartsWith($q)){ $exe=$ip.Substring(1).Split($q)[0] } elseif($ip -match '^(.+?\.exe)(?:\s|$)'){ $exe=$matches[1] } else { $exe=$ip }; $roots=@((Join-Path $env:ProgramFiles 'vvyc\vvyc Host')); $inst='[INSTALLFOLDER]'; if($inst){ $roots+=$inst }; $ok=$false; try{ $full=[IO.Path]::GetFullPath($exe); foreach($r in $roots){ if($r){ $prefix=[IO.Path]::GetFullPath($r).TrimEnd('\')+'\'; if($full.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)){ $ok=$true; break } } } }catch{}; if($ok){ sc.exe stop VVRemoteStream | Out-Null; sc.exe delete VVRemoteStream | Out-Null } }&quot;"
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="StopPiuLinkHostOnUninstall" Directory="System64Folder"
                   ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;sc.exe failure vvyc-host reset= 0 actions= '' | Out-Null; sc.exe failureflag vvyc-host 0 | Out-Null; sc.exe stop vvyc-host | Out-Null; for($i=0; $i -lt 20; $i++){ $s=Get-Service vvyc-host -EA 0; if(-not $s -or $s.Status -eq 'Stopped'){break}; Start-Sleep -Milliseconds 500 }; $raw='[INSTALLFOLDER]'; if($raw){ $dir=[IO.Path]::GetFullPath($raw).TrimEnd('\')+'\'; $names=@('vvyc-host','vvyc-stream-host','vvyc-stream-service','vvyc-web-host','vvyc-direct'); Get-Process -Name $names -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir,[StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue; for($i=0; $i -lt 15; $i++){ if(-not (Get-Process -Name $names -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir,[StringComparison]::OrdinalIgnoreCase) })){ break }; Start-Sleep -Milliseconds 200 } }&quot;"
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="CleanupPiuLinkHostMachineStartupOnUninstall" Directory="System64Folder"
-                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;foreach($rk in 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'){ foreach($n in 'VVRemoteHost','VVRemote Host','VVRemote','VVRemote Client'){ Remove-ItemProperty -LiteralPath $rk -Name $n -ErrorAction SilentlyContinue } }; Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'VVRemote*' } | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue&quot;"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;foreach($rk in 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'){ foreach($n in 'vvyc-host','vvycHost','vvyc Host','vvyc','vvyc Client','VVRemoteHost','VVRemote Host','VVRemote','VVRemote Client'){ Remove-ItemProperty -LiteralPath $rk -Name $n -ErrorAction SilentlyContinue } }; Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'vvyc*' -or $_.TaskName -like 'VVRemote*' } | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue&quot;"
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="CleanupPiuLinkServiceResidualOnUninstall" Directory="System64Folder"
                   ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;sc.exe failure vvyc-host reset= 0 actions= '' | Out-Null; sc.exe failureflag vvyc-host 0 | Out-Null; sc.exe stop vvyc-host | Out-Null; sc.exe delete vvyc-host | Out-Null; $raw='[INSTALLFOLDER]'; if($raw){ $dir=[IO.Path]::GetFullPath($raw).TrimEnd('\')+'\'; $names=@('vvyc-host','vvyc-stream-host','vvyc-stream-service','vvyc-web-host','vvyc-direct'); Get-Process -Name $names -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir,[StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue }&quot;"
                   Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="CleanupLegacyVvRemoteHostOnUninstall" Directory="System64Folder"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoP -W Hidden -C &quot;ri HKLM:\Software\VVRemote\Host -Rec -Fo -EA 0; ri HKCU:\Software\VVRemote\Host -Rec -Fo -EA 0; ri 'HKLM:\Software\Classes\*\shell\VVRemote.Send' -Rec -Fo -EA 0&quot;"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="CleanupPiuLinkStartupOnUninstall" Directory="System64Folder"
-                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;foreach($n in 'VVRemoteHost','VVRemote Host','VVRemote','VVRemote Client'){Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name $n -ErrorAction SilentlyContinue}; Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'VVRemote*' } | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue&quot;"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;foreach($n in 'vvyc-host','vvycHost','vvyc Host','vvyc','vvyc Client','VVRemoteHost','VVRemote Host','VVRemote','VVRemote Client'){Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name $n -ErrorAction SilentlyContinue}; Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'vvyc*' -or $_.TaskName -like 'VVRemote*' } | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue&quot;"
                   Execute="deferred" Impersonate="yes" Return="ignore" />
     <InstallExecuteSequence>
       <Custom Action="StopPiuLinkHostBeforeInstall" Before="InstallFiles" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
@@ -210,6 +214,7 @@
       <Custom Action="StopPiuLinkHostOnUninstall" Before="RemoveFiles" Condition="Installed AND REMOVE=&quot;ALL&quot;" />
       <Custom Action="CleanupPiuLinkHostMachineStartupOnUninstall" Before="RemoveFiles" Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="CleanupPiuLinkStartupOnUninstall" Before="RemoveFiles" Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="CleanupLegacyVvRemoteHostOnUninstall" Before="InstallFinalize" Condition="NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="CleanupPiuLinkServiceResidualOnUninstall" Before="InstallFinalize" Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="CleanupLegacyPiuLinkServiceOnInstall" Before="InstallServices" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
       <Custom Action="CleanupPiuLinkDisplayRecoveryOnUninstall" Before="InstallFinalize" Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
@@ -217,14 +222,14 @@
     </InstallExecuteSequence>
 
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="CompanyFolder" Name="VVRemote">
-        <Directory Id="INSTALLFOLDER" Name="VVRemote Host">
+      <Directory Id="CompanyFolder" Name="vvyc">
+        <Directory Id="INSTALLFOLDER" Name="vvyc Host">
           <Component Id="HostInstallLocation" Guid="4D0F6123-8E57-404B-C294-5F1D3B7E0A46">
-            <RegistryValue Root="HKLM" Key="Software\VVRemote\Host" Name="InstallLocation"
+            <RegistryValue Root="HKLM" Key="Software\vvyc\Host" Name="InstallLocation"
                            Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
           </Component>
           <Component Id="HostSendToPhoneVerb" Guid="5E106234-9F68-415C-D3A5-602E4C8F1B57" Bitness="always64">
-            <RegistryKey Root="HKLM" Key="Software\Classes\*\shell\VVRemote.Send">
+            <RegistryKey Root="HKLM" Key="Software\Classes\*\shell\vvyc.Send">
               <RegistryValue Type="string" Value="发送到 VV远程 手机" />
               <RegistryValue Name="MultiSelectModel" Type="string" Value="Single" />
               <RegistryValue Name="Icon" Type="string" Value="[INSTALLFOLDER]vvyc-host.exe,0" />
@@ -235,7 +240,7 @@
           <!-- An absent HKCU Run entry was the old opt-out. Default on only for fresh installations. -->
           <Component Id="HostTrayStartupDefault" Guid="6F217345-A079-426D-E4B6-713F5D902C68"
                      Condition="(NOT Installed AND NOT WIX_UPGRADE_DETECTED) OR PIULINK_HOST_TRAY_STARTUP_DEFAULT">
-            <RegistryValue Root="HKLM" Key="Software\VVRemote\Host" Name="TrayStartupDefault"
+            <RegistryValue Root="HKLM" Key="Software\vvyc\Host" Name="TrayStartupDefault"
                            Type="integer" Value="1" KeyPath="yes" />
           </Component>
           <?endif?>
@@ -289,7 +294,7 @@
                                         Scope="any"
                                         IgnoreFailure="yes" />
             <RegistryValue Root="HKLM"
-                           Key="Software\VVRemote\Host"
+                           Key="Software\vvyc\Host"
                            Name="DisplayCompanionFirewall"
                            Type="integer"
                            Value="1"

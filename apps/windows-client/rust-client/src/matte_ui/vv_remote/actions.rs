@@ -89,6 +89,7 @@ pub(crate) fn switch_product_mode(mut state: Signal<MatteUiState>, mode: Product
         st.settings_menu_open = false;
         st.vv.account_menu_open = false;
         st.vv.more_menu_open = false;
+        st.vv.vdd_warn_open = false;
         st.vv.more_page = None;
         st.navigate_back_home();
     }
@@ -325,6 +326,7 @@ pub(crate) fn spawn_vv_action(
 pub(crate) fn close_vv_title_menus(st: &mut MatteUiState) {
     st.vv.account_menu_open = false;
     st.vv.more_menu_open = false;
+    st.vv.vdd_warn_open = false;
 }
 
 pub(crate) fn open_settings(mut state: Signal<MatteUiState>) {
@@ -1306,6 +1308,7 @@ pub(crate) fn spawn_vv_check_update(mut state: Signal<MatteUiState>) {
         st.vv.more_page = Some(super::state::VvMorePage::Update);
         st.vv.more_menu_open = false;
         st.vv.account_menu_open = false;
+        st.vv.vdd_warn_open = false;
         (st.exe_path.clone(), st.tx.clone())
     };
     std::thread::spawn(move || {

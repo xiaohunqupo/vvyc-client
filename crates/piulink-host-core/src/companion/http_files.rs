@@ -654,9 +654,9 @@ fn resolve_upload_inbox_dir() -> PathBuf {
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
     {
-        return home.join("Downloads").join("VVRemote");
+        return home.join("Downloads").join("vvyc");
     }
-    std::env::temp_dir().join("VVRemote")
+    std::env::temp_dir().join("vvyc")
 }
 
 #[cfg(windows)]
@@ -947,7 +947,7 @@ mod tests {
             r"C:\Users\Alice\.gnupg\pubring.kbx",
             r"C:\Users\Alice\.aws\config",
             r"C:\Users\Alice\.config\piulink\state.json",
-            r"C:\ProgramData\VVRemote\\host-key.pem",
+            r"C:\ProgramData\vvyc\\host-key.pem",
             "/etc/shadow",
         ] {
             assert!(

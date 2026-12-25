@@ -24,6 +24,14 @@ fn classifies_virtual_display_mic_and_speaker_names() {
         Some("speaker")
     );
     assert_eq!(classify_device_name("NVIDIA GeForce RTX 5090 D"), None);
+    assert_eq!(
+        classify_device_name("GameViewer Virtual Display Adapter"),
+        Some("vdd")
+    );
+    assert!(!super::vdd::matches_vdd_adapter(
+        Some(r"Root\GameViewerIddDriver"),
+        "GameViewer Virtual Display Adapter"
+    ));
 }
 
 #[test]

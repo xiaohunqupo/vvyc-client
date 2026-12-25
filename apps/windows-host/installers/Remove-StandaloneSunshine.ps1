@@ -3,7 +3,7 @@ param([switch]$PlanOnly)
 $ErrorActionPreference = 'Stop'
 
 function Get-PiuLinkSunshineMarkerPath {
-    Join-Path $env:ProgramData 'VVRemote\VVRemote Host\managed-standalone-sunshine.marker'
+    Join-Path $env:ProgramData 'vvyc\vvyc Host\managed-standalone-sunshine.marker'
 }
 function Test-PiuLinkSunshineMarker {
     Test-Path -LiteralPath (Get-PiuLinkSunshineMarkerPath) -PathType Leaf
@@ -39,7 +39,7 @@ $log = Join-Path $logRoot 'sunshine-removal.log'
 try {
     $deadline = [DateTime]::UtcNow.AddMinutes(10)
     do {
-        if (!(Get-InstalledProducts | Where-Object DisplayName -eq 'VVRemote Host')) { break }
+        if (!(Get-InstalledProducts | Where-Object DisplayName -eq 'vvyc Host')) { break }
         if ([DateTime]::UtcNow -gt $deadline) { throw 'PiuLink is still registered; Sunshine was preserved.' }
         Start-Sleep -Seconds 2
     } while ($true)

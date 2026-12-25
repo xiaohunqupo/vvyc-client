@@ -247,7 +247,7 @@ pub fn run_matte_window() {
     let data_dir = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("VVRemote")
+        .join("vvyc")
         .join("WebView2");
     let _ = std::fs::create_dir_all(&data_dir);
 

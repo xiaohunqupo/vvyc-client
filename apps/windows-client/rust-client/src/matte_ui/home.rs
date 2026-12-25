@@ -1318,6 +1318,6 @@ pub(super) fn ContextMenu(mut state: Signal<MatteUiState>) -> Element {
 
 pub(super) fn ssh_store() -> Result<SshStore, ssh::Error> {
     let local = std::env::var_os("LOCALAPPDATA").ok_or(ssh::Error::Storage)?;
-    let dir = PathBuf::from(local).join("VVRemote").join("Client");
+    let dir = PathBuf::from(local).join("vvyc").join("Client");
     Ok(SshStore::new(&dir))
 }

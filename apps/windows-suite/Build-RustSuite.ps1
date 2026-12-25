@@ -16,7 +16,7 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 
 if (-not $OutputDir) {
-    $OutputDir = Join-Path $repoRoot "artifacts\VVRemote-Windows-Rust-Suite-$Profile"
+    $OutputDir = Join-Path $repoRoot "artifacts\vvyc-Windows-Rust-Suite-$Profile"
 }
 $OutputDir = [System.IO.Path]::GetFullPath($OutputDir)
 
@@ -193,7 +193,7 @@ foreach ($d in $hostResult.Drivers) {
 $manifestPath = Join-Path $OutputDir 'manifest.json'
 $manifestObj = [ordered]@{
     schemaVersion         = 1
-    product               = 'VVRemote.Windows.Suite.Rust'
+    product               = 'vvyc.Windows.Suite.Rust'
     runtime               = 'pure-rust'
     profile               = $Profile
     dotnetRuntimeDllCount = 0

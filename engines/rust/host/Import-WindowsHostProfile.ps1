@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Source = (Join-Path $env:ProgramFiles 'VVRemote\VVRemote Host\engine\config'),
+    [string]$Source = (Join-Path $env:ProgramFiles 'vvyc\vvyc Host\engine\config'),
     [string]$Destination = (Join-Path $env:LOCALAPPDATA 'PiuLink\RustHost')
 )
 $ErrorActionPreference = 'Stop'

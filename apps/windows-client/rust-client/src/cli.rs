@@ -30,7 +30,7 @@ use windows_sys::Win32::{
 };
 use zeroize::Zeroizing;
 
-const HELP: &str = "vvyc Client CLI for Windows
+const HELP: &str = "VV远程 CLI for Windows
 
     vvyc-cli hosts [--json]              List saved Host profiles
     vvyc-cli discover [--json]           Find Hosts on the local network
@@ -843,7 +843,7 @@ fn diagnose(options: &[&str], trailing_json: bool, cancel: &AtomicBool) -> Resul
     if flags.json {
         if !flags.upload && !flags.dry_run { print_json(&report)?; }
     } else {
-        outln(format_args!("=== VVRemote Client App-Only Diagnostics ==="))?;
+        outln(format_args!("=== vvyc Client App-Only Diagnostics ==="))?;
         outln(format_args!("Version: {} | {}", report["version"].as_str().unwrap_or(""), env))?;
         outln(format_args!(
             "Saved hosts: {saved_count} | Custom port: {}",
@@ -1218,7 +1218,7 @@ fn handle_trace_command(mode: &str, json_output: bool) -> Result<(), Error> {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .ok_or_else(|| Error::Operation("无法定位 LOCALAPPDATA 目录。".into()))?
-        .join("VVRemote")
+        .join("vvyc")
         .join("Client");
     let flag_path = base.join("debug-trace.flag");
     let log_path = base.join("logs").join("stream-trace.jsonl");

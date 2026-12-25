@@ -3,7 +3,7 @@
     <OutputType>Bundle</OutputType>
     <Platform>x64</Platform>
     <DefaultCompressionLevel Condition="'$(HostCacheId)' != ''">none</DefaultCompressionLevel>
-    <OutputName>VVRemote-Windows-$(SuiteVersion)-win-x64</OutputName>
+    <OutputName>vvyc-Windows-$(SuiteVersion)-win-x64</OutputName>
     <RustHost Condition="'$(RustHost)' == ''">0</RustHost>
     <DefineConstants>SuiteVersion=$(SuiteVersion);HostMsi=$(HostMsi);ClientMsi=$(ClientMsi);RustHost=$(RustHost);SuiteLocalization=$(MSBuildThisFileDirectory)HyperlinkTheme.zh-CN.wxl</DefineConstants>
     <DefineConstants Condition="'$(HostCacheId)' != ''">$(DefineConstants);HostCacheId=$(HostCacheId);ClientCacheId=$(ClientCacheId)</DefineConstants>

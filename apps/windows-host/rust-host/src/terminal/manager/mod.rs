@@ -85,7 +85,7 @@ impl RemoteTerminalManager {
             }
         }
         if let Ok(pf) = std::env::var("ProgramFiles") {
-            let base = PathBuf::from(pf).join("VVRemote").join("VVRemote Host");
+            let base = PathBuf::from(pf).join("vvyc").join("vvyc Host");
             candidates.push(base.join("vvyc-host-cli.exe"));
             candidates.push(base.join("vvyc-host-cli.exe"));
         }

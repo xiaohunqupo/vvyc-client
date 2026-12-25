@@ -450,7 +450,14 @@ pub fn set_windows_autostart(value_name: &str, enabled: bool, command_line: &str
     }
 }
 
-/// Removes the legacy spaced `VVRemote Host` Run entry and its StartupApproved override.
+/// Removes leftover VVRemote Run entries and the older spaced host name.
 pub fn clear_legacy_windows_autostart() {
-    let _ = set_windows_autostart(LEGACY_HOST_AUTOSTART_VALUE_NAME, false, "");
+    for name in [
+        LEGACY_HOST_AUTOSTART_VALUE_NAME,
+        "VVRemoteHost",
+        "VVRemote",
+        "VVRemote Client",
+    ] {
+        let _ = set_windows_autostart(name, false, "");
+    }
 }

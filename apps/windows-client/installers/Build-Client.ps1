@@ -73,9 +73,10 @@ foreach ($artifact in $artifacts.GetEnumerator()) {
 Copy-Item -LiteralPath (Join-Path $repoRoot 'assets\brand\exports\windows\vv-remote.ico') `
     -Destination (Join-Path $resolvedOutput 'vv-remote.ico')
 Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE.md') -Destination $resolvedOutput
+Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE-vvyc.md') -Destination $resolvedOutput
 
 if (!$ClientOnly) {
-    $hostStage = Join-Path $repoRoot 'apps\windows-host\installers\staging\VVRemote.Host'
+    $hostStage = Join-Path $repoRoot 'apps\windows-host\installers\staging\vvyc.Host.Rust'
     $hostExe = Join-Path $hostStage 'vvyc-host.exe'
     $engineExe = Join-Path $hostStage 'engine\vvyc-stream-host.exe'
     if (!(Test-Path -LiteralPath $hostExe -PathType Leaf) -or !(Test-Path -LiteralPath $engineExe -PathType Leaf)) {
@@ -146,10 +147,44 @@ if (!$ClientOnly) {
     Copy-Item -LiteralPath $agentBuilt -Destination (Join-Path $resolvedOutput 'vvyc-agent.exe') -Force
 }
 
+function Resolve-VirtualDisplayPackage {
+    $preferred = Join-Path $repoRoot 'artifacts\PiuLinkDisplay-signed-x64'
+    if (Test-Path -LiteralPath (Join-Path $preferred 'MttVDD.inf') -PathType Leaf) {
+        return $preferred
+    }
+    $storeRoot = Join-Path $env:SystemRoot 'System32\DriverStore\FileRepository'
+    $store = Get-ChildItem -LiteralPath $storeRoot -Directory -Filter 'mttvdd.inf_amd64_*' -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -First 1
+    if ($store -and (Test-Path -LiteralPath (Join-Path $store.FullName 'MttVDD.inf') -PathType Leaf)) {
+        return $store.FullName
+    }
+    throw 'Virtual display driver package was not found. Place MttVDD.inf, MttVDD.dll, MttVDD.cat and vdd_settings.xml in artifacts\PiuLinkDisplay-signed-x64.'
+}
+
+$displaySource = Resolve-VirtualDisplayPackage
+$displayDest = Join-Path $resolvedOutput 'drivers\display'
+New-Item -ItemType Directory -Path $displayDest -Force | Out-Null
+foreach ($name in 'MttVDD.inf', 'MttVDD.dll', 'MttVDD.cat') {
+    $sourceFile = Get-ChildItem -LiteralPath $displaySource -File | Where-Object { $_.Name -ieq $name } | Select-Object -First 1
+    if (!$sourceFile) { throw "Virtual display package is missing $name." }
+    Copy-Item -LiteralPath $sourceFile.FullName -Destination (Join-Path $displayDest $name) -Force
+}
+$settingsSource = @(
+    (Join-Path $displaySource 'vdd_settings.xml'),
+    'C:\VirtualDisplayDriver\vdd_settings.xml'
+) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+if (!$settingsSource) { throw 'Virtual display package is missing vdd_settings.xml.' }
+Copy-Item -LiteralPath $settingsSource -Destination (Join-Path $displayDest 'vdd_settings.xml') -Force
+Copy-Item -LiteralPath (Join-Path $repoRoot 'apps\windows-host\display-driver\Virtual-Display-Driver-MIT.txt') `
+    -Destination (Join-Path $displayDest 'Virtual-Display-Driver-MIT.txt') -Force
+
+$clientVersion = (Get-Content -LiteralPath (Join-Path $controller 'vvyc-version.txt') -Raw).Trim()
+& (Join-Path $PSScriptRoot 'Stamp-VvycFileInfo.ps1') -Root $resolvedOutput -Version $clientVersion
+
 Write-Output "PiuLink Rust Client $Configuration build published to $resolvedOutput"
 
 if (!$SkipArchive) {
-    $clientVersion = (Get-Content -LiteralPath (Join-Path $controller 'installer-version.txt') -Raw).Trim()
     $archivePath = Join-Path (Split-Path -Parent $resolvedOutput) "vvyc-$clientVersion-$Runtime.zip"
     Compress-Archive -Path (Join-Path $resolvedOutput '*') -DestinationPath $archivePath -CompressionLevel Optimal -Force
     Write-Output "Portable archive created at $archivePath"

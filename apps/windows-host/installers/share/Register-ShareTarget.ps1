@@ -5,7 +5,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$packageName = 'VVRemote.Share'
+$packageName = 'vvyc.Share'
 
 $installed = Get-AppxPackage -Name $packageName -ErrorAction SilentlyContinue
 if ($Action -eq 'Unregister' -and $installed) {

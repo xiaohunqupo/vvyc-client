@@ -2818,6 +2818,10 @@ pub(crate) fn VvTitleActions(mut state: Signal<MatteUiState>) -> Element {
         crate::settings::MatteTheme::Light => false,
         crate::settings::MatteTheme::System => crate::settings::system_prefers_dark(),
     };
+    let vdd_installed = state.read().local_host.vdd_installed;
+    let vdd_warn_open = state.read().vv.vdd_warn_open;
+    let host_busy = state.read().local_host_busy;
+    let needs_virtual_display = !vdd_installed;
     if locked {
         return rsx! {};
     }
@@ -2827,6 +2831,47 @@ pub(crate) fn VvTitleActions(mut state: Signal<MatteUiState>) -> Element {
             onmousedown: move |e| e.stop_propagation(),
             ondoubleclick: move |e| e.stop_propagation(),
             onclick: move |e| e.stop_propagation(),
+            if needs_virtual_display {
+                div { class: "vv-title-slot",
+                    button {
+                        r#type: "button",
+                        class: "vv-title-btn vv-vdd-warn-btn",
+                        title: "未安装虚拟屏幕",
+                        "aria-label": "未安装虚拟屏幕",
+                        onclick: move |_| {
+                            let mut st = state.write();
+                            st.vv.vdd_warn_open = !st.vv.vdd_warn_open;
+                            st.vv.account_menu_open = false;
+                            st.vv.more_menu_open = false;
+                        },
+                        Icon { kind: IconKind::CircleAlert, size: 16 }
+                    }
+                    if vdd_warn_open {
+                        div {
+                            class: "vv-title-dismiss",
+                            onclick: move |_| state.write().vv.vdd_warn_open = false,
+                        }
+                        div { class: "vv-vdd-pop",
+                            strong { "未安装虚拟屏幕" }
+                            p { "熄屏后会导致无法远程。" }
+                            button {
+                                r#type: "button",
+                                class: "vv-vdd-install",
+                                disabled: host_busy,
+                                onclick: move |_| {
+                                    state.write().vv.vdd_warn_open = false;
+                                    super::super::settings_host::spawn_host_action(
+                                        state,
+                                        "wingetVdd",
+                                        "虚拟显示器已安装",
+                                    );
+                                },
+                                if host_busy { "正在安装" } else { "安装虚拟屏幕" }
+                            }
+                        }
+                    }
+                }
+            }
             if logged_in {
                 div { class: "vv-title-slot",
                     button {
@@ -2838,6 +2883,7 @@ pub(crate) fn VvTitleActions(mut state: Signal<MatteUiState>) -> Element {
                             let mut st = state.write();
                             st.vv.account_menu_open = !st.vv.account_menu_open;
                             st.vv.more_menu_open = false;
+                            st.vv.vdd_warn_open = false;
                         },
                         Icon { kind: IconKind::User, size: 16 }
                     }
@@ -2883,6 +2929,7 @@ pub(crate) fn VvTitleActions(mut state: Signal<MatteUiState>) -> Element {
                         let mut st = state.write();
                         st.vv.more_menu_open = !st.vv.more_menu_open;
                         st.vv.account_menu_open = false;
+                        st.vv.vdd_warn_open = false;
                     },
                     Icon { kind: IconKind::Menu, size: 16 }
                     if update_ready {
@@ -2996,7 +3043,7 @@ pub(crate) fn VvOverlay(mut state: Signal<MatteUiState>) -> Element {
         .map(|release| release.version.clone());
     let prepared = state.read().prepared_update.is_some();
     let version = crate::settings::installed_version_label(&state.read().exe_path);
-    let vv_version = super::VV_REMOTE_VERSION;
+    let vv_version = super::VV_REMOTE_VERSION.trim();
     rsx! {
         if locked {
             div { class: "vv-lock-screen",
@@ -3301,7 +3348,7 @@ pub(crate) fn VvOverlay(mut state: Signal<MatteUiState>) -> Element {
                             p { "VV远程基于 PiuLink 开发，感谢社区贡献。" }
                             div { class: "vv-about-versions",
                                 p { "VV远程版本 {vv_version}" }
-                                p { "基于 PiuLink {version}" }
+                                p { "基于 PiuLink {piulink_version}" }
                             }
                         },
                         VvMorePage::Help => rsx! {
@@ -3445,6 +3492,7 @@ fn open_more_page(mut state: Signal<MatteUiState>, page: VvMorePage) {
     st.vv.account_menu_open = false;
     st.vv.more_menu_open = false;
     st.vv.more_page = Some(page);
+    st.vv.vdd_warn_open = false;
 }
 
 fn mask_account(account: &str) -> String {
@@ -4852,6 +4900,45 @@ pub(crate) const VV_REMOTE_CSS: &str = r#"
     z-index: 26;
 }
 #piulink-demo .vv-title-slot { position: relative; }
+#piulink-demo .vv-vdd-pop {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    z-index: 28;
+    width: 240px;
+    padding: 12px;
+    border: 1px solid #f0d7b0;
+    border-radius: 12px;
+    background: #fff;
+    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+#piulink-demo .vv-vdd-pop strong {
+    color: #9a5b00;
+    font-size: 13px;
+}
+#piulink-demo .vv-vdd-pop p {
+    margin: 0;
+    color: #5c4a32;
+    font-size: 12px;
+    line-height: 1.5;
+}
+#piulink-demo .vv-vdd-install {
+    align-self: flex-start;
+    border: 0;
+    border-radius: 6px;
+    padding: 5px 10px;
+    background: #c77800;
+    color: #fff;
+    font-size: 12px;
+    cursor: pointer;
+}
+#piulink-demo .vv-vdd-install:disabled {
+    opacity: 0.7;
+    cursor: default;
+}
 #piulink-demo .vv-title-btn {
     box-sizing: border-box;
     width: 32px;
@@ -4871,6 +4958,8 @@ pub(crate) const VV_REMOTE_CSS: &str = r#"
 }
 #piulink-demo .vv-title-btn:hover { background: #f3f6f9; color: #1f2a37; }
 #piulink-demo .vv-title-dot {
+#piulink-demo .vv-title-btn.vv-vdd-warn-btn { color: #c77800; }
+#piulink-demo .vv-title-btn.vv-vdd-warn-btn:hover { background: #fff4e5; color: #9a5b00; }
     position: absolute;
     top: 6px;
     right: 6px;
@@ -5304,10 +5393,18 @@ pub(crate) const VV_REMOTE_CSS: &str = r#"
 #piulink-demo[data-piu-theme="dark"] .vv-lock-screen p,
 #piulink-demo[data-piu-theme="dark"].is-vv-mode .p-icon-button,
 #piulink-demo[data-piu-theme="dark"] .vv-title-btn,
+#piulink-demo[data-piu-theme="dark"] .vv-title-btn,
 #piulink-demo[data-piu-theme="dark"] .vv-icon-btn {
     color: #9aabbd;
 }
-#piulink-demo[data-piu-theme="dark"] .vv-set-tab.is-active { color: #f8fafc; }
+#piulink-demo[data-piu-theme="dark"] .vv-title-btn.vv-vdd-warn-btn { color: #f0c27a; }
+#piulink-demo[data-piu-theme="dark"] .vv-title-btn.vv-vdd-warn-btn:hover { background: #3a2a12; color: #f6d7a4; }
+#piulink-demo[data-piu-theme="dark"] .vv-vdd-pop {
+    background: #1c2430;
+    border-color: #5a4524;
+}
+#piulink-demo[data-piu-theme="dark"] .vv-vdd-pop strong { color: #f0c27a; }
+#piulink-demo[data-piu-theme="dark"] .vv-vdd-pop p { color: #d7c3a4; }
 #piulink-demo[data-piu-theme="dark"] .vv-pill { background: #2a3441; }
 #piulink-demo[data-piu-theme="dark"] .vv-account-pop button,
 #piulink-demo[data-piu-theme="dark"] .vv-more-pop button,

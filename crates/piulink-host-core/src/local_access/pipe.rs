@@ -610,15 +610,31 @@ impl LocalAccessClient {
         use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
 
         let path = full_pipe_path(pipe_name);
+        let legacy = crate::product::LEGACY_PIPE_PATH.to_string();
+        let use_legacy = path == crate::product::PIPE_PATH;
         let wide_path = wide(&path);
         let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
 
         let mut pipe = loop {
+            let open_path = if use_legacy
+                && OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .custom_flags(SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS)
+                    .open(&path)
+                    .err()
+                    .and_then(|err| err.raw_os_error())
+                    == Some(2)
+            {
+                legacy.as_str()
+            } else {
+                path.as_str()
+            };
             match OpenOptions::new()
                 .read(true)
                 .write(true)
                 .custom_flags(SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS)
-                .open(&path)
+                .open(open_path)
             {
                 Ok(file) => break file,
                 Err(err) if matches!(err.raw_os_error(), Some(2 | 231)) => {
@@ -628,7 +644,7 @@ impl LocalAccessClient {
                     unsafe { WaitNamedPipeW(wide_path.as_ptr(), 100) };
                     std::thread::sleep(Duration::from_millis(25));
                 }
-                Err(err) => bail!("Failed to open LocalAccess pipe {path}: {err}"),
+                Err(err) => bail!("Failed to open LocalAccess pipe {open_path}: {err}"),
             }
         };
 

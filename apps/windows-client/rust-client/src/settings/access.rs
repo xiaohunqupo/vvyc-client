@@ -37,13 +37,16 @@ fn installed_host_dirs() -> Vec<PathBuf> {
     }
     for key in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
         if let Some(base) = std::env::var_os(key) {
-            dirs.push(PathBuf::from(base).join("VVRemote").join("VVRemote Host"));
+            let base = PathBuf::from(base);
+            dirs.push(base.join("vvyc").join("vvyc Host"));
+            dirs.push(base.join("VVRemote").join("VVRemote Host"));
         }
     }
     dirs
 }
 
-const PIPE: &str = r"\\.\pipe\VVRemote.Host.LocalAccess.v1";
+const PIPE: &str = r"\\.\pipe\vvyc.Host.LocalAccess.v1";
+const LEGACY_PIPE: &str = r"\\.\pipe\VVRemote.Host.LocalAccess.v1";
 const LIMIT: usize = 16384;
 const DEVICE_LIMIT: usize = 96 * 1024;
 const MAX_DEVICES: usize = 128;
@@ -69,14 +72,23 @@ impl Target {
             if portable.is_installed() {
                 return Some(portable);
             }
-            let nested = Self::from_host_dir(dir.join("VVRemote Host"));
-            if nested.is_installed() {
-                return Some(nested);
+            for name in ["vvyc Host", "VVRemote Host"] {
+                let nested = Self::from_host_dir(dir.join(name));
+                if nested.is_installed() {
+                    return Some(nested);
+                }
             }
         }
         let sibling = client_dir
             .and_then(Path::parent)
-            .map(|root| Self::from_host_dir(root.join("VVRemote Host")));
+            .map(|root| {
+            let current = Self::from_host_dir(root.join("vvyc Host"));
+            if current.is_installed() {
+                current
+            } else {
+                Self::from_host_dir(root.join("VVRemote Host"))
+            }
+        });
         if sibling.as_ref().is_some_and(Self::is_installed) {
             return sibling;
         }
@@ -215,12 +227,7 @@ impl Target {
                 ConnectFailure::NotRunning
             };
         }
-        match OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS)
-            .open(PIPE)
-        {
+        match open_host_pipe() {
             Ok(_) => ConnectFailure::Other,
             Err(error) if error.raw_os_error() == Some(231) => ConnectFailure::BusyOrTimeout,
             Err(error) if error.raw_os_error() == Some(2) => ConnectFailure::NotRunning,
@@ -749,16 +756,26 @@ fn encode(command: &Command) -> Result<Zeroizing<Vec<u8>>, String> {
         .map_err(|_| "无法生成本机操作请求。".into())
 }
 
+fn open_host_pipe() -> std::io::Result<File> {
+    let open = |path: &str| {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS)
+            .open(path)
+    };
+    match open(PIPE) {
+        Ok(file) => Ok(file),
+        Err(error) if error.raw_os_error() == Some(2) => open(LEGACY_PIPE),
+        Err(error) => Err(error),
+    }
+}
+
 fn connect(deadline: Instant, stop: &AtomicBool) -> Result<File, String> {
     let name = wide(PIPE);
     loop {
         ensure_active(deadline, stop)?;
-        match OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS)
-            .open(PIPE)
-        {
+        match open_host_pipe() {
             Ok(file) => return Ok(file),
             Err(error) if matches!(error.raw_os_error(), Some(2 | 231)) => {
                 unsafe { WaitNamedPipeW(name.as_ptr(), 100) };
@@ -912,8 +929,8 @@ mod tests {
     #[test]
     fn beside_prefers_the_sibling_host_install() {
         let root = std::env::temp_dir().join(format!("piulink-host-beside-{}", uuid::Uuid::new_v4()));
-        let client_dir = root.join("VVRemote Client");
-        let host_dir = root.join("VVRemote Host");
+        let client_dir = root.join("vvyc Client");
+        let host_dir = root.join("vvyc Host");
         std::fs::create_dir_all(&client_dir).unwrap();
         std::fs::create_dir_all(&host_dir).unwrap();
         let host = host_dir.join("vvyc-host.exe");

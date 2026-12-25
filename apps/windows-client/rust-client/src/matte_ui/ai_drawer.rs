@@ -102,7 +102,7 @@ fn collect_local_context(s: &MatteUiState) -> LocalContextSnapshot {
         "未就绪 · 服务初始化中或未响应".to_string()
     };
     LocalContextSnapshot {
-        client_version: env!("CARGO_PKG_VERSION").to_string(),
+        client_version: crate::matte_ui::vv_remote::VV_REMOTE_VERSION.trim().to_string(),
         host_installed: s.local_host.installed,
         host_ready: s.local_host.ready,
         host_status_summary,

@@ -16,7 +16,7 @@
   <Properties>
     <DisplayName>PiuLink</DisplayName>
     <PublisherDisplayName>__PUBLISHER_DISPLAY_NAME__</PublisherDisplayName>
-    <Description>Stream your Windows desktop with the VVRemote Host.</Description>
+    <Description>Stream your Windows desktop with the vvyc Host.</Description>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
 

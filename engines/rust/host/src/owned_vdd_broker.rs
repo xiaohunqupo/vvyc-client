@@ -56,7 +56,7 @@ fn lease_marker_path() -> PathBuf {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
-    base.join("VVRemote").join("owned-vdd-lease.marker")
+    base.join("vvyc").join("owned-vdd-lease.marker")
 }
 
 fn update_lease_marker(path: &Path, request: Command, before: DeviceState, after: DeviceState) {

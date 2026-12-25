@@ -65,7 +65,7 @@ static EXTRA_PORTS_CACHE: Mutex<Option<Vec<u16>>> = Mutex::new(None);
 fn client_config_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .map(|base| base.join("VVRemote").join("Client"))
+        .map(|base| piulink_host_core::product::windows_product_dir(base).join("Client"))
 }
 
 fn extra_ports_file() -> Option<PathBuf> {
@@ -80,7 +80,7 @@ fn default_stream_settings_file() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .map(|base| {
-            base.join("VVRemote")
+            base.join("vvyc")
                 .join("Client")
                 .join("default-stream-settings.json")
         })
@@ -90,7 +90,7 @@ fn player_display_modes_file() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .map(|base| {
-            base.join("VVRemote")
+            base.join("vvyc")
                 .join("Client")
                 .join("player-display-modes.json")
         })
@@ -100,7 +100,7 @@ fn player_hud_modes_file() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .map(|base| {
-            base.join("VVRemote")
+            base.join("vvyc")
                 .join("Client")
                 .join("player-hud-modes.json")
         })
@@ -420,7 +420,7 @@ fn rendezvous_servers_file() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .map(|base| {
-            base.join("VVRemote")
+            base.join("vvyc")
                 .join("Client")
                 .join("rendezvous-servers.json")
         })

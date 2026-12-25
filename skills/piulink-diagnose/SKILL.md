@@ -46,8 +46,8 @@ Use this skill whenever the user asks you to diagnose a PiuLink streaming, conne
 On Windows (installed suite):
 
 ```powershell
-$client  = "$env:ProgramFiles\VVRemote\Client\vvyc-cli.exe"
-$hostCli = "$env:ProgramFiles\VVRemote\VVRemote Host\vvyc-host-cli.exe"
+$client  = "$env:ProgramFiles\vvyc\Client\vvyc-cli.exe"
+$hostCli = "$env:ProgramFiles\vvyc\vvyc Host\vvyc-host-cli.exe"
 ```
 
 When running directly from a source checkout:
@@ -174,7 +174,7 @@ When troubleshooting connection, pairing, P2P/tunnel, or streaming failures:
 | `Services.vvyc-host != "Running"` or `Get-Service vvyc-host` stopped | Pure-Rust streaming service stopped or blocked | Run `Start-Service vvyc-host` (elevated PowerShell) |
 | `Listeners["TCP/<base>(HTTP)"] == "NotListening"` or `LoopbackOnly` | Port conflict or binding failure on default `58989` (or custom port) | Run `piulink-host port` to check derived ports; change base port via `piulink-host set-port <port>` and restart service via elevated `Restart-Service vvyc-host` |
 | `LocalServerInfo != "Ready"` | AV/firewall blocking `piulink-stream-host.exe` or service starting up | Inspect Host firewall rules and check `Suggestions` array in `piulink-host check --json` |
-| `CredentialReady == false` | Secure Host control credential missing for current Windows user | Launch `VVRemote Host` UI once under that Windows user account |
+| `CredentialReady == false` | Secure Host control credential missing for current Windows user | Launch `vvyc Host` UI once under that Windows user account |
 | `piulink probe <host>` returns exit `2` (`isReachable: false`) | Wrong base port (`58989` vs custom), LAN/Tailscale unreachable, or Host firewall blocking incoming TCP | Compare `piulink-host port` on Host vs Client custom port setting |
 | Recent `connect.*` event `reason` (`tls`, `rejected`, `timeout`, `refused`, `offline`) | `tls`/`rejected`: unverified or revoked pairing -> re-pair in PiuLink UI. `timeout`/`refused`/`offline`: host asleep, wrong port, or firewall | Guide user through exact corrective step; cross-check Host receipt if unclear |
 | Stuck active stream on Host | Previous session did not tear down cleanly | Run `piulink-host end-stream` |
@@ -186,7 +186,7 @@ When troubleshooting connection, pairing, P2P/tunnel, or streaming failures:
 
 ## Step 4 — Privacy-First Two-Phase Upload Protocol
 
-CLI diagnostic log upload (`upload-logs` / `diagnose --upload`) is provided by the Client CLI (`vvyc-cli.exe`). For the Host machine (or mobile platforms), guide the user to click **「上传诊断日志」** in the VVRemote Host/App UI and share the resulting 20-character `receipt` ID.
+CLI diagnostic log upload (`upload-logs` / `diagnose --upload`) is provided by the Client CLI (`vvyc-cli.exe`). For the Host machine (or mobile platforms), guide the user to click **「上传诊断日志」** in the vvyc Host/App UI and share the resulting 20-character `receipt` ID.
 
 Always follow the transparent two-phase stateless protocol for Client CLI uploads:
 

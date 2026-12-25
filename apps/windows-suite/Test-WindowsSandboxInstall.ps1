@@ -114,25 +114,25 @@ try {
     $suite = @(Get-ItemProperty $paths -ErrorAction SilentlyContinue | Where-Object DisplayName -eq 'VV远程')
     if ($suite.Count -ne 1 -or $suite[0].DisplayVersion -ne $expected) { throw "Expected suite $expected." }
     $report.SuiteVersion = $suite[0].DisplayVersion
-    $root = Join-Path $env:ProgramFiles 'VVRemote'
-    foreach ($path in 'VVRemote Host/engine/vvyc-stream-host.exe', 'VVRemote Client/vvyc.exe',
-        'VVRemote Client/vvyc-stream.exe', 'VVRemote Client/vvyc-cli.exe') {
+    $root = Join-Path $env:ProgramFiles 'vvyc'
+    foreach ($path in 'vvyc Host/engine/vvyc-stream-host.exe', 'vvyc Client/vvyc.exe',
+        'vvyc Client/vvyc-stream.exe', 'vvyc Client/vvyc-cli.exe') {
         if (!(Test-Path -LiteralPath (Join-Path $root $path) -PathType Leaf)) { throw "Missing installed component $path." }
     }
     if ([version]$expected -ge [version]'0.2.247') {
-        $directoryTransfer = Join-Path $root 'VVRemote Host/piulink_file_transfer.dll'
+        $directoryTransfer = Join-Path $root 'vvyc Host/piulink_file_transfer.dll'
         if (!(Test-Path -LiteralPath $directoryTransfer -PathType Leaf)) {
             throw 'The installed Host is missing the native directory-transfer component.'
         }
         $report.NativeDirectoryTransferSha256 = (Get-FileHash -LiteralPath $directoryTransfer).Hash
     }
-    foreach ($path in 'VVRemote Client/PiuLink.Client.exe', 'VVRemote Client/coreclr.dll', 'VVRemote Client/moonlight-qt') {
+    foreach ($path in 'vvyc Client/PiuLink.Client.exe', 'vvyc Client/coreclr.dll', 'vvyc Client/moonlight-qt') {
         if (Test-Path -LiteralPath (Join-Path $root $path)) { throw "Unexpected legacy client component $path." }
     }
-    $cli = Join-Path $root 'VVRemote Client/vvyc-cli.exe'
+    $cli = Join-Path $root 'vvyc Client/vvyc-cli.exe'
     $help = & $cli --help
     if ($LASTEXITCODE -ne 0 -or ($help -join "`n") -notmatch 'stream') { throw 'The native Windows client CLI did not start.' }
-    $client = Join-Path $root 'VVRemote Client/vvyc.exe'
+    $client = Join-Path $root 'vvyc Client/vvyc.exe'
     $shell = New-Object -ComObject WScript.Shell
     $desktop = $shell.SpecialFolders.Item('AllUsersDesktop')
     $menu = $shell.SpecialFolders.Item('AllUsersPrograms')
@@ -149,14 +149,14 @@ try {
     [void][NativeSuiteCheck]::PostMessage($controller, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
     if (!$process.WaitForExit(8000)) { throw 'The native controller did not close before the activation check.' }
     if ((Get-Service -Name SunshineService -ErrorAction SilentlyContinue) -or
-        (Test-Path -LiteralPath (Join-Path $root 'VVRemote Host/engine/sunshine.exe'))) {
+        (Test-Path -LiteralPath (Join-Path $root 'vvyc Host/engine/sunshine.exe'))) {
         throw 'The clean installation deployed a legacy Sunshine executable or service.'
     }
     $report.FirstService = Wait-RustService
     Restart-Service -Name 'vvyc-host'
     $report.RestartedService = Wait-RustService
     if ($report.FirstService -eq $report.RestartedService) { throw 'The service process did not restart.' }
-    $hostBinary = Join-Path $root 'VVRemote Host/vvyc-host.exe'
+    $hostBinary = Join-Path $root 'vvyc Host/vvyc-host.exe'
     Start-Process -FilePath $hostBinary -ArgumentList '--access'
     if ($modernController) {
         $activation = Wait-ControllerProcess $client
@@ -222,7 +222,7 @@ try {
     }
     [uint32]$mappingPid = 0
     [void][NativeSuiteCheck]::GetWindowThreadProcessId($mapping, [ref]$mappingPid)
-    $player = Join-Path $root 'VVRemote Client/vvyc-stream.exe'
+    $player = Join-Path $root 'vvyc Client/vvyc-stream.exe'
     if ((Get-Process -Id $mappingPid).Path -ine $player) { throw 'Keyboard mappings did not open in the installed Rust player.' }
     $report.NativeKeyboardMappings = $true
     [void][NativeSuiteCheck]::PostMessage($mapping, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)

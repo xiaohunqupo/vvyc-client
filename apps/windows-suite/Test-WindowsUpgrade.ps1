@@ -8,8 +8,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $stateFile = [IO.Path]::GetFullPath($StatePath)
-$programRoot = Join-Path $env:ProgramFiles 'VVRemote'
-$rustProfile = Join-Path $env:LOCALAPPDATA 'VVRemote/RustHost'
+$programRoot = Join-Path $env:ProgramFiles 'vvyc'
+$rustProfile = Join-Path $env:LOCALAPPDATA 'vvyc/RustHost'
 $qtSettings = 'HKCU:/Software/Moonlight Game Streaming Project/Moonlight'
 
 function Get-JsonDigest($Value) {
@@ -38,18 +38,27 @@ function Get-ExecutableDigests($HostRoot, $ClientRoot) {
 }
 
 function Get-InstalledProducts {
-    $names = 'VV远程', 'VVRemote Host', 'VVRemote Client'
     $keys = @(
         'HKLM:/Software/Microsoft/Windows/CurrentVersion/Uninstall/*',
         'HKLM:/Software/WOW6432Node/Microsoft/Windows/CurrentVersion/Uninstall/*'
     )
-    $matches = @(Get-ItemProperty $keys -ErrorAction SilentlyContinue |
-        Where-Object { $_.DisplayName -in $names })
+    $matches = @(Get-ItemProperty $keys -ErrorAction SilentlyContinue)
     $products = [ordered]@{}
-    foreach ($name in $names) {
-        $entries = @($matches | Where-Object DisplayName -eq $name)
-        if ($entries.Count -ne 1) { throw "Expected one installed $name entry, found $($entries.Count)." }
-        $products[$name] = $entries[0].DisplayVersion
+    $bundle = @($matches | Where-Object {
+        $_.DisplayName -eq 'VV远程' -and $_.BundleUpgradeCode -contains '{A7C4E2B1-6D90-4F38-9C15-2E8B7A4D6F01}'
+    })
+    $host = @($matches | Where-Object { $_.DisplayName -eq 'vvyc Host' })
+    $client = @($matches | Where-Object {
+        ($_.DisplayName -eq 'VV远程' -and $_.Publisher -eq 'VV远程' -and -not $_.BundleUpgradeCode) -or
+        $_.DisplayName -eq 'vvyc Client'
+    })
+    foreach ($pair in @(
+        @{ Name = 'VV远程'; Entries = $bundle }
+        @{ Name = 'vvyc Host'; Entries = $host }
+        @{ Name = 'VV远程 Client'; Entries = $client }
+    )) {
+        if ($pair.Entries.Count -ne 1) { throw "Expected one installed $($pair.Name) entry, found $($pair.Entries.Count)." }
+        $products[$pair.Name] = $pair.Entries[0].DisplayVersion
     }
     $products
 }
@@ -74,7 +83,7 @@ function Get-PairingFingerprints {
         }
         $result.QtPairings = Get-JsonDigest $client
     } else { $result.QtPairings = $null }
-    $hostsFile = "$env:LOCALAPPDATA/VVRemote/Client/hosts.json"
+    $hostsFile = "$env:LOCALAPPDATA/vvyc/Client/hosts.json"
     # First launch materializes an empty list on a Host-only installation.
     $result.SavedHosts = $null
     if (Test-Path -LiteralPath $hostsFile) {
@@ -87,12 +96,12 @@ function Get-PairingFingerprints {
 function Get-LocalState {
     [xml]$info = (Invoke-WebRequest -Uri "http://127.0.0.1:$ServerInfoPort/serverinfo" -TimeoutSec 5).Content
     if ($info.root.state -ne 'SUNSHINE_SERVER_FREE' -or $info.root.currentgame -ne '0') { throw 'Host is not idle.' }
-    if (Test-Path -LiteralPath "$env:LOCALAPPDATA/VVRemote/DisplayRecovery/transaction.json") {
+    if (Test-Path -LiteralPath "$env:LOCALAPPDATA/vvyc/DisplayRecovery/transaction.json") {
         throw 'A display recovery transaction is still pending.'
     }
     if (Get-Service -Name SunshineService -ErrorAction SilentlyContinue) { throw 'SunshineService is still registered.' }
-    $hostRoot = Join-Path $programRoot 'VVRemote Host'
-    $clientRoot = Join-Path $programRoot 'VVRemote Client'
+    $hostRoot = Join-Path $programRoot 'vvyc Host'
+    $clientRoot = Join-Path $programRoot 'vvyc Client'
     $engineRoot = Join-Path $hostRoot 'engine'
     $legacyFiles = 'sunshine.exe', 'PiuLink.Engine.exe', 'piulink_nvenc_rate.dll',
         'tools/sunshinesvc.exe', 'tools/PiuLink.Engine.Service.exe'
@@ -142,12 +151,12 @@ if ($Phase -eq 'Baseline') {
     [xml]$manifest = Get-Content -Raw -LiteralPath (Join-Path $layout 'ba/manifest.xml')
     [xml]$bundlePackages = Get-Content -Raw -LiteralPath (Join-Path $layout 'ba/BootstrapperApplicationData.xml')
     $suite = $manifest.SelectSingleNode("//*[local-name()='Registration']").Version
-    $hostRoot = Join-Path $layout 'bundle-Host/PFiles64/VVRemote/VVRemote Host'
-    $clientRoot = Join-Path $layout 'bundle-Client/PFiles64/VVRemote/Client'
+    $hostRoot = Join-Path $layout 'bundle-Host/PFiles64/vvyc/vvyc Host'
+    $clientRoot = Join-Path $layout 'bundle-Client/PFiles64/vvyc/Client'
     $expectedProducts = [ordered]@{
         'VV远程' = $suite
-        'VVRemote Host' = $bundlePackages.SelectSingleNode("//*[local-name()='WixPackageProperties' and @Package='Host']").Version
-        'VVRemote Client' = $bundlePackages.SelectSingleNode("//*[local-name()='WixPackageProperties' and @Package='Client']").Version
+        'vvyc Host' = $bundlePackages.SelectSingleNode("//*[local-name()='WixPackageProperties' and @Package='Host']").Version
+        'VV远程 Client' = $bundlePackages.SelectSingleNode("//*[local-name()='WixPackageProperties' and @Package='Client']").Version
     }
     if ([version]$expectedProducts['VV远程'] -le [version]$snapshot.Products['VV远程']) {
         throw 'The candidate suite does not upgrade the installed suite.'

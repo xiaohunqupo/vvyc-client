@@ -1,6 +1,6 @@
 # VV远程 Client（纯 Rust）
 
-VVRemote Client 是原生纯 Rust 的 Windows 控制端，支持已保存与发现的 Host、设备授权与配对、应用启动、嵌入式交互串流、音频播放、显示器切换、编码与码率控制、文件互传、SSH 终端、剪贴板同步以及异常会话恢复。
+vvyc Client 是原生纯 Rust 的 Windows 控制端，支持已保存与发现的 Host、设备授权与配对、应用启动、嵌入式交互串流、音频播放、显示器切换、编码与码率控制、文件互传、SSH 终端、剪贴板同步以及异常会话恢复。
 
 安装包同时提供命令行工具 `vvyc-cli.exe`，用法参见 [CLI 文档](../../docs/CLI.md)。
 

@@ -3,7 +3,7 @@
   <String Id="Title" Value="[WixBundleName]" />
   <String Id="CheckingForUpdatesLabel" Value="正在检查更新" />
   <String Id="UpdateButton" Value="更新至 [WixStdBAUpdateAvailable]" />
-  <String Id="InstallHeader" Value="安装 PiuLink" />
+  <String Id="InstallHeader" Value="安装 VV远程" />
   <String Id="InstallMessage" Value="这将在此电脑上安装 [WixBundleName]。请选择「安装」继续。" />
   <String Id="InstallMessageOptions" Value="这将在此电脑上安装 [WixBundleName]。请选择「安装」继续，或在「选项」中设置安装位置。" />
   <String Id="InstallVersion" Value="版本 [WixBundleVersion]" />
@@ -26,7 +26,7 @@
   <String Id="ProgressLabel" Value="进度" />
   <String Id="OverallProgressPackageText" Value="正在准备…" />
   <String Id="ProgressCancelButton" Value="取消" />
-  <String Id="ModifyHeader" Value="管理 PiuLink 安装" />
+  <String Id="ModifyHeader" Value="管理 VV远程 安装" />
   <String Id="ModifyRepairButton" Value="修复" />
   <String Id="ModifyUninstallButton" Value="卸载" />
   <String Id="ModifyCancelButton" Value="取消" />

@@ -18,7 +18,7 @@ if ($view.Fetch()) {
     $view = $database.OpenView('SELECT `Key`, `Name` FROM `RemoveRegistry`')
     $view.Execute()
     while ($record = $view.Fetch()) {
-        if ($record.StringData(1) -ne 'Software\Microsoft\Windows\CurrentVersion\Run' -or $record.StringData(2) -ne 'VVRemote Host') {
+        if ($record.StringData(1) -ne 'Software\Microsoft\Windows\CurrentVersion\Run' -or $record.StringData(2) -ne 'vvyc Host') {
             throw "Installer contains unexpected RemoveRegistry entry: $($record.StringData(1))\$($record.StringData(2))"
         }
     }
@@ -30,7 +30,7 @@ while ($record = $view.Fetch()) {
     $registryKey = $record.StringData(1)
     $registryName = $record.StringData(2)
     if ($registryName -in @('-', '*') -or
-        ($registryKey -eq 'Software\VVRemote\Host' -and
+        ($registryKey -eq 'Software\vvyc\Host' -and
          $registryName -in @(
             'ActivationInstallationId',
             'FileTransferDevices',
@@ -273,7 +273,7 @@ if ($packageVersion -ge [version]'0.2.229') {
     $shellEntry = $false
     while ($record = $view.Fetch()) {
         if ($record.IntegerData(1) -eq 2 -and
-            $record.StringData(2) -eq 'Software\Classes\*\shell\VVRemote.Send\command' -and
+            $record.StringData(2) -eq 'Software\Classes\*\shell\vvyc.Send\command' -and
             $record.StringData(3) -eq '"[INSTALLFOLDER]vvyc-host.exe" --send "%1"') {
             $shellEntry = $true
         }

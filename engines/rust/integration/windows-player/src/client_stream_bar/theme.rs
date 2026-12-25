@@ -206,7 +206,7 @@ pub(crate) fn load_custom_shortcuts() -> Vec<CustomShortcut> {
         return Vec::new();
     };
     let path = std::path::PathBuf::from(base)
-        .join("VVRemote")
+        .join("vvyc")
         .join("Client")
         .join("custom_shortcuts.json");
     let Ok(text) = std::fs::read_to_string(path) else {

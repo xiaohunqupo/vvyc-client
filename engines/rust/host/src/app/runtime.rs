@@ -77,7 +77,7 @@ fn owned_vdd_lease_active() -> bool {
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"));
-    base.join("VVRemote").join("owned-vdd-lease.marker").is_file()
+    base.join("vvyc").join("owned-vdd-lease.marker").is_file()
 }
 
 fn pending_display_recovery_journal_exists_in(
@@ -87,7 +87,7 @@ fn pending_display_recovery_journal_exists_in(
     for root in [profile_local_appdata, local_appdata].into_iter().flatten() {
         if !root.is_empty()
             && std::path::PathBuf::from(root)
-                .join("VVRemote")
+                .join("vvyc")
                 .join("RustHost")
                 .join("display-recovery.json")
                 .is_file()
@@ -106,22 +106,24 @@ fn pending_display_recovery_journal_exists() -> bool {
 }
 
 /// Probes whether `vvyc-host.exe` is actually alive by checking its LocalAccess
-/// named pipe (`\\.\pipe\VVRemote.Host.LocalAccess.v1`) or companion
+/// named pipe (`\\.\pipe\vvyc.Host.LocalAccess.v1`) or companion
 /// TCP port (`127.0.0.1:58011`).
 fn is_companion_host_alive() -> bool {
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_SEM_TIMEOUT};
     use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
 
-    let pipe_name: Vec<u16> = r"\\.\pipe\VVRemote.Host.LocalAccess.v1"
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    if unsafe { WaitNamedPipeW(pipe_name.as_ptr(), 200) } != 0 {
-        return true;
-    }
-    if unsafe { GetLastError() } == ERROR_SEM_TIMEOUT {
-        // Pipe exists and is currently busy handling a client -> vvyc-host.exe is alive.
-        return true;
+    for pipe in [
+        r"\\.\pipe\vvyc.Host.LocalAccess.v1",
+        r"\\.\pipe\VVRemote.Host.LocalAccess.v1",
+    ] {
+        let pipe_name: Vec<u16> = pipe.encode_utf16().chain(std::iter::once(0)).collect();
+        if unsafe { WaitNamedPipeW(pipe_name.as_ptr(), 200) } != 0 {
+            return true;
+        }
+        if unsafe { GetLastError() } == ERROR_SEM_TIMEOUT {
+            // Pipe exists and is currently busy handling a client -> vvyc-host.exe is alive.
+            return true;
+        }
     }
     let probe_addr = std::net::SocketAddr::from(([127, 0, 0, 1], 58011));
     TcpStream::connect_timeout(&probe_addr, Duration::from_millis(250)).is_ok()
@@ -499,6 +501,7 @@ fn spawn_companion_host_watchdog(stop: Arc<AtomicBool>) {
 }
 
 pub(crate) fn run() -> Result<()> {
+    crate::product::migrate_windows_product_dirs();
     let args: Vec<_> = env::args().collect();
     if args.len() == 2 && args[1] == "--recover-audio" {
         return audio_route::recover_on_start();
@@ -550,7 +553,7 @@ pub(crate) fn run() -> Result<()> {
     let managed_profile = env::var_os("PIULINK_PROFILE_LOCALAPPDATA")
         .filter(|path| !path.is_empty())
         .or_else(|| env::var_os("LOCALAPPDATA"))
-        .map(|path| std::path::PathBuf::from(path).join("VVRemote").join("RustHost"));
+        .map(|path| std::path::PathBuf::from(path).join("vvyc").join("RustHost"));
 
     struct WatchdogStopGuard(Arc<AtomicBool>);
     impl Drop for WatchdogStopGuard {
@@ -577,13 +580,13 @@ pub(crate) fn run() -> Result<()> {
             match migrate_host_conf_port(&profile, DEFAULT_INSTALLED_HTTP_PORT) {
                 Ok(()) => {
                     eprintln!(
-                        "VVRemote Host: host.conf used port {port}, which belongs to Sunshine or PiuLink; migrated to {DEFAULT_INSTALLED_HTTP_PORT}."
+                        "vvyc Host: host.conf used port {port}, which belongs to Sunshine or PiuLink; migrated to {DEFAULT_INSTALLED_HTTP_PORT}."
                     );
                     port = DEFAULT_INSTALLED_HTTP_PORT;
                 }
                 Err(err) => {
                     eprintln!(
-                        "VVRemote Host: failed to migrate port {port} to {DEFAULT_INSTALLED_HTTP_PORT}: {err}"
+                        "vvyc Host: failed to migrate port {port} to {DEFAULT_INSTALLED_HTTP_PORT}: {err}"
                     );
                 }
             }
@@ -822,7 +825,7 @@ mod tests {
             std::process::id()
         ));
         let engine_dir = dir.join("engine");
-        let rust_host_dir = dir.join("appdata").join("VVRemote").join("RustHost");
+        let rust_host_dir = dir.join("appdata").join("vvyc").join("RustHost");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&engine_dir).unwrap();
         std::fs::create_dir_all(&rust_host_dir).unwrap();

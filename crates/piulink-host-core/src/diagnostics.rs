@@ -177,7 +177,7 @@ impl HostDiagnosticsService {
 
     pub fn format_report(snapshot: &HostSnapshot) -> String {
         let mut out = String::new();
-        out.push_str(&format!("VVRemote Host Diagnostics ({})\n", snapshot.checked_at));
+        out.push_str(&format!("vvyc Host Diagnostics ({})\n", snapshot.checked_at));
         out.push_str(&format!(
             "Device: {} | OS: {} | Arch: {}\n",
             snapshot.device_name, snapshot.windows_version, snapshot.architecture
@@ -915,8 +915,8 @@ fn find_streaming_engine_binary() -> Option<std::path::PathBuf> {
     if let Ok(program_files) = std::env::var("ProgramFiles") {
         roots.push(
             std::path::PathBuf::from(program_files)
-                .join("VVRemote")
-                .join("VVRemote Host")
+                .join("vvyc")
+                .join("vvyc Host")
                 .join("engine"),
         );
     }
@@ -1055,7 +1055,7 @@ fn evaluate_firewall_health(summary: &FirewallProbeSummary, has_companion_exe: b
         return ComponentHealth::new(
             "Windows Firewall",
             ComponentState::NeedsAttention,
-            "Missing inbound allow rule for VVRemote Host (TCP 58011)",
+            "Missing inbound allow rule for vvyc Host (TCP 58011)",
             Some("Display discovery / pairing uses TCP 58011; allow vvyc-host.exe on active network profile.".to_string()),
         )
         .with_code("FIREWALL_MISSING_58011");
@@ -1087,7 +1087,7 @@ fn find_host_companion_binary() -> Option<std::path::PathBuf> {
             }
         }
     }
-    let default = std::path::PathBuf::from(r"C:\Program Files\VVRemote\VVRemote Host\vvyc-host.exe");
+    let default = std::path::PathBuf::from(r"C:\Program Files\vvyc\vvyc Host\vvyc-host.exe");
     default.is_file().then_some(default)
 }
 

@@ -154,7 +154,7 @@ fn identity() -> Result<(String, u32)> {
 
 fn paths() -> Result<(PathBuf, PathBuf)> {
     let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("missing LocalAppData")?)
-        .join("VVRemote")
+        .join("vvyc")
         .join("RustMouseKeysRecovery");
     #[cfg(windows)]
     let (auth, session) = identity()?;

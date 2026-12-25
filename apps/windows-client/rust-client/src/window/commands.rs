@@ -116,7 +116,7 @@ impl Window {
                 self.import_qr();
             }
             (LOAD, BN_CLICKED) => self.start(Action::LoadDevices, "正在刷新已保存的电脑…"),
-            (DISCOVER, BN_CLICKED) => self.start(Action::Discover, "正在局域网搜索 VVRemote Host…"),
+            (DISCOVER, BN_CLICKED) => self.start(Action::Discover, "正在局域网搜索 vvyc Host…"),
             (SAVE, BN_CLICKED) => {
                 let name = get_text(self.controls.add_name).trim().to_owned();
                 let address = get_text(self.controls.add_address).trim().to_owned();

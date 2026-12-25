@@ -340,7 +340,7 @@ impl Dialog {
                     .installation
                     .as_ref()
                     .and_then(|item| item.client_version.clone())
-                    .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+                    .unwrap_or_else(|| include_str!("../../vvyc-version.txt").trim().to_owned());
                 self.started("正在提交已确认的诊断摘要…", move |_| {
                     logs::upload(&version, &description).map(Work::Uploaded)
                 });

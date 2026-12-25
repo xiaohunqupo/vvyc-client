@@ -24,8 +24,8 @@ pub(super) fn render_discovered_modal(mut state: Signal<MatteUiState>) -> Elemen
             if found.is_empty() {
                 div { class: "p-empty-state",
                     Icon { kind: IconKind::MonitorOff, size: 30 }
-                    p { "未在当前局域网发现可用的 VVRemote Host" }
-                    small { class: "p-note", "请确认目标电脑已启动 VVRemote Host 并处于同一子网。" }
+                    p { "未在当前局域网发现可用的 vvyc Host" }
+                    small { class: "p-note", "请确认目标电脑已启动 vvyc Host 并处于同一子网。" }
                 }
             } else {
                 p { class: "p-note", "点击下方任意主机将其添加到设备列表：" }

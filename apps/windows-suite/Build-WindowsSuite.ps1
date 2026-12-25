@@ -18,15 +18,16 @@ function Read-Product($file, $expectedName) {
     $properties = @{}
     while ($row = $view.Fetch()) { $properties[$row.StringData(1)] = $row.StringData(2) }
     $null = $view.Close()
-    if ($properties['ProductName'] -ne $expectedName -or $properties['Manufacturer'] -ne 'VVRemote') {
+    $expectedPublisher = if ($expectedName -eq 'VV远程') { 'VV远程' } else { 'vvyc' }
+    if ($properties['ProductName'] -ne $expectedName -or $properties['Manufacturer'] -ne $expectedPublisher) {
         throw "Expected the $expectedName installer: $file"
     }
     return $properties
 }
-$hostProduct = Read-Product $HostMsi 'VVRemote Host'
+$hostProduct = Read-Product $HostMsi 'vvyc Host'
 $hostVersion = [version]$hostProduct['ProductVersion']
 $version = if ($SuiteVersion) { $SuiteVersion } else { $hostVersion }
-$clientProduct = Read-Product $ClientMsi 'VVRemote Client'
+$clientProduct = Read-Product $ClientMsi 'vvyc Client'
 $clientVersion = [version]$clientProduct['ProductVersion']
 $rustHost = [int]($hostProduct['PIULINK_RUST_SUNSHINE_COEXISTENCE'] -eq '1')
 $standaloneHost = $HostMsi
@@ -36,7 +37,7 @@ $global:LASTEXITCODE = 0
 if ($LASTEXITCODE) { throw "Test-HostInstaller.ps1 failed with exit code $LASTEXITCODE." }
 & "$PSScriptRoot/../windows-client/installers/Test-ClientInstaller.ps1" -InstallerPath $ClientMsi
 if ($LASTEXITCODE) { throw "Test-ClientInstaller.ps1 failed with exit code $LASTEXITCODE." }
-if (!$OutputDirectory) { $OutputDirectory = Join-Path $PSScriptRoot "../../artifacts/VVRemote-Windows-$version" }
+if (!$OutputDirectory) { $OutputDirectory = Join-Path $PSScriptRoot "../../artifacts/vvyc-Windows-$version" }
 $out = (New-Item -ItemType Directory -Force -Path $OutputDirectory).FullName
 $project = Join-Path $PSScriptRoot 'PiuLink.Windows.wixproj'
 $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
@@ -57,7 +58,7 @@ try {
     } else {
         Write-Host 'Preserving the original MSI packages and product identities in the bundle.'
     }
-    $file = "VVRemote-Windows-$version-win-x64.exe"
+    $file = "vvyc-Windows-$version-win-x64.exe"
     $buildOut = Join-Path $stage 'bundle'
     & dotnet build $project -c Release -o $buildOut "-p:IntermediateOutputPath=$stage/obj/" "-p:ResumeBuildDir=$stage/native" "-p:CMakeExe=$((Get-Command cmake.exe -CommandType Application).Source)" "-p:SuiteVersion=$version" "-p:HostMsi=$HostMsi" "-p:ClientMsi=$ClientMsi" "-p:RustHost=$rustHost" @cache -p:NuGetAudit=false
     if ($LASTEXITCODE) { throw 'Windows suite build failed.' }

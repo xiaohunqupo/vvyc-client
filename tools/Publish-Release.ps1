@@ -122,7 +122,7 @@ function Resolve-HostVersion {
 }
 
 function Resolve-ClientVersion {
-    $verFile = Join-Path $RepoRoot 'apps\windows-client\rust-client\installer-version.txt'
+    $verFile = Join-Path $RepoRoot 'apps\windows-client\rust-client\vvyc-version.txt'
     return (Get-Content -LiteralPath $verFile -Raw).Trim()
 }
 
@@ -158,9 +158,10 @@ function Invoke-BumpSelectedVersions([switch]$BumpWin, [switch]$BumpAnd, [switch
         [IO.File]::WriteAllText($hostCargo, $updated, [System.Text.UTF8Encoding]::new($false))
         $bumpedFiles += 'apps/windows-host/rust-host/Cargo.toml'
 
-        $clientVerFile = Join-Path $RepoRoot 'apps\windows-client\rust-client\installer-version.txt'
-        [IO.File]::WriteAllText($clientVerFile, "$nextHost`n", [System.Text.UTF8Encoding]::new($false))
-        $bumpedFiles += 'apps/windows-client/rust-client/installer-version.txt'
+        $clientVerFile = Join-Path $RepoRoot 'apps\windows-client\rust-client\vvyc-version.txt'
+        $nextClient = Step-PatchVersion ((Get-Content -LiteralPath $clientVerFile -Raw).Trim())
+        [IO.File]::WriteAllText($clientVerFile, "$nextClient`n", [System.Text.UTF8Encoding]::new($false))
+        $bumpedFiles += 'apps/windows-client/rust-client/vvyc-version.txt'
     }
     if ($BumpAnd) {
         $curAnd = Resolve-AndroidVersion
@@ -300,7 +301,7 @@ function Start-WindowsMsiJobs(
         if ($pyExe) { $env:PYTHON = $pyExe }
         Set-Location $repoRoot
         $argsList = @(
-            (Join-Path $repoRoot 'apps\windows-host\installers\VVRemote.Host.Setup\VVRemote.Host.Setup.wixproj'),
+            (Join-Path $repoRoot 'apps\windows-host\installers\vvyc.Host.Setup\vvyc.Host.Setup.wixproj'),
             '-c', 'Release',
             '-m:1',
             '-o', $hostOut,
@@ -364,7 +365,7 @@ function Complete-WindowsSuiteBundle(
         -HostMsi $hostMsi -ClientMsi $clientMsi -SuiteVersion $HostVersion -OutputDirectory $suiteOut
     if ($LASTEXITCODE -ne 0) { throw 'Windows Suite bundle build failed.' }
 
-    $bundleName = "VVRemote-Windows-$HostVersion-win-x64.exe"
+    $bundleName = "vvyc-Windows-$HostVersion-win-x64.exe"
     $bundlePath = Join-Path $suiteOut $bundleName
     if (Test-Path -LiteralPath $suiteVerify) {
         Remove-Item -LiteralPath $suiteVerify -Recurse -Force
@@ -615,7 +616,7 @@ $AndroidVersion = $AndroidInfo.Name
 $LinuxVersion = Resolve-LinuxSuiteVersion
 
 if ($BumpVersion -and $DryRun) {
-    if ($Windows) { $HostVersion = Step-PatchVersion $HostVersion; $ClientVersion = $HostVersion }
+    if ($Windows) { $HostVersion = Step-PatchVersion $HostVersion; $ClientVersion = Step-PatchVersion $ClientVersion }
     if ($Android) { $AndroidVersion = Step-PatchVersion $AndroidVersion; $AndroidInfo.Code = [string]([int]$AndroidInfo.Code + 1) }
     if ($Linux) { $LinuxVersion = Step-PatchVersion $LinuxVersion }
 }
@@ -750,7 +751,7 @@ if (-not $SkipBuild) {
 } elseif (-not $SkipGitHub) {
     Write-Phase 'Publishing GitHub Releases'
     if ($Windows) {
-        $exe = Join-Path $StageDir "VVRemote-Windows-$HostVersion-win-x64.exe"
+        $exe = Join-Path $StageDir "vvyc-Windows-$HostVersion-win-x64.exe"
         $ghReleaseJobs += Start-GitHubReleaseJob -Tag $winTag -Title "VV远程 $HostVersion" -Files @($exe) -BodyFile $NotesFile
     }
     if ($Android) {

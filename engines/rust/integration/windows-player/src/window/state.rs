@@ -38,7 +38,7 @@ use windows_sys::Win32::{
 };
 
 const CLIENT_SETTINGS_KEY: *const u16 =
-    windows_sys::core::w!(r"Software\VVRemote\Client");
+    windows_sys::core::w!(r"Software\vvyc\Client");
 const HOST_SCREEN_OFF_VALUE: *const u16 = windows_sys::core::w!("HostScreenOff");
 const LOCK_ON_DISCONNECT_VALUE: *const u16 = windows_sys::core::w!("LockOnDisconnect");
 
@@ -63,7 +63,7 @@ pub(super) fn save_display_mode_preference(mode: &str) {
         return;
     };
     let client_dir = std::path::PathBuf::from(local_app_data)
-        .join("VVRemote")
+        .join("vvyc")
         .join("Client");
     let profile_id = std::env::var("PIULINK_PROFILE_ID")
         .ok()
@@ -86,7 +86,7 @@ pub(super) fn save_hud_mode_preference(
         return;
     };
     let client_dir = std::path::PathBuf::from(local_app_data)
-        .join("VVRemote")
+        .join("vvyc")
         .join("Client");
     let profile_id = std::env::var("PIULINK_PROFILE_ID")
         .ok()
@@ -386,7 +386,7 @@ fn save_display_mode_preference_to_path(path: &std::path::Path, mode: &str) {
 pub(super) fn stream_trace_flag_path() -> Option<std::path::PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|base| {
         std::path::PathBuf::from(base)
-            .join("VVRemote")
+            .join("vvyc")
             .join("Client")
             .join("debug-trace.flag")
     })
@@ -395,7 +395,7 @@ pub(super) fn stream_trace_flag_path() -> Option<std::path::PathBuf> {
 pub(super) fn stream_trace_log_path() -> Option<std::path::PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|base| {
         std::path::PathBuf::from(base)
-            .join("VVRemote")
+            .join("vvyc")
             .join("Client")
             .join("logs")
             .join("stream-trace.jsonl")
@@ -415,7 +415,7 @@ pub(super) fn stream_trace_enabled() -> bool {
 pub(super) fn detailed_hud_log_path() -> Option<std::path::PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|base| {
         std::path::PathBuf::from(base)
-            .join("VVRemote")
+            .join("vvyc")
             .join("Client")
             .join("logs")
             .join("stream-hud.jsonl")

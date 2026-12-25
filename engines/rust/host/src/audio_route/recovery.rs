@@ -4,7 +4,7 @@ use std::{path::PathBuf, thread, time::Duration};
 pub(super) fn recovery_path() -> Result<PathBuf> {
     Ok(
         PathBuf::from(std::env::var_os("LOCALAPPDATA").context("missing LocalAppData")?)
-            .join("VVRemote")
+            .join("vvyc")
             .join("RustAudioRecovery")
             .join("route.json"),
     )

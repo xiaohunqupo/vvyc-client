@@ -30,7 +30,7 @@ impl Default for PreloginInviteBridge {
     fn default() -> Self {
         Self::new(
             local_data_dir()
-                .join("VVRemote")
+                .join("vvyc")
                 .join("RustHost")
                 .join("prelogin-invite.json"),
         )

@@ -214,7 +214,7 @@ impl DeviceAccessAuthority {
     pub fn open_default() -> Result<Self> {
         Self::open(
             local_data_dir()
-                .join("VVRemote")
+                .join("vvyc")
                 .join("RustHost")
                 .join("device-access.json"),
         )

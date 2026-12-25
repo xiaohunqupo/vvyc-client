@@ -5,5 +5,5 @@
   <String Id="WixExecFirewallExceptionsInstall" Value="正在添加防火墙规则" />
   <String Id="WixRollbackFirewallExceptionsUninstall" Value="正在恢复防火墙规则" />
   <String Id="WixExecFirewallExceptionsUninstall" Value="正在移除防火墙规则" />
-  <String Id="msierrFirewallCannotConnect" Value="无法连接 Windows 防火墙以配置 PiuLink 规则。" />
+  <String Id="msierrFirewallCannotConnect" Value="无法连接 Windows 防火墙以配置 VV远程 规则。" />
 </WixLocalization>

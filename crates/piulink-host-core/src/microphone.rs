@@ -632,7 +632,7 @@ mod win {
     fn mic_restore_journal_path() -> Option<std::path::PathBuf> {
         let base = std::env::var_os("ProgramData")
             .or_else(|| std::env::var_os("LOCALAPPDATA"))?;
-        Some(std::path::PathBuf::from(base).join("VVRemote").join("mic-restore.json"))
+        Some(std::path::PathBuf::from(base).join("vvyc").join("mic-restore.json"))
     }
 
     fn role_to_u32(role: ERole) -> u32 {

@@ -16,7 +16,7 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\..')).Path
 
 if (-not $OutputDir) {
-    $OutputDir = Join-Path $PSScriptRoot 'staging\VVRemote.Host.Rust'
+    $OutputDir = Join-Path $PSScriptRoot 'staging\vvyc.Host.Rust'
 }
 $OutputDir = [System.IO.Path]::GetFullPath($OutputDir)
 
@@ -267,7 +267,7 @@ Assert-ZeroDotNetRuntime -RootPath $OutputDir
 $manifestPath = Join-Path $OutputDir 'manifest.json'
 $manifestObj = [ordered]@{
     schemaVersion         = 1
-    product               = 'VVRemote.Host.Rust'
+    product               = 'vvyc.Host.Rust'
     runtime               = 'pure-rust'
     profile               = $Profile
     dotnetRuntimeDllCount = 0

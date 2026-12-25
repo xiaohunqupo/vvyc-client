@@ -104,7 +104,7 @@ if ($ExpectedInviteFromInput) {
     # Derive the current invitation independently of both the clipboard and the UI.
     $exe = (Get-Process -Id $window.Current.ProcessId).Path
     $assembly = [Reflection.Assembly]::LoadFrom([IO.Path]::ChangeExtension($exe,'dll'))
-    $credentialType = $assembly.GetType('VVRemote.Host.Services.WindowsCredentialStore',$true)
+    $credentialType = $assembly.GetType('vvyc.Host.Services.WindowsCredentialStore',$true)
     $store = [Activator]::CreateInstance($credentialType,$true)
     $credential = $credentialType.GetMethod('Read').Invoke($store,@('PiuLink/AddressInvite/v1'))
     if ($credential.Username -ne 'enabled' -and $credential.Username -notlike 'https://*') {throw 'The Host invitation must already be enabled.'}
@@ -203,7 +203,7 @@ if ($ClientWindowHandle) {
         }
         'PASS real local adapter MAC copied after contention'
         Select-Page 'DiagnosticsNavButton'
-        Check-LogCopy $window 'View logs' 'VVRemote Host logs' 'Copy'
+        Check-LogCopy $window 'View logs' 'vvyc Host logs' 'Copy'
         $client = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$ClientWindowHandle)
         if ((Get-Process -Id $client.Current.ProcessId).ProcessName -ne 'PiuLink.Client') {throw 'Unexpected client process.'}
         $advanced = Find-Control $client ([Windows.Automation.AutomationElement]::NameProperty) '高级串流设置'

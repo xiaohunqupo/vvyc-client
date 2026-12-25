@@ -28,7 +28,7 @@ pub fn warn_if_enabled_on_default_port(port: u16) {
         )
     };
     if should_warn(port, result == ERROR_SUCCESS && enabled != 0) {
-        eprintln!("GameStream is still enabled in GeForce Experience. This can conflict with the VVRemote Host.");
+        eprintln!("GameStream is still enabled in GeForce Experience. This can conflict with the vvyc Host.");
         eprintln!("Disable GameStream on the SHIELD tab in GeForce Experience or change the Host port setting.");
     }
 }

@@ -282,7 +282,7 @@ pub(super) fn audio_exclude_paths() -> Vec<std::path::PathBuf> {
     if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
         paths.push(
             std::path::PathBuf::from(dir)
-                .join("VVRemote")
+                .join("vvyc")
                 .join("Host")
                 .join("audio-exclude-processes.txt"),
         );
@@ -290,7 +290,7 @@ pub(super) fn audio_exclude_paths() -> Vec<std::path::PathBuf> {
     if let Some(dir) = std::env::var_os("PROGRAMDATA") {
         paths.push(
             std::path::PathBuf::from(dir)
-                .join("VVRemote")
+                .join("vvyc")
                 .join("Host")
                 .join("audio-exclude-processes.txt"),
         );

@@ -9,7 +9,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $bundleFile = Get-Item -LiteralPath $Bundle
-if ($bundleFile.Name -notmatch '^VVRemote-Windows-(\d+\.\d+\.\d+)-win-x64\.exe$') {
+if ($bundleFile.Name -notmatch '^vvyc-Windows-(\d+\.\d+\.\d+)-win-x64\.exe$') {
     throw 'Select the canonical public Windows suite EXE.'
 }
 $version = $Matches[1]

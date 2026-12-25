@@ -246,7 +246,7 @@ fn verify_child() {
     };
     let primary_address = primary.discovery.address;
     let data_file = appdata
-        .join("VVRemote")
+        .join("vvyc")
         .join("Client")
         .join("hosts.json");
     fs::create_dir_all(data_file.parent().unwrap()).unwrap();

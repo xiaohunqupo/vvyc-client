@@ -3,8 +3,8 @@
 Windows 整合安装包会安装控制端的 `vvyc-cli.exe` 和被控端的 `vvyc-host-cli.exe`。可从各自的安装目录运行，或在 PowerShell 中使用完整路径。另行构建的控制端便携包也附带 `vvyc-cli.exe`。
 
 ```powershell
-$client = "$env:ProgramFiles\VVRemote\Client\vvyc-cli.exe"
-$hostCli = "$env:ProgramFiles\VVRemote\VVRemote Host\vvyc-host-cli.exe"
+$client = "$env:ProgramFiles\vvyc\Client\vvyc-cli.exe"
+$hostCli = "$env:ProgramFiles\vvyc\vvyc Host\vvyc-host-cli.exe"
 & $client --help
 & $hostCli --help
 ```
@@ -13,7 +13,7 @@ $hostCli = "$env:ProgramFiles\VVRemote\VVRemote Host\vvyc-host-cli.exe"
 
 | 命令 | 用途 |
 | --- | --- |
-| `hosts [--json]` | 读取当前 Windows 用户在 VVRemote Client 保存的主机列表与配置 ID。 |
+| `hosts [--json]` | 读取当前 Windows 用户在 vvyc Client 保存的主机列表与配置 ID。 |
 | `discover [--json]` | 在局域网发现 Host。 |
 | `probe <host> [--json]` | 检查 Host 的 GameStream TCP 端口。 |
 | `apps <host> [--json]` | 列出已配对 Host 发布的应用。 |
@@ -24,7 +24,7 @@ $hostCli = "$env:ProgramFiles\VVRemote\VVRemote Host\vvyc-host-cli.exe"
 | `diagnose [--json] [--upload] [--dry-run] [--yes] [--description TEXT]` | 无状态输出仅含应用信息与脱敏事件码的诊断 JSON；加 `--upload --dry-run` 仅本地预览，经确认后加 `--yes` 上传。 |
 | `upload-logs [--json] [--dry-run] [--yes] [--description TEXT]` | 先用 `--dry-run --json` 无状态生成脱敏预览，经用户明确允许后再传入 `--yes` 上传客户端日志。 |
 
-`<host>` 支持保存的名称、配置 ID、IPv4、IPv6 或主机名，包括 Tailscale 地址。重名时用 `hosts` 列出的 ID。指定端口时用 `host:port` 或 `[IPv6]:port`。连接身份与同一 Windows 用户下的 VVRemote Client 图形界面共用。首次连接启用了设备授权的 Host 时，请先在图形客户端完成密码验证、主机确认或邀请链接授权。
+`<host>` 支持保存的名称、配置 ID、IPv4、IPv6 或主机名，包括 Tailscale 地址。重名时用 `hosts` 列出的 ID。指定端口时用 `host:port` 或 `[IPv6]:port`。连接身份与同一 Windows 用户下的 vvyc Client 图形界面共用。首次连接启用了设备授权的 Host 时，请先在图形客户端完成密码验证、主机确认或邀请链接授权。
 
 ```powershell
 & $client discover --json
@@ -78,7 +78,7 @@ $hostCli = "$env:ProgramFiles\VVRemote\VVRemote Host\vvyc-host-cli.exe"
 & $client upload-logs --dry-run --json --description "切换分辨率后超时"
 ```
 
-如需将脱敏摘要上传以便进一步排查，AI 必须先把 `--dry-run --json` 返回的 `payload`（仅含版本号、粗粒度系统/架构信息与优先保留 ERROR/WARN 的事件码白名单，不含用户名、电脑名、IP 地址、密钥、邀请链接或文件路径）展示给用户；非交互管道未传 `--yes` 时会以退出码 `2` 拒绝上传，**仅在用户明确允许后**才通过交互确认或传入 `--yes` 发起上传（CLI `upload-logs` 由客户端 `vvyc-cli.exe` 提供；主机端如需上传脱敏日志，请在 VVRemote Host 图形界面点击「上传诊断日志」）：
+如需将脱敏摘要上传以便进一步排查，AI 必须先把 `--dry-run --json` 返回的 `payload`（仅含版本号、粗粒度系统/架构信息与优先保留 ERROR/WARN 的事件码白名单，不含用户名、电脑名、IP 地址、密钥、邀请链接或文件路径）展示给用户；非交互管道未传 `--yes` 时会以退出码 `2` 拒绝上传，**仅在用户明确允许后**才通过交互确认或传入 `--yes` 发起上传（CLI `upload-logs` 由客户端 `vvyc-cli.exe` 提供；主机端如需上传脱敏日志，请在 vvyc Host 图形界面点击「上传诊断日志」）：
 
 ```powershell
 & $client upload-logs --yes --json --description "切换分辨率后超时"

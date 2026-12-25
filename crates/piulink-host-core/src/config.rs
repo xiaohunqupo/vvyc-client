@@ -81,13 +81,12 @@ pub fn default_file_inbox() -> String {
         if !profile.is_empty() {
             return PathBuf::from(profile)
                 .join("Downloads")
-                .join("VVRemote")
+                .join("vvyc")
                 .to_string_lossy()
                 .to_string();
         }
     }
-    local_data_dir()
-        .join("VVRemote")
+    crate::product::windows_product_dir(local_data_dir())
         .join("Inbox")
         .to_string_lossy()
         .to_string()
@@ -100,7 +99,7 @@ pub struct HostConfig {
 
 impl Default for HostConfig {
     fn default() -> Self {
-        Self::new(local_data_dir().join("VVRemote").join("RustHost"))
+        Self::new(crate::product::windows_product_dir(local_data_dir()).join("RustHost"))
     }
 }
 

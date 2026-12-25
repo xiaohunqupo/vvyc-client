@@ -14,7 +14,7 @@ use windows_sys::Win32::{
 const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
 const DEPENDENCIES: &str = r"SOFTWARE\Classes\Installer\Dependencies";
 const UPGRADE_CODE: &str = "{A7C4E2B1-6D90-4F38-9C15-2E8B7A4D6F01}";
-const APPEARANCE: &str = r"Software\VVRemote\Windows\Appearance";
+const APPEARANCE: &str = r"Software\vvyc\Windows\Appearance";
 const WINDOWS_APPEARANCE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 
 pub(super) fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
@@ -209,6 +209,7 @@ pub(crate) fn system_prefers_dark() -> bool {
 
 pub(crate) fn load_matte_theme() -> MatteTheme {
     Key::open(HKEY_CURRENT_USER, APPEARANCE, 0)
+        .or_else(|| Key::open(HKEY_CURRENT_USER, r"Software\VVRemote\Windows\Appearance", 0))
         .and_then(|key| key.string("MatteTheme"))
         .map(|val| MatteTheme::from_attr(&val))
         .unwrap_or(MatteTheme::Dark)
@@ -357,8 +358,13 @@ pub(super) fn installation(executable: &Path) -> Option<Installation> {
             let Some(product) = installed.child(&id) else {
                 continue;
             };
-            if product.string("DisplayName").as_deref() != Some("VVRemote Client")
-                || product.string("Publisher").as_deref() != Some("VVRemote")
+            let display_name = product.string("DisplayName");
+            let publisher = product.string("Publisher");
+            let current_product = display_name.as_deref() == Some("VV远程")
+                && publisher.as_deref() == Some("VV远程");
+            let previous_product = display_name.as_deref() == Some("vvyc Client")
+                && publisher.as_deref() == Some("vvyc");
+            if !(current_product || previous_product)
                 || !product
                     .os_string("InstallLocation")
                     .is_some_and(|path| same_path(Path::new(&path), directory))
@@ -395,7 +401,7 @@ pub(super) fn installation(executable: &Path) -> Option<Installation> {
                 continue;
             };
             if bundle.string("DisplayName").as_deref() == Some("VV远程")
-                && bundle.string("Publisher").as_deref() == Some("VVRemote")
+                && bundle.string("Publisher").as_deref() == Some("vvyc")
                 && bundle.contains("BundleUpgradeCode", UPGRADE_CODE)
             {
                 let client = bundle
@@ -477,7 +483,7 @@ fn registered_bundle(path: &Path, bundle: &str, version: &str) -> bool {
     let expected = Path::new(&program_data)
         .join("Package Cache")
         .join(bundle)
-        .join(format!("VVRemote-Windows-{version}-win-x64.exe"));
+        .join(format!("vvyc-Windows-{version}-win-x64.exe"));
     same_path(path, &expected)
         && expected.ancestors().all(|ancestor| {
             std::fs::symlink_metadata(ancestor)

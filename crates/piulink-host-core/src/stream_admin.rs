@@ -2,7 +2,7 @@
 //!
 //! Enrolls authorized client certificates (`action: "enroll"`) and arms
 //! launch permits (`action: "arm"`) via `/api/piulink/device-access` using
-//! the credential stored in Windows Credential Manager (`VVRemote/Host/Sunshine control`).
+//! the credential stored in Windows Credential Manager (`vvyc/Host/Sunshine control`).
 
 use crate::tls_identity::compute_spki_sha256_upper;
 use anyhow::{bail, Result};
@@ -47,7 +47,7 @@ fn read_stream_host_cert_spki_upper() -> Option<String> {
                 .filter(|v| !v.is_empty())
                 .map(std::path::PathBuf::from)
         })?;
-    let pem_path = base.join("VVRemote").join("RustHost").join("host.pem");
+    let pem_path = base.join("vvyc").join("RustHost").join("host.pem");
     let pem_bytes = std::fs::read(&pem_path).ok()?;
     let mut reader = std::io::BufReader::new(pem_bytes.as_slice());
     let cert = rustls_pemfile::certs(&mut reader).next()?.ok()?;

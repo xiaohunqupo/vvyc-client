@@ -33,7 +33,7 @@ impl UnlockStore {
             .ok_or("无法找到 Windows 本地应用数据目录。")?;
         Ok(Self {
             directory: PathBuf::from(local)
-                .join("VVRemote")
+                .join("vvyc")
                 .join("Client")
                 .join("unlock"),
         })

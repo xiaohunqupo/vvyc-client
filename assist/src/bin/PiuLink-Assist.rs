@@ -42,7 +42,7 @@ fn collect() -> Report {
         .and_then(|k| {
             k.enum_keys().flatten().find_map(|name| {
                 let sub = k.open_subkey(name).ok()?;
-                if sub.get_value::<String, _>("DisplayName").ok()? != "VVRemote Host" {
+                if sub.get_value::<String, _>("DisplayName").ok()? != "vvyc Host" {
                     return None;
                 }
                 let v: String = sub.get_value("DisplayVersion").ok()?;
@@ -112,7 +112,7 @@ fn run() -> Result<()> {
             .unwrap_or_else(|| "无可用日志".into())
     };
     println!(
-        "\n客服 owner 已通过服务器验证，请核对身份。\n\nWindows 构建号    {}\nVVRemote Host      {version}\n串流服务          {service}\n显示恢复错误行    {}\n启动错误行        {}\n\n每份日志仅统计末尾 32 KiB。仅以上摘要经阿里云中继发给客服，无法远程控制。\n120 秒内输入 YES 并回车同意发送，其他输入拒绝。",
+        "\n客服 owner 已通过服务器验证，请核对身份。\n\nWindows 构建号    {}\nvvyc Host      {version}\n串流服务          {service}\n显示恢复错误行    {}\n启动错误行        {}\n\n每份日志仅统计末尾 32 KiB。仅以上摘要经阿里云中继发给客服，无法远程控制。\n120 秒内输入 YES 并回车同意发送，其他输入拒绝。",
         r.windows_build
             .map(|v| v.to_string())
             .unwrap_or_else(|| "未知".into()),

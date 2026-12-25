@@ -146,7 +146,7 @@ fn send_err(pipe: &str, req: WireRequest) -> String {
 #[test]
 fn e2e_local_access_every_command_and_button_matrix() {
     let data_dir = temp_data_dir("matrix");
-    let pipe = format!("ATIPiuLabs.VVRemote.Host.E2E.{}", std::process::id());
+    let pipe = format!("ATIPiuLabs.vvyc.Host.E2E.{}", std::process::id());
     let comp_port = pick_free_port();
 
     let host = HostGuard::spawn(&pipe, &data_dir, comp_port, true);
@@ -515,7 +515,7 @@ fn e2e_local_access_every_command_and_button_matrix() {
     host.shutdown_via_exit_flag();
 
     // Relaunch with same data_dir and verify state persisted!
-    let pipe2 = format!("ATIPiuLabs.VVRemote.Host.E2E.Restart.{}", std::process::id());
+    let pipe2 = format!("ATIPiuLabs.vvyc.Host.E2E.Restart.{}", std::process::id());
     let comp_port2 = pick_free_port();
     let host2 = HostGuard::spawn(&pipe2, &data_dir, comp_port2, true);
     let st2 = send_ok(&pipe2, WireRequest::simple("language"))
@@ -533,7 +533,7 @@ fn e2e_local_access_every_command_and_button_matrix() {
 #[test]
 fn e2e_cli_subcommands_and_msi_flags_against_live_host() {
     let data_dir = temp_data_dir("cli");
-    let pipe = format!("ATIPiuLabs.VVRemote.Host.E2E.CLI.{}", std::process::id());
+    let pipe = format!("ATIPiuLabs.vvyc.Host.E2E.CLI.{}", std::process::id());
     let comp_port = pick_free_port();
 
     let host = HostGuard::spawn(&pipe, &data_dir, comp_port, true);
@@ -664,7 +664,7 @@ fn e2e_cli_subcommands_and_msi_flags_against_live_host() {
 #[test]
 fn e2e_non_silent_tray_mode_launches_and_exits_cleanly() {
     let data_dir = temp_data_dir("tray-live");
-    let pipe = format!("ATIPiuLabs.VVRemote.Host.E2E.Tray.{}", std::process::id());
+    let pipe = format!("ATIPiuLabs.vvyc.Host.E2E.Tray.{}", std::process::id());
     let comp_port = pick_free_port();
 
     // Launch WITHOUT --silent to verify Win32 Shell_NotifyIconW + Status Window + LocalAccess coexistence

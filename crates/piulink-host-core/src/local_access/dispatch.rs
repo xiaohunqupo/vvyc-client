@@ -1005,8 +1005,8 @@ impl HostRuntimeState {
                             .or_else(|| {
                                 std::env::var_os("ProgramFiles").map(|pf| {
                                     PathBuf::from(pf)
-                                        .join("VVRemote")
-                                        .join("VVRemote Host")
+                                        .join("vvyc")
+                                        .join("vvyc Host")
                                         .join("vvyc-host.exe")
                                 })
                             })

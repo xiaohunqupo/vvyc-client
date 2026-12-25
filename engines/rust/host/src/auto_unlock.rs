@@ -125,7 +125,7 @@ fn host_prefs_path() -> Option<PathBuf> {
         .or_else(|| env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()))?;
     Some(
         PathBuf::from(base)
-            .join("VVRemote")
+            .join("vvyc")
             .join("RustHost")
             .join("host-prefs.json"),
     )

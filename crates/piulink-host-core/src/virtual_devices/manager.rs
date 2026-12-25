@@ -158,7 +158,7 @@ pub struct VirtualDeviceManager {
 impl Default for VirtualDeviceManager {
     fn default() -> Self {
         let state_path = local_data_dir()
-            .join("VVRemote")
+            .join("vvyc")
             .join("RustHost")
             .join("virtual-devices-state.json");
         let mut dirs = Vec::new();
@@ -224,7 +224,7 @@ impl VirtualDeviceManager {
         let probed = probe_virtual_devices_registry();
         let vdd_info = inspect_vdd(None);
         let mic_has_package = self.has_mic_package();
-        let vdd_installed = vdd_info.installed || !probed.vdd_devices.is_empty();
+        let vdd_installed = vdd_info.installed;
         let vdd_enabled = vdd_info.installed && vdd_info.enabled;
         let wasapi_mic_ready = crate::microphone::has_wasapi_virtual_microphone();
         let mic_ready = !probed.mic_devices.is_empty() || wasapi_mic_ready;
@@ -232,8 +232,6 @@ impl VirtualDeviceManager {
 
         let vdd_devices = if vdd_info.installed {
             vec![vdd_info.display_name.clone()]
-        } else if !probed.vdd_devices.is_empty() {
-            probed.vdd_devices.clone()
         } else {
             Vec::new()
         };
@@ -378,14 +376,15 @@ impl VirtualDeviceManager {
 
             match action {
                 MsiDeviceAction::InstallDisplay => {
-                    if let Some(inf) = self.find_inf(&[
+                    let Some(inf) = self.find_inf(&[
                         "display/MttVDD.inf",
                         "MttVDD.inf",
                         "display/PiuLinkDisplay.inf",
                         "PiuLinkDisplay.inf",
-                    ]) {
-                        vdd_setup::install_piulink_virtual_display(&inf)?;
-                    }
+                    ]) else {
+                        bail!("Bundled virtual display driver is missing.");
+                    };
+                    vdd_setup::install_piulink_virtual_display(&inf)?;
                 }
                 MsiDeviceAction::RollbackDisplay => {
                     vdd_setup::rollback_piulink_virtual_display()?;

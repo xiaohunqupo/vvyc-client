@@ -1,4 +1,4 @@
-# VVRemote Host for Windows（纯 Rust）
+# vvyc Host for Windows（纯 Rust）
 
 `apps/windows-host/rust-host` 是 **VV远程 被控端**的纯 Rust 实现，与核心库 `crates/piulink-host-core` 及统一纯 Rust 串流引擎 `piulink-stream-host`（`engines/rust/host`，Windows 服务名 `vvyc-host`）直接协作。
 

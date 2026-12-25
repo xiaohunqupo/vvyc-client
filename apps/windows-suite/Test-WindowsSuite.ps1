@@ -122,7 +122,7 @@ foreach ($pkg in $chain) {
     $original = Get-AdminFiles $inputs[$role] "reference-$role"
     $restored = Get-AdminFiles $msi "bundle-$role"
     Assert-EqualFiles $original $restored "$role installation files"
-    $app = Join-Path $work ("bundle-$role/PFiles64/VVRemote/VVRemote $role/" + $(if ($role -eq 'Host') { 'vvyc-host.exe' } else { 'vvyc.exe' }))
+    $app = Join-Path $work ("bundle-$role/PFiles64/vvyc/vvyc $role/" + $(if ($role -eq 'Host') { 'vvyc-host.exe' } else { 'vvyc.exe' }))
     $appRoot = Split-Path -Parent $app
     $isPureRustHost = ($role -eq 'Host') -and
         (Test-Path -LiteralPath (Join-Path $appRoot 'vvyc-host.exe') -PathType Leaf) -and

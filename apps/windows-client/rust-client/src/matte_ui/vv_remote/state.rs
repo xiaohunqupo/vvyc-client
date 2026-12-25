@@ -125,6 +125,7 @@ pub(crate) struct VvRemoteState {
     pub(crate) lan_stealth: bool,
     pub(crate) account_menu_open: bool,
     pub(crate) more_menu_open: bool,
+    pub(crate) vdd_warn_open: bool,
     pub(crate) more_page: Option<VvMorePage>,
     pub(crate) client_locked: bool,
     pub(crate) lock_unlocking: bool,

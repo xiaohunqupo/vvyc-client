@@ -220,8 +220,8 @@ pub(super) fn handle(command: &Command) -> Result<State, String> {
                     let dir = std::env::var_os("LOCALAPPDATA")
                         .map(PathBuf::from)
                         .unwrap_or_else(|| PathBuf::from("."))
-                        .join("VVRemote")
-                        .join("VVRemote Host")
+                        .join("vvyc")
+                        .join("vvyc Host")
                         .join("logs");
                     std::fs::create_dir_all(&dir)
                         .map_err(|e| format!("无法创建或访问被控端日志目录：{e}"))?;
@@ -244,7 +244,7 @@ pub(super) fn handle(command: &Command) -> Result<State, String> {
                                 .map(PathBuf::from)
                                 .unwrap_or_else(|| PathBuf::from("."))
                                 .join("Downloads")
-                                .join("VVRemote")
+                                .join("vvyc")
                         }
                     };
                     std::fs::create_dir_all(&dir)
@@ -257,7 +257,7 @@ pub(super) fn handle(command: &Command) -> Result<State, String> {
                 "recoverWindows" | "repairDesktop" | "installMic"
                 | "enableSsh" | "disableSsh" | "disconnectStream" | "openWebAccess"
                 | "openSendFiles" | "openHostConsole" => {
-                    return Err("请先启动 VVRemote Host 后再执行此操作。".to_string());
+                    return Err("请先启动 vvyc Host 后再执行此操作。".to_string());
                 }
                 _ => return Err(format!("不支持的服务操作：{action}")),
             }
@@ -530,7 +530,7 @@ fn build_state() -> State {
 }
 
 fn local_piulink_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("VVRemote"))
+    std::env::var_os("LOCALAPPDATA").map(piulink_host_core::product::windows_product_dir)
 }
 
 fn devices_json_path() -> Option<PathBuf> {
@@ -643,7 +643,7 @@ fn ensure_invite_runner_started(authority: &Arc<Mutex<DeviceAccessAuthority>>) {
                         return Some(portable);
                     }
                     dir.parent()
-                        .map(|root| piulink_host_core::product::direct_exe(&root.join("VVRemote Host")))
+                        .map(|root| piulink_host_core::product::direct_exe(&root.join("vvyc Host")))
                 })
                 .unwrap_or_else(|| PathBuf::from(piulink_host_core::product::DIRECT_EXE));
             *guard = Some(DirectInviteRunner::spawn(

@@ -129,7 +129,7 @@ impl Default for DisplayRecoveryJournal {
     fn default() -> Self {
         Self::new(
             local_data_dir()
-                .join("VVRemote")
+                .join("vvyc")
                 .join("RustHost")
                 .join("display-recovery.json"),
         )

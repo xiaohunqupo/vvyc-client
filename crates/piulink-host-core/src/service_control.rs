@@ -178,7 +178,7 @@ pub fn guardian_check() -> ServiceStatusSnapshot {
 }
 
 /// Returns `true` when a standalone third-party `SunshineService` (whose `ImagePath` does not point
-/// into `VVRemote Host`) is registered in the Windows Service Control Manager.
+/// into `vvyc Host`) is registered in the Windows Service Control Manager.
 pub fn is_external_sunshine_service_installed() -> bool {
     #[cfg(windows)]
     {
@@ -1390,7 +1390,7 @@ mod tests {
             r#""C:\Program Files\Sunshine\tools\sunshinesvc.exe""#
         ));
         assert!(!is_external_sunshine_image_path(
-            r#""C:\Program Files\VVRemote\VVRemote Host\engine\tools\sunshinesvc.exe""#
+            r#""C:\Program Files\vvyc\vvyc Host\engine\tools\sunshinesvc.exe""#
         ));
         assert!(!is_external_sunshine_image_path(""));
     }

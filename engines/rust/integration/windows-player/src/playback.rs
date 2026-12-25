@@ -226,7 +226,7 @@ fn trace_playback_record(
             || std::env::var_os("LOCALAPPDATA")
                 .map(|base| {
                     std::path::PathBuf::from(base)
-                        .join("VVRemote")
+                        .join("vvyc")
                         .join("Client")
                         .join("debug-trace.flag")
                         .exists()
@@ -244,7 +244,7 @@ fn trace_playback_record(
         return;
     };
     let path = std::path::PathBuf::from(base)
-        .join("VVRemote")
+        .join("vvyc")
         .join("Client")
         .join("logs")
         .join("stream-trace.jsonl");

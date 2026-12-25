@@ -62,7 +62,7 @@ fn host_engine_config_path() -> Result<PathBuf, String> {
     let local_app_data = std::env::var_os("LOCALAPPDATA")
         .ok_or_else(|| "未检测到 LOCALAPPDATA 环境变量，无法定位引擎配置文件。".to_owned())?;
     Ok(PathBuf::from(local_app_data)
-        .join("VVRemote")
+        .join("vvyc")
         .join("RustHost")
         .join("host.conf"))
 }
@@ -441,7 +441,7 @@ pub(crate) fn save_host_engine_config(cfg: &HostEngineConfig) -> Result<(), Stri
 
 fn local_file_inbox_config_path() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
-        .map(|dir| PathBuf::from(dir).join("VVRemote").join("Host").join("file-inbox.txt"))
+        .map(|dir| PathBuf::from(dir).join("vvyc").join("Host").join("file-inbox.txt"))
 }
 
 pub(crate) fn load_local_file_inbox() -> String {
@@ -461,7 +461,7 @@ pub(crate) fn load_shared_file_inbox() -> String {
     }
     if let Some(path) = std::env::var_os("LOCALAPPDATA").map(|dir| {
         PathBuf::from(dir)
-            .join("VVRemote")
+            .join("vvyc")
             .join("RustHost")
             .join("host-prefs.json")
     }) {
@@ -480,7 +480,7 @@ pub(crate) fn load_shared_file_inbox() -> String {
         if !profile.is_empty() {
             return PathBuf::from(profile)
                 .join("Downloads")
-                .join("VVRemote")
+                .join("vvyc")
                 .to_string_lossy()
                 .to_string();
         }
@@ -506,7 +506,7 @@ pub(crate) fn save_local_file_inbox(inbox_path: &str) -> Result<String, String> 
     crate::devices::write_text_atomic(&cfg_path, &trimmed).map_err(|e| format!("无法保存收件目录配置：{e}"))?;
     if let Some(prefs_path) = std::env::var_os("LOCALAPPDATA").map(|dir| {
         PathBuf::from(dir)
-            .join("VVRemote")
+            .join("vvyc")
             .join("RustHost")
             .join("host-prefs.json")
     }) {
@@ -547,7 +547,7 @@ pub(crate) fn installed_version_label(executable: &Path) -> String {
     if let Some(inst) = system::installation(executable) {
         inst.version
     } else {
-        include_str!("../../installer-version.txt").trim().to_owned()
+        include_str!("../../vvyc-version.txt").trim().to_owned()
     }
 }
 

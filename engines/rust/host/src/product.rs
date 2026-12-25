@@ -3,17 +3,35 @@
 //! Keep in sync with `crates/piulink-host-core/src/product.rs`.
 
 #[cfg(windows)]
-pub const LOCAL_DATA_DIR: &str = "VVRemote";
+pub const LOCAL_DATA_DIR: &str = "vvyc";
+#[cfg(windows)]
+pub const LEGACY_LOCAL_DATA_DIR: &str = "VVRemote";
 #[cfg(not(windows))]
 pub const LOCAL_DATA_DIR: &str = "PiuLink";
 
+pub fn migrate_windows_product_dirs() {
+    #[cfg(windows)]
+    {
+        for variable in ["LOCALAPPDATA", "ProgramData", "PIULINK_PROFILE_LOCALAPPDATA"] {
+            if let Some(base) = std::env::var_os(variable).filter(|value| !value.is_empty()) {
+                let base = std::path::PathBuf::from(base);
+                let current = base.join(LOCAL_DATA_DIR);
+                let legacy = base.join(LEGACY_LOCAL_DATA_DIR);
+                if !current.exists() && legacy.is_dir() {
+                    let _ = std::fs::rename(&legacy, &current);
+                }
+            }
+        }
+    }
+}
+
 pub const HOST_EXE: &str = "vvyc-host.exe";
-pub const HOST_INSTALL_DIR: &str = "VVRemote Host";
-pub const COMPANY_DIR: &str = "VVRemote";
+pub const HOST_INSTALL_DIR: &str = "vvyc Host";
+pub const COMPANY_DIR: &str = "vvyc";
 pub const STREAM_SERVICE: &str = "vvyc-host";
-pub const PIPE_PATH: &str = r"\\.\pipe\VVRemote.Host.LocalAccess.v1";
-pub const HOST_CREDENTIAL_TARGET: &str = "VVRemote/Host/Sunshine control";
-pub const DEFAULT_HOST_LABEL: &str = "VVRemote";
+pub const PIPE_PATH: &str = r"\\.\pipe\vvyc.Host.LocalAccess.v1";
+pub const HOST_CREDENTIAL_TARGET: &str = "vvyc/Host/Sunshine control";
+pub const DEFAULT_HOST_LABEL: &str = "vvyc";
 pub const STREAM_HOST_EXE: &str = "vvyc-stream-host.exe";
 pub const STREAM_HOST_EXE_LEGACY: &str = "piulink-stream-host.exe";
 pub const DXGI_SDR_EXE: &str = "vvyc-dxgi-sdr.exe";

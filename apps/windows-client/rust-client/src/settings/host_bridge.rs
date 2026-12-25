@@ -176,20 +176,27 @@ pub(crate) enum LocalHostPoll {
     TransientBusy,
 }
 
+fn local_vdd_summary(installed: bool) -> LocalHostSummary {
+    let vdd = piulink_host_core::virtual_devices::inspect_vdd(None);
+    LocalHostSummary {
+        installed,
+        vdd_installed: vdd.installed,
+        vdd_enabled: vdd.enabled,
+        ..LocalHostSummary::default()
+    }
+}
+
 pub(crate) fn query_local_access_summary(executable: &Path, stop: &AtomicBool) -> LocalHostPoll {
     let Some(target) = access::Target::beside(executable) else {
-        return LocalHostPoll::Offline(LocalHostSummary::default());
+        return LocalHostPoll::Offline(local_vdd_summary(false));
     };
     if !target.is_installed() {
-        return LocalHostPoll::Offline(LocalHostSummary::default());
+        return LocalHostPoll::Offline(local_vdd_summary(false));
     }
     match target.request(access::Command::Status, stop) {
         Ok(state) => LocalHostPoll::Ready(LocalHostSummary::from_state(state)),
         Err(_) => match target.check_pipe_state() {
-            access::ConnectFailure::NotRunning => LocalHostPoll::Offline(LocalHostSummary {
-                installed: true,
-                ..LocalHostSummary::default()
-            }),
+            access::ConnectFailure::NotRunning => LocalHostPoll::Offline(local_vdd_summary(true)),
             _ => LocalHostPoll::TransientBusy,
         },
     }

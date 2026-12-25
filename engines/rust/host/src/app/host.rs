@@ -435,7 +435,7 @@ impl Host {
                         if env::var_os("PIULINK_PROFILE_LOCALAPPDATA").is_none() {
                             if let Some(dir) = env::var_os("LOCALAPPDATA") {
                                 let log_path = std::path::PathBuf::from(dir)
-                                    .join("VVRemote")
+                                    .join("vvyc")
                                     .join("RustHost")
                                     .join("last-launch-error.log");
                                 let _ = std::fs::write(&log_path, format!("{path} 400: {detail}\n"));

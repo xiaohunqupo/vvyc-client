@@ -173,7 +173,7 @@ fn init_crash_log() {
     let program_data = std::env::var_os("ProgramData")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"));
-    let dir = program_data.join("VVRemote");
+    let dir = program_data.join("vvyc");
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
@@ -414,7 +414,7 @@ fn prelogin_profile_record_path() -> std::path::PathBuf {
     let program_data = std::env::var_os("ProgramData")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"));
-    program_data.join("VVRemote").join("prelogin-profile.txt")
+    program_data.join("vvyc").join("prelogin-profile.txt")
 }
 
 #[cfg(windows)]
@@ -464,7 +464,7 @@ fn load_prelogin_local_app_data() -> Option<(std::path::PathBuf, Option<String>)
         None => (trimmed, None),
     };
     let path = std::path::PathBuf::from(path);
-    (path.is_absolute() && path.join("VVRemote").join("RustHost").is_dir()).then_some((path, owner))
+    (path.is_absolute() && path.join("vvyc").join("RustHost").is_dir()).then_some((path, owner))
 }
 
 #[cfg(windows)]
@@ -539,8 +539,8 @@ fn open_stream_host_log(local_app_data: &OsStr, token: &OwnedHandle) -> Option<s
     };
     let base = std::path::PathBuf::from(local_app_data);
     let dir = base
-        .join("VVRemote")
-        .join("VVRemote Host")
+        .join("vvyc")
+        .join("vvyc Host")
         .join("logs");
     if any_reparse_point_in_chain(&base, &dir) {
         eprintln!("Service: refusing to use reparse point in stream-host log dir {}", dir.display());
@@ -598,7 +598,7 @@ fn open_prelogin_stream_host_log() -> Option<std::fs::File> {
     let base = std::env::var_os("ProgramData")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"));
-    let dir = base.join("VVRemote").join("logs");
+    let dir = base.join("vvyc").join("logs");
     if any_reparse_point_in_chain(&base, &dir) {
         eprintln!("Service: refusing to use reparse point in prelogin log dir {}", dir.display());
         return None;
@@ -687,7 +687,7 @@ fn launch_in_session_ex(
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("PIULINK_PROFILE_LOCALAPPDATA"));
         // Never open/rotate logs inside user-writable %LOCALAPPDATA% when running as pre-login SYSTEM;
-        // redirect pre-login worker output to SYSTEM-owned %ProgramData%\VVRemote\\logs\prelogin-host.log.
+        // redirect pre-login worker output to SYSTEM-owned %ProgramData%\vvyc\\logs\prelogin-host.log.
         let log_file = if redirect_stream_host && is_prelogin_override {
             open_prelogin_stream_host_log()
         } else if redirect_stream_host {
@@ -1675,7 +1675,7 @@ impl Worker {
             return false;
         };
         let prefs_path = std::path::PathBuf::from(local_app_data)
-            .join("VVRemote")
+            .join("vvyc")
             .join("RustHost")
             .join("host-prefs.json");
         let Ok(raw) = std::fs::read_to_string(&prefs_path) else {
@@ -2221,6 +2221,7 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
 }
 #[cfg(windows)]
 fn main() -> io::Result<()> {
+    crate::product::migrate_windows_product_dirs();
     init_crash_log();
     unsafe { SetUnhandledExceptionFilter(Some(unhandled_exception_filter)) };
     let cli_args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -2376,7 +2377,7 @@ mod tests {
     #[test]
     fn prelogin_profile_write_deduplicates_unchanged_content() {
         let dir = tempfile::tempdir().unwrap();
-        let record = dir.path().join("VVRemote").join("prelogin-profile.txt");
+        let record = dir.path().join("vvyc").join("prelogin-profile.txt");
         let first = "S-1-5-21-1\nC:\\Users\\Alice\\AppData\\Local";
         let second = "S-1-5-21-2\nC:\\Users\\Bob\\AppData\\Local";
         assert!(write_prelogin_profile_if_changed(&record, first).unwrap());

@@ -24,6 +24,7 @@ mod window;
 mod window_style;
 
 pub fn run_window() {
+    piulink_host_core::product::migrate_windows_product_dirs();
     if std::env::args_os().any(|arg| arg == "--classic-ui") {
         window::run();
     } else {
@@ -32,10 +33,12 @@ pub fn run_window() {
 }
 
 pub fn run_cli() -> std::process::ExitCode {
+    piulink_host_core::product::migrate_windows_product_dirs();
     cli::run()
 }
 
 pub fn run_cli_from_gui_host() -> std::process::ExitCode {
+    piulink_host_core::product::migrate_windows_product_dirs();
     cli::attach_parent_console_preserving_stdio();
     cli::run_with_skip(2)
 }

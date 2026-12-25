@@ -75,7 +75,7 @@ fn ensure_portable_stream_engine() {
         command.creation_flags(0x0800_0000);
     }
     if let Err(err) = command.spawn() {
-        eprintln!("VVRemote Host: failed to start portable stream engine: {err}");
+        eprintln!("vvyc Host: failed to start portable stream engine: {err}");
     }
 }
 static RUNTIME_PANIC_HOOK_ONCE: Once = Once::new();
@@ -708,19 +708,19 @@ fn run() -> Result<()> {
         };
         if needs_register {
             if let Err(err) = set_windows_autostart(AUTOSTART_VALUE_NAME, true, &startup_cmd) {
-                eprintln!("VVRemote Host: failed to ensure Windows startup entry: {err}");
+                eprintln!("vvyc Host: failed to ensure Windows startup entry: {err}");
             }
         }
         clear_legacy_windows_autostart();
         let _ = set_service_start_type(RUST_STREAM_SERVICE_NAME, true);
         let _ = ensure_failure_recovery(RUST_STREAM_SERVICE_NAME);
         if let Err(err) = start_service(RUST_STREAM_SERVICE_NAME) {
-            eprintln!("VVRemote Host: failed to auto-start streaming service: {err}");
+            eprintln!("vvyc Host: failed to auto-start streaming service: {err}");
         }
     }
     if real_host_mode {
         if let Err(err) = runtime.config.migrate_conflicting_default_port() {
-            eprintln!("VVRemote Host: failed to move the saved port off Sunshine/PiuLink defaults: {err}");
+            eprintln!("vvyc Host: failed to move the saved port off Sunshine/PiuLink defaults: {err}");
         }
         ensure_portable_stream_engine();
     }
@@ -1144,7 +1144,7 @@ fn run_prelogin_bridge(config: &HostConfig, args: &HostArgs) -> Result<()> {
     );
     recovery_exit.append_diag_line("PRELOGIN_BRIDGE_HANDOFF_EXIT reason=handoff_event_signaled");
 
-    // Release TCP 58011 immediately on handoff so the signed-in user's VVRemote.Host can bind it.
+    // Release TCP 58011 immediately on handoff so the signed-in user's vvyc.Host can bind it.
     drop(companion);
     drop(direct_invite_runner);
 
@@ -1254,6 +1254,8 @@ fn enable_per_monitor_v2_dpi_awareness() {
 
 fn main() -> ExitCode {
     #[cfg(windows)]
+    piulink_host_core::product::migrate_windows_product_dirs();
+    #[cfg(windows)]
     enable_per_monitor_v2_dpi_awareness();
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     if raw_args.first().map(String::as_str) == Some("--cli") {
@@ -1289,13 +1291,13 @@ mod tests {
         let args: Vec<String> = vec![
             "--silent".into(),
             "--pipe-name".into(),
-            "ATIPiuLabs.VVRemote.Host.Test.123".into(),
+            "ATIPiuLabs.vvyc.Host.Test.123".into(),
         ];
         let parsed = parse_args(&args).unwrap();
         assert!(parsed.silent);
         assert_eq!(
             parsed.pipe_name.as_deref(),
-            Some("ATIPiuLabs.VVRemote.Host.Test.123")
+            Some("ATIPiuLabs.vvyc.Host.Test.123")
         );
 
         let msi = parse_args(&["--msi-install-display".into()]).unwrap();

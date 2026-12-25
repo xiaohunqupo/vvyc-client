@@ -1289,7 +1289,7 @@ fn load_static_low_hz_pref() -> bool {
         return false;
     };
     let path = std::path::PathBuf::from(base)
-        .join("VVRemote")
+        .join("vvyc")
         .join("RustHost")
         .join("host-prefs.json");
     std::fs::read_to_string(path)

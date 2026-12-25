@@ -2,7 +2,7 @@
 
 首次安装包适用于 Windows x64。它用固实压缩保存 Host 和 Client 的文件，在本地恢复公开整合版 EXE，并在启动安装前校验整个文件的 SHA-256。恢复阶段使用 Windows 自带的 .NET Framework 和 Cabinet API。用户无需另外安装 7-Zip、WiX 或下载运行库。恢复需要额外的 CPU 时间和临时磁盘空间。
 
-解出的 EXE 位于当前用户的 `%LOCALAPPDATA%\VVRemote\Installers`。该路径在安装后仍可作为应用内增量更新的种子。交互模式会显示打开原版安装程序的选项。使用 Inno 的静默参数只还原安装包，便于自动核验。
+解出的 EXE 位于当前用户的 `%LOCALAPPDATA%\vvyc\Installers`。该路径在安装后仍可作为应用内增量更新的种子。交互模式会显示打开原版安装程序的选项。使用 Inno 的静默参数只还原安装包，便于自动核验。
 
 ## 构建与验收
 

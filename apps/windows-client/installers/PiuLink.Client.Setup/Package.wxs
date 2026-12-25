@@ -1,16 +1,19 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:firewall="http://wixtoolset.org/schemas/v4/wxs/firewall"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
-  <Package Id="VVRemote.Client" Name="VVRemote Client" Manufacturer="VVRemote"
+  <Package Id="vvyc.Client" Name="VV远程" Manufacturer="VV远程"
+           UpgradeCode="{A317E567-A407-5226-8EB5-9C413C4372D9}"
            Version="$(var.ClientVersion)" Scope="perMachine" Language="2052" Codepage="936">
-    <MajorUpgrade IgnoreLanguage="yes" AllowSameVersionUpgrades="yes" DowngradeErrorMessage="已安装较新版本的 VV远程。" />
+    <SummaryInformation Description="VV远程" Comments="VV远程" Manufacturer="VV远程" />
+    <Property Id="ARPCOMMENTS" Value="VV远程" />
+    <MajorUpgrade IgnoreLanguage="yes" AllowDowngrades="yes" />
     <ui:WixUI Id="WixUI_Minimal" />
     <UIRef Id="WixUI_ErrorProgressText" />
     <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <Icon Id="PiuLinkIcon" SourceFile="$(var.PublishDir)\vv-remote.ico" />
     <Property Id="INSTALLFOLDER" Secure="yes">
-      <RegistrySearch Id="PreviousClientInstallFolder" Root="HKLM" Key="Software\VVRemote\Client"
+      <RegistrySearch Id="PreviousClientInstallFolder" Root="HKLM" Key="Software\vvyc\Client"
                       Name="InstallLocation" Type="raw" Bitness="always64" />
     </Property>
     <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" Sequence="execute" />
@@ -24,31 +27,56 @@
                   ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;$raw='[INSTALLFOLDER]'; if($raw){ $dir=[IO.Path]::GetFullPath($raw).TrimEnd('\')+'\'; $names=@('vvyc','vvyc-cli','PiuLink.Client','vvyc-stream','vvyc-direct','piulink'); Get-Process -Name $names -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir,[StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue; for($i=0; $i -lt 15; $i++){ if(-not (Get-Process -Name $names -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir,[StringComparison]::OrdinalIgnoreCase) })){ break }; Start-Sleep -Milliseconds 200 } }&quot;"
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="CleanupPiuLinkClientMachineStartupOnUninstall" Directory="System64Folder"
-                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;foreach($rk in 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'){ foreach($n in 'VVRemote','VVRemote Client'){ Remove-ItemProperty -LiteralPath $rk -Name $n -ErrorAction SilentlyContinue } }&quot;"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;foreach($rk in 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'){ foreach($n in 'vvyc','vvyc Client','VVRemote','VVRemote Client'){ Remove-ItemProperty -LiteralPath $rk -Name $n -ErrorAction SilentlyContinue } }&quot;"
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="CleanupPiuLinkClientStartupOnUninstall" Directory="System64Folder"
-                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;foreach($n in 'VVRemote','VVRemote Client'){ Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name $n -ErrorAction SilentlyContinue }; Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'VVRemote*' } | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue&quot;"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;foreach($n in 'vvyc','vvyc Client','VVRemote','VVRemote Client'){ Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name $n -ErrorAction SilentlyContinue }; Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'vvyc*' -or $_.TaskName -like 'VVRemote*' } | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue&quot;"
                   Execute="deferred" Impersonate="yes" Return="ignore" />
     <CustomAction Id="CleanupPiuLinkClientCacheOnUninstall" Directory="System64Folder"
-                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoP -W Hidden -C &quot;$r=Join-Path $env:LOCALAPPDATA 'VVRemote'; foreach($d in 'Updates','Installers','send-queue'){ri (Join-Path $r $d) -Rec -Fo -EA 0}; if((Test-Path -LiteralPath $r) -and -not (gci -LiteralPath $r -Force -EA 0)){ri -LiteralPath $r -Fo -EA 0}&quot;"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoP -W Hidden -C &quot;$r=Join-Path $env:LOCALAPPDATA 'vvyc'; foreach($d in 'Updates','Installers','send-queue'){ri (Join-Path $r $d) -Rec -Fo -EA 0}; if((Test-Path -LiteralPath $r) -and -not (gci -LiteralPath $r -Force -EA 0)){ri -LiteralPath $r -Fo -EA 0}&quot;"
                   Execute="deferred" Impersonate="yes" Return="ignore" />
     <CustomAction Id="CleanupPiuLinkClientUserDataOnUninstall" Directory="System64Folder"
-                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoP -W Hidden -C &quot;$r=Join-Path $env:LOCALAPPDATA 'VVRemote'; ri (Join-Path $r 'default-stream-settings.json') -Fo -EA 0; ri (Join-Path $r 'GameStream') -Rec -Fo -EA 0; ri (Join-Path $r 'Invitations') -Rec -Fo -EA 0; ri (Join-Path $env:LOCALAPPDATA 'VVRemote\Client') -Rec -Fo -EA 0; if((Test-Path -LiteralPath $r) -and -not (gci -LiteralPath $r -Force -EA 0)){ri -LiteralPath $r -Fo -EA 0}&quot;"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoP -W Hidden -C &quot;$r=Join-Path $env:LOCALAPPDATA 'vvyc'; ri (Join-Path $r 'default-stream-settings.json') -Fo -EA 0; ri (Join-Path $r 'GameStream') -Rec -Fo -EA 0; ri (Join-Path $r 'Invitations') -Rec -Fo -EA 0; ri (Join-Path $env:LOCALAPPDATA 'vvyc\Client') -Rec -Fo -EA 0; if((Test-Path -LiteralPath $r) -and -not (gci -LiteralPath $r -Force -EA 0)){ri -LiteralPath $r -Fo -EA 0}&quot;"
                   Execute="deferred" Impersonate="yes" Return="ignore" />
+    <CustomAction Id="CleanupLegacyVvRemoteClientOnUninstall" Directory="System64Folder"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoP -W Hidden -C &quot;ri HKCU:\Software\VVRemote\Client -Rec -Fo -EA 0; ri HKLM:\Software\VVRemote\Client -Rec -Fo -EA 0; $r=Join-Path $env:LOCALAPPDATA 'VVRemote'; if((Test-Path -LiteralPath $r) -and -not (gci -LiteralPath $r -Force -EA 0)){ri -LiteralPath $r -Fo -EA 0}&quot;"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+    <Property Id="PIULINK_DISPLAY_DEVICE_NAME">
+      <RegistrySearch Id="OwnedDisplayDeviceName" Root="HKLM" Key="SYSTEM\CurrentControlSet\Enum\ROOT\DISPLAY\PIULINK"
+                      Name="FriendlyName" Type="raw" Bitness="always64" />
+    </Property>
+    <CustomAction Id="InstallBundledVirtualDisplay" Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[INSTALLFOLDER]vvyc-host.exe&quot; --msi-install-display [ProductCode]"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="RollbackBundledVirtualDisplay" Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[INSTALLFOLDER]vvyc-host.exe&quot; --msi-rollback-display [ProductCode]"
+                  Execute="rollback" Impersonate="no" Return="check" />
+    <CustomAction Id="CommitBundledVirtualDisplay" Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[INSTALLFOLDER]vvyc-host.exe&quot; --msi-commit-display [ProductCode]"
+                  Execute="commit" Impersonate="no" Return="ignore" />
+    <CustomAction Id="RemoveOwnedVirtualDisplay" Directory="System64Folder"
+                  ExeCommand="&quot;[System64Folder]pnputil.exe&quot; /remove-device &quot;ROOT\DISPLAY\PIULINK&quot;"
+                  Execute="commit" Impersonate="no" Return="ignore" />
     <InstallExecuteSequence>
       <Custom Action="StopPiuLinkClientBeforeInstall" Before="InstallFiles" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
       <Custom Action="SecureClientInstallFolder" After="InstallFiles" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Custom Action="RollbackBundledVirtualDisplay" After="SecureClientInstallFolder" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Custom Action="InstallBundledVirtualDisplay" After="RollbackBundledVirtualDisplay" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Custom Action="CommitBundledVirtualDisplay" After="InstallBundledVirtualDisplay" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
       <Custom Action="StopPiuLinkClientOnUninstall" Before="RemoveFiles" Condition="Installed AND REMOVE=&quot;ALL&quot;" />
       <Custom Action="CleanupPiuLinkClientMachineStartupOnUninstall" Before="RemoveFiles" Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="CleanupPiuLinkClientStartupOnUninstall" Before="RemoveFiles" Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="CleanupPiuLinkClientCacheOnUninstall" Before="InstallFinalize" Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="CleanupPiuLinkClientUserDataOnUninstall" Before="InstallFinalize" Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND PIULINK_REMOVE_USER_DATA=&quot;1&quot;" />
+      <Custom Action="CleanupLegacyVvRemoteClientOnUninstall" Before="InstallFinalize" Condition="NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="RemoveOwnedVirtualDisplay" Before="InstallFinalize"
+              Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND PIULINK_DISPLAY_DEVICE_NAME=&quot;PiuLink Virtual Display&quot;" />
     </InstallExecuteSequence>
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="CompanyFolder" Name="VVRemote">
-        <Directory Id="INSTALLFOLDER" Name="VVRemote Client">
+      <Directory Id="CompanyFolder" Name="vvyc">
+        <Directory Id="INSTALLFOLDER" Name="vvyc Client">
           <Component Id="ClientInstallLocation" Guid="1A7C3E90-5B24-4D18-9F61-2C8A0E4B7D13">
-            <RegistryValue Root="HKLM" Key="Software\VVRemote\Client" Name="InstallLocation"
+            <RegistryValue Root="HKLM" Key="Software\vvyc\Client" Name="InstallLocation"
                            Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
           </Component>
           <Component Id="NativeClientFileTransferFirewall" Guid="2B8D4F01-6C35-4E29-A072-3D9B1F5C8E24">
@@ -58,8 +86,32 @@
                 Program="[INSTALLFOLDER]vvyc.exe" Protocol="udp" Profile="all" Scope="any" IgnoreFailure="yes" />
             <firewall:FirewallException Id="NativeStreamPlayerUdp" Name="VV远程 stream player"
                 Program="[INSTALLFOLDER]vvyc-stream.exe" Protocol="udp" Profile="all" Scope="any" IgnoreFailure="yes" />
-            <RegistryValue Root="HKLM" Key="Software\VVRemote\Client"
+            <RegistryValue Root="HKLM" Key="Software\vvyc\Client"
                            Name="NativeFileTransferFirewall" Type="integer" Value="1" KeyPath="yes" />
+          </Component>
+          <Component Id="BundledHostFirewall" Guid="7C1E4A90-2B58-4D31-9F06-8A3C5E7B1D24">
+            <firewall:FirewallException Id="BundledHostCompanionTcp" Name="VV远程 display discovery"
+                Program="[INSTALLFOLDER]vvyc-host.exe" Port="58011" Protocol="tcp" Profile="all" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledHostFileTcp" Name="VV远程 host file transfer"
+                Program="[INSTALLFOLDER]vvyc-host.exe" Port="58012" Protocol="tcp" Profile="all" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledStreamHostTls" Name="VV远程 stream pairing TLS"
+                Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="58984" Protocol="tcp" Profile="all" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledStreamHostHttp" Name="VV远程 stream discovery"
+                Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="58989" Protocol="tcp" Profile="all" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledStreamHostRtsp" Name="VV远程 stream session"
+                Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="59010" Protocol="tcp" Profile="all" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledStreamHostVideo" Name="VV远程 video"
+                Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="58998" Protocol="udp" Profile="all" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledStreamHostControl" Name="VV远程 stream control"
+                Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="58999" Protocol="udp" Profile="all" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledStreamHostAudio" Name="VV远程 audio"
+                Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="59000" Protocol="udp" Profile="all" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledWebHostUdp" Name="VV远程 browser direct access"
+                Program="[INSTALLFOLDER]vvyc-web-host.exe" Port="62620-62635" Protocol="udp" Profile="all" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledDirectUdp" Name="VV远程 direct P2P tunnel"
+                Program="[INSTALLFOLDER]vvyc-direct.exe" Protocol="udp" Profile="all" Scope="any" IgnoreFailure="yes" />
+            <RegistryValue Root="HKLM" Key="Software\vvyc\Client"
+                           Name="BundledHostFirewall" Type="integer" Value="1" KeyPath="yes" />
           </Component>
           <Files Include="$(var.PublishDir)\**" />
         </Directory>
@@ -72,7 +124,7 @@
           <Shortcut Id="ClientShortcut" Name="VV远程" Target="[INSTALLFOLDER]vvyc.exe" WorkingDirectory="INSTALLFOLDER" Icon="PiuLinkIcon" />
           <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="VV远程" Target="[INSTALLFOLDER]vvyc.exe" WorkingDirectory="INSTALLFOLDER" Icon="PiuLinkIcon" />
           <RemoveFolder Id="RemoveClientMenu" On="uninstall" />
-          <RegistryValue Root="HKCU" Key="Software\VVRemote\Client" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+          <RegistryValue Root="HKCU" Key="Software\vvyc\Client" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
         </Component>
       </Directory>
     </StandardDirectory>

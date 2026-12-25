@@ -98,7 +98,7 @@ pub(super) fn discover(cancelled: &AtomicBool) -> Result<Vec<Device>, String> {
 fn local_host_uniqueid() -> Option<String> {
     let base = std::env::var_os("LOCALAPPDATA")?;
     let path = std::path::PathBuf::from(base)
-        .join("VVRemote")
+        .join("vvyc")
         .join("RustHost")
         .join("state.json");
     let raw = std::fs::read_to_string(path).ok()?;
@@ -440,7 +440,7 @@ pub(crate) enum DirectInviteError {
 
 impl<'a> Invite<'a> {
     pub(crate) fn parse(input: &'a str) -> Result<Self, String> {
-        let invalid = || "请输入从 VVRemote Host 复制的完整邀请链接。".to_owned();
+        let invalid = || "请输入从 vvyc Host 复制的完整邀请链接。".to_owned();
         let (service, fragment) = input
             .trim()
             .split_once("/piulink/join#")

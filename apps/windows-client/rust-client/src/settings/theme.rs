@@ -1,5 +1,6 @@
 use super::system::{self, wide, MatteTheme};
 use std::ptr::{null, null_mut};
+use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 
 fn parse_matte_theme_or_default(raw: Option<&str>) -> MatteTheme {
     match raw.map(str::trim) {
@@ -27,10 +28,16 @@ pub(crate) fn load_matte_theme() -> MatteTheme {
     // Keep system::load_matte_theme referenced to avoid dead_code warnings in system.rs.
     let _legacy_loader: fn() -> MatteTheme = system::load_matte_theme;
 
-    let path = wide(r"Software\VVRemote\Windows\Appearance");
     let field = wide("MatteTheme");
     let mut key: HKEY = null_mut();
-    let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_READ, &mut key) };
+    let mut rc = ERROR_FILE_NOT_FOUND;
+    for candidate in [r"Software\vvyc\Windows\Appearance", r"Software\VVRemote\Windows\Appearance"] {
+        let path = wide(candidate);
+        rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_READ, &mut key) };
+        if rc == ERROR_SUCCESS && !key.is_null() {
+            break;
+        }
+    }
     if rc != ERROR_SUCCESS || key.is_null() {
         return MatteTheme::Dark;
     }
@@ -74,7 +81,7 @@ pub(crate) fn load_matte_theme() -> MatteTheme {
     parsed
 }
 
-const APPEARANCE_KEY: &str = r"Software\VVRemote\Windows\Appearance";
+const APPEARANCE_KEY: &str = r"Software\vvyc\Windows\Appearance";
 
 fn load_appearance_bool(name: &str, default: bool) -> bool {
     use std::ffi::OsString;

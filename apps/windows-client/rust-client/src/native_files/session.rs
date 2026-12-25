@@ -318,7 +318,7 @@ impl FileSession {
         let peer = self.bind(companion_port, Some(port), cancelled)?;
         if self.tunnel.is_none() && peer.receiver_port.unwrap_or(STANDARD_PORT) != port {
             return Err(
-                "标准接收端口正在使用，请更新对方的 VVRemote Host 以启用 Windows 文件接收。".into(),
+                "标准接收端口正在使用，请更新对方的 vvyc Host 以启用 Windows 文件接收。".into(),
             );
         }
         Ok(peer.token)

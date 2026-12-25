@@ -225,12 +225,14 @@ pub(super) fn App() -> Element {
                     || state.read().settings_menu_open
                     || state.read().vv.account_menu_open
                     || state.read().vv.more_menu_open
+                    || state.read().vv.vdd_warn_open
                 {
                     let mut st = state.write();
                     st.menu_open = false;
                     st.settings_menu_open = false;
                     st.vv.account_menu_open = false;
                     st.vv.more_menu_open = false;
+                    st.vv.vdd_warn_open = false;
                 }
             },
             onkeydown: move |e| {
@@ -244,6 +246,7 @@ pub(super) fn App() -> Element {
                         || state.read().settings_menu_open
                         || state.read().vv.account_menu_open
                         || state.read().vv.more_menu_open
+                        || state.read().vv.vdd_warn_open
                         || state.read().vv.more_page.is_some()
                         || state.read().vv.lock_setup_open;
                     let connecting = state.read().connecting;
@@ -253,6 +256,7 @@ pub(super) fn App() -> Element {
                         st.settings_menu_open = false;
                         st.vv.account_menu_open = false;
                         st.vv.more_menu_open = false;
+                        st.vv.vdd_warn_open = false;
                         st.vv.more_page = None;
                         st.vv.lock_setup_open = false;
                     } else if has_modal {

@@ -8,7 +8,8 @@ use windows::Win32::Security::Credentials::{
 use windows_core::{HRESULT, PCWSTR, PWSTR};
 use zeroize::Zeroizing;
 
-const TARGET: &str = "VVRemote/Host/Sunshine control";
+const TARGET: &str = "vvyc/Host/Sunshine control";
+const LEGACY_TARGET: &str = "VVRemote/Host/Sunshine control";
 
 #[derive(Clone)]
 pub struct WindowsVault(Vec<u16>);
@@ -16,6 +17,10 @@ pub struct WindowsVault(Vec<u16>);
 impl WindowsVault {
     pub fn canonical() -> Self {
         Self(TARGET.encode_utf16().chain([0]).collect())
+    }
+
+    fn legacy() -> Self {
+        Self(LEGACY_TARGET.encode_utf16().chain([0]).collect())
     }
 
     pub fn validate(username: &str, password: &str) -> Result<()> {
@@ -41,6 +46,12 @@ impl WindowsVault {
         };
         if let Err(error) = read {
             if error.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) {
+                if self.0 == Self::canonical().0 {
+                    if let Some(account) = Self::legacy().read_if_present()? {
+                        let _ = self.write(&account.username, &account.password);
+                        return Ok(Some(account));
+                    }
+                }
                 return Ok(None);
             }
             return Err(error.into());

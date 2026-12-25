@@ -155,7 +155,7 @@ pub(super) struct Session {
 fn open_player_stderr_log() -> Option<std::fs::File> {
     let base = env::var_os("LOCALAPPDATA")?;
     let dir = PathBuf::from(base)
-        .join("VVRemote")
+        .join("vvyc")
         .join("Client")
         .join("logs");
     let _ = fs::create_dir_all(&dir);

@@ -14,7 +14,7 @@ description: PiuLink 全平台统一版本发布标准手册（正向上线流�
 ```powershell
 $env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-21.0.12.8-hotspot"
 $env:PATH = "$env:JAVA_HOME\bin;C:\Program Files\PowerShell\7;C:\Users\15227\.cargo\bin;C:\Users\15227\.hub\runtimes\python;C:\Users\15227\AppData\Local\Microsoft\WinGet\Packages\Kitware.CMake_Microsoft.Winget.Source_8wekyb3d8bbwe\cmake-4.4.3-windows-x86_64\bin;" + $env:PATH
-$env:PIULINK_RUST_CACHE_ROOT = "C:\Users\15227\Documents\Codex\VVRemote\\work\.rust-target-cache"
+$env:PIULINK_RUST_CACHE_ROOT = "C:\Users\15227\Documents\Codex\vvyc\\work\.rust-target-cache"
 ```
 
 ---
@@ -27,7 +27,7 @@ $env:PIULINK_RUST_CACHE_ROOT = "C:\Users\15227\Documents\Codex\VVRemote\\work\.r
 | --- | --- | --- |
 | Windows Host | `apps/windows-host/rust-host/Cargo.toml` | `version = "X.Y.Z"` |
 | Windows Client | `apps/windows-client/rust-client/installer-version.txt`、`apps/windows-client/rust-client/Cargo.toml` | `X.Y.Z` / `version = "X.Y.Z"` |
-| Windows Host MSI 默认值 | `apps/windows-host/installers/VVRemote.Host.Setup/VVRemote.Host.Setup.wixproj` | `PiuLinkRustHostVersion` |
+| Windows Host MSI 默认值 | `apps/windows-host/installers/vvyc.Host.Setup/vvyc.Host.Setup.wixproj` | `PiuLinkRustHostVersion` |
 | Android | `piulink-android/app/build.gradle` | `versionName "X.Y.Z"` 与递增的 `versionCode` |
 | Linux Suite | `apps/linux-suite/VERSION`、`apps/linux-host/rust-host/Cargo.toml`、`apps/linux-client/rust-client/Cargo.toml`、`apps/linux-suite/rust-suite/Cargo.toml` | `X.Y.Z` / `version = "X.Y.Z"` |
 | macOS | `apps/macos-client/VERSION`、`engines/rust/apple-app/Cargo.toml` | `X.Y.Z` / `version = "X.Y.Z"` |
@@ -57,7 +57,7 @@ $env:PIULINK_RUST_CACHE_ROOT = "C:\Users\15227\Documents\Codex\VVRemote\\work\.r
    ```powershell
    pwsh ./tools/Publish-Release.ps1 -All -SkipGitHub -SkipSite -SkipVps -SkipQuark -SkipPush
    ```
-   - **Windows**：经 `Build-Client.ps1`（完整产出 `vvyc.exe`、`vvyc-stream.exe`、`vvyc-cli.exe`）与 `Build-WindowsSuite.ps1` 产出包含 Host MSI + Client MSI 的完整 WiX Burn 整合包 `VVRemote-Windows-X.Y.Z-win-x64.exe`（核验含 `.wixburn` 节、`FileDescription = 'VV远程'`、`ProductVersion = X.Y.Z`）。
+   - **Windows**：经 `Build-Client.ps1`（完整产出 `vvyc.exe`、`vvyc-stream.exe`、`vvyc-cli.exe`）与 `Build-WindowsSuite.ps1` 产出包含 Host MSI + Client MSI 的完整 WiX Burn 整合包 `vvyc-Windows-X.Y.Z-win-x64.exe`（核验含 `.wixburn` 节、`FileDescription = 'VV远程'`、`ProductVersion = X.Y.Z`）。
    - **Android**：使用 JDK 21 产出正式签名的 `universal` 与 `arm64-v8a` APK。
    - **Linux**：在 `atipiu-home-lan` 产出包含全套 5 个纯 Rust 二进制的 `piulink-suite_X.Y.Z_amd64.deb`。
 2. **macOS / iOS（GitHub Actions 并行）**：
@@ -121,7 +121,7 @@ gh release create vX.Y.Z @files -R ATIpiu/PiuLink-Community --target main --titl
    - 确认 `website.yml` 部署通过，且 `node sites/downloads/tools/check-live-seo.mjs` 在 `https://blog.atipiu.org/piulink/` 与 `https://atipiu.github.io/PiuLink-Community/` 双端均验证通过；
    - 将最终提交同步推至 `origin/main` 与 `community/main`。
 2. **夸克网盘归档**：
-   - 将同批次产物按归档命名放入 `work/release-run-X.Y.Z/quark-vX.Y.Z/`（`VVRemote-Windows-X.Y.Z-win-x64.exe`、`PiuLink-Android-X.Y.Z-nonRoot-universal-release.apk`、`PiuLink-Android-X.Y.Z-nonRoot-arm64-v8a-release.apk`、`PiuLink-Mac-X.Y.Z-osx-arm64-unsigned.zip`、`PiuLink-Mac-X.Y.Z-osx-x64-unsigned.zip`、`PiuLink-iOS-X.Y.Z-arm64-unsigned.ipa`、`piulink-suite_X.Y.Z_amd64.deb`、`PiuLink-HarmonyOS-X.Y.Z-unsigned.hap` + `SHA256SUMS.txt`），运行：
+   - 将同批次产物按归档命名放入 `work/release-run-X.Y.Z/quark-vX.Y.Z/`（`vvyc-Windows-X.Y.Z-win-x64.exe`、`PiuLink-Android-X.Y.Z-nonRoot-universal-release.apk`、`PiuLink-Android-X.Y.Z-nonRoot-arm64-v8a-release.apk`、`PiuLink-Mac-X.Y.Z-osx-arm64-unsigned.zip`、`PiuLink-Mac-X.Y.Z-osx-x64-unsigned.zip`、`PiuLink-iOS-X.Y.Z-arm64-unsigned.ipa`、`piulink-suite_X.Y.Z_amd64.deb`、`PiuLink-HarmonyOS-X.Y.Z-unsigned.hap` + `SHA256SUMS.txt`），运行：
      ```powershell
      node tools/archive-quark-release.cjs "work\release-run-X.Y.Z\quark-vX.Y.Z"
      ```

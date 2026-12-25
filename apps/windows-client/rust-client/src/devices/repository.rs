@@ -254,8 +254,7 @@ impl Repository {
     pub(super) fn local_path() -> Option<PathBuf> {
         let local = std::env::var_os("LOCALAPPDATA").filter(|path| !path.is_empty())?;
         Some(
-            PathBuf::from(local)
-                .join("VVRemote")
+            piulink_host_core::product::windows_product_dir(local)
                 .join("Client")
                 .join("hosts.json"),
         )

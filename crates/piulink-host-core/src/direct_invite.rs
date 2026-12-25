@@ -733,7 +733,7 @@ fn run_server_worker(
                 if public_enabled { "enabled" } else { "disabled" },
             );
         if at_capacity {
-            req = req.header("X-VVRemote-Host-Busy", "1");
+            req = req.header("X-vvyc-Host-Busy", "1");
         } else {
             req = req.header("Prefer", "wait=25");
         }

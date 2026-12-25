@@ -102,7 +102,7 @@ pub fn is_vdd_enabled() -> bool {
 
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn clear_owned_vdd_lease_marker_in(program_data: &Path) {
-    let _ = fs::remove_file(program_data.join("VVRemote").join("owned-vdd-lease.marker"));
+    let _ = fs::remove_file(program_data.join("vvyc").join("owned-vdd-lease.marker"));
 }
 
 #[cfg(windows)]
@@ -783,7 +783,7 @@ pub(super) fn format_vdd_install_missing_inf_error(
 #[cfg(windows)]
 fn vdd_download_cache_dir() -> PathBuf {
     crate::shared_text::local_data_dir()
-        .join("VVRemote")
+        .join("vvyc")
         .join("RustHost")
         .join("vdd-download")
 }
@@ -1465,7 +1465,7 @@ mod lease_marker_tests {
             "piulink-vdd-clear-marker-{}",
             uuid::Uuid::new_v4().simple()
         ));
-        let marker_dir = dir.join("VVRemote");
+        let marker_dir = dir.join("vvyc");
         fs::create_dir_all(&marker_dir).unwrap();
         let marker = marker_dir.join("owned-vdd-lease.marker");
         fs::write(&marker, b"1").unwrap();

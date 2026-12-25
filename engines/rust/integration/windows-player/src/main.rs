@@ -41,6 +41,7 @@ mod windows_bridge_policy;
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
+    product::migrate_windows_product_dirs();
     if std::env::args_os()
         .nth(1)
         .is_some_and(|flag| flag == "--piulink-key-mappings")

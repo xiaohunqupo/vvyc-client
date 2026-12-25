@@ -12,7 +12,7 @@ use uuid::Uuid;
 fn windows_autostart_hkcu_round_trip_cleans_up() {
     let test_val = format!("PiuLinkHostTest_{}", Uuid::new_v4().simple());
     assert!(!query_windows_autostart(&test_val).unwrap());
-    set_windows_autostart(&test_val, true, r#""C:\VVRemote\\vvyc-host.exe" --silent"#)
+    set_windows_autostart(&test_val, true, r#""C:\vvyc\\vvyc-host.exe" --silent"#)
         .unwrap();
     assert!(query_windows_autostart(&test_val).unwrap());
     set_windows_autostart(&test_val, false, "").unwrap();
@@ -34,7 +34,7 @@ fn startup_approved_disabled_detection_and_recovery() {
         REG_BINARY, REG_OPTION_NON_VOLATILE,
     };
     let test_val = format!("PiuLinkApprovedTest_{}", Uuid::new_v4().simple());
-    set_windows_autostart(&test_val, true, r#""C:\VVRemote\\vvyc.exe" --silent"#)
+    set_windows_autostart(&test_val, true, r#""C:\vvyc\\vvyc.exe" --silent"#)
         .unwrap();
     assert!(query_windows_autostart(&test_val).unwrap());
 
@@ -77,7 +77,7 @@ fn startup_approved_disabled_detection_and_recovery() {
     assert!(!query_windows_autostart(&test_val).unwrap());
 
     // Re-enabling via set_windows_autostart must clear the StartupApproved\Run block.
-    set_windows_autostart(&test_val, true, r#""C:\VVRemote\\vvyc.exe" --silent"#)
+    set_windows_autostart(&test_val, true, r#""C:\vvyc\\vvyc.exe" --silent"#)
         .unwrap();
     assert!(query_windows_autostart(&test_val).unwrap());
 
@@ -353,7 +353,7 @@ fn local_access_server_returns_promptly_on_external_shutdown_without_workers() {
         stop.clone(),
     )));
 
-    let pipe_name = format!("VVRemote.Host.StopTest.{}", Uuid::new_v4().simple());
+    let pipe_name = format!("vvyc.Host.StopTest.{}", Uuid::new_v4().simple());
     let server = LocalAccessServer::new(&pipe_name, state);
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let handle = std::thread::spawn(move || {

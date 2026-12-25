@@ -4,8 +4,12 @@ $ErrorActionPreference = 'Stop'
 $programs = [Environment]::GetFolderPath('ProgramFiles')
 $local = [Environment]::GetFolderPath('LocalApplicationData')
 function Get-RoleRoot($role) {
-    $registered = (Get-ItemProperty -LiteralPath "HKLM:\Software\VVRemote\$role" -ErrorAction SilentlyContinue).InstallLocation
-    if ($registered) { return $registered.TrimEnd('\') }
+    foreach ($key in "HKLM:\Software\vvyc\$role", "HKLM:\Software\VVRemote\$role") {
+        $registered = (Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue).InstallLocation
+        if ($registered) { return $registered.TrimEnd('\') }
+    }
+    $current = Join-Path $programs "vvyc\vvyc $role"
+    if (Test-Path -LiteralPath $current) { return $current }
     Join-Path $programs "VVRemote\VVRemote $role"
 }
 $hostRoot = Get-RoleRoot 'Host'
@@ -36,8 +40,10 @@ function Assert-HostServiceOwnership {
     # Check the registered MSI component, including after the service itself was removed.
     $installer = New-Object -ComObject WindowsInstaller.Installer
     foreach ($item in $installer.ProductsEx('','',4)) {
-        if ($item.InstallProperty('ProductName') -ne 'VVRemote Host' -or
-            $item.InstallProperty('Publisher') -ne 'VVRemote') { continue }
+        $productName = $item.InstallProperty('ProductName')
+        $publisher = $item.InstallProperty('Publisher')
+        if (-not (($productName -eq 'vvyc Host' -and $publisher -eq 'vvyc') -or
+                  ($productName -eq 'VVRemote Host' -and $publisher -eq 'VVRemote'))) { continue }
         $component = $installer.ComponentPath($item.ProductCode(),'{70328456-B18A-437E-F5C7-82406E013D79}')
         if ($component -ne $serviceFiles['vvyc-host'][0]) {
             throw '旧版 Host 与其他 SunshineService 共存，请先修复 Host 安装记录。'
@@ -55,7 +61,7 @@ $runKeys = @(
     'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run',
     'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'
 )
-$startupValueNames = @('VVRemoteHost','VVRemote Host','VVRemote','VVRemote Client')
+$startupValueNames = @('vvyc-host','vvycHost','vvyc Host','vvyc','vvyc Client','VVRemoteHost','VVRemote Host','VVRemote','VVRemote Client')
 function Test-OwnedStartupCommand([string]$cmd) {
     if ([string]::IsNullOrWhiteSpace($cmd)) { return $false }
     $expected = @(
@@ -71,7 +77,7 @@ function Test-OwnedStartupCommand([string]$cmd) {
 }
 function Get-OwnedScheduledTasks {
     try {
-        @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'VVRemote*' })
+        @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'vvyc*' })
     } catch {
         @()
     }
@@ -106,7 +112,7 @@ function Remove-StartupEntries {
                 Remove-ItemProperty -LiteralPath $rk -Name $n -ErrorAction SilentlyContinue
             }
         }
-        Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'VVRemote*' } | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue
+        Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'vvyc*' } | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue
     }
     $needsMachine = @(Get-OwnedScheduledTasks).Count -gt 0
     if (!$needsMachine) {
@@ -124,7 +130,7 @@ function Remove-StartupEntries {
             & $machineCleanup $runKeys[1..($runKeys.Length - 1)] $startupValueNames
         } else {
             $shell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
-            $cmd = "foreach(`$rk in 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'){foreach(`$n in 'VVRemoteHost','VVRemote Host','VVRemote','VVRemote Client'){Remove-ItemProperty -LiteralPath `$rk -Name `$n -ErrorAction SilentlyContinue}}; Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { `$_.TaskName -like 'VVRemote*' } | Unregister-ScheduledTask -Confirm:`$false -ErrorAction SilentlyContinue"
+            $cmd = "foreach(`$rk in 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'){foreach(`$n in 'vvycHost','vvyc Host','vvyc','vvyc Client'){Remove-ItemProperty -LiteralPath `$rk -Name `$n -ErrorAction SilentlyContinue}}; Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { `$_.TaskName -like 'vvyc*' } | Unregister-ScheduledTask -Confirm:`$false -ErrorAction SilentlyContinue"
             $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
             $null = Start-Process -FilePath $shell -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand',$encoded -Verb RunAs -WindowStyle Hidden -Wait -PassThru
         }
@@ -132,7 +138,7 @@ function Remove-StartupEntries {
 }
 function Get-Suite {
     Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object {
-        $_.DisplayName -eq 'VV远程' -and $_.Publisher -eq 'VVRemote' -and
+        $_.DisplayName -eq 'VV远程' -and $_.Publisher -in @('vvyc','VVRemote') -and
         $_.BundleUpgradeCode -contains '{A7C4E2B1-6D90-4F38-9C15-2E8B7A4D6F01}'
     }
 }
@@ -144,6 +150,18 @@ function Assert-PlainPath($path) {
 }
 function Remove-UserFolders {
     foreach ($relative in @(
+        'vvyc\vvyc Host',
+        'vvyc\Client',
+        'vvyc\RustHost',
+        'vvyc\RustAudioRecovery',
+        'vvyc\TerminalHistory',
+        'vvyc\DisplayRecovery',
+        'vvyc\GameStream',
+        'vvyc\Invitations',
+        'vvyc\Installers',
+        'vvyc\Updates',
+        'vvyc\send-queue',
+        'vvyc\default-stream-settings.json',
         'VVRemote\VVRemote Host',
         'VVRemote\Client',
         'VVRemote\RustHost',
@@ -176,12 +194,14 @@ function Remove-UserFolders {
             Remove-Item -LiteralPath $path -Force
         }
     }
-    $vvRemoteRoot = [IO.Path]::GetFullPath((Join-Path $local 'VVRemote'))
-    if ((Test-Path -LiteralPath $vvRemoteRoot) -and -not (Get-ChildItem -Force -LiteralPath $vvRemoteRoot -ErrorAction SilentlyContinue)) {
-        Assert-PlainPath $vvRemoteRoot
-        Remove-Item -LiteralPath $vvRemoteRoot -Force
+    foreach ($rootName in 'vvyc', 'VVRemote') {
+        $productRoot = [IO.Path]::GetFullPath((Join-Path $local $rootName))
+        if ((Test-Path -LiteralPath $productRoot) -and -not (Get-ChildItem -Force -LiteralPath $productRoot -ErrorAction SilentlyContinue)) {
+            Assert-PlainPath $productRoot
+            Remove-Item -LiteralPath $productRoot -Force
+        }
     }
-    foreach ($key in @('HKCU:\Software\VVRemote\Host','HKCU:\Software\VVRemote\Client')) {
+    foreach ($key in @('HKCU:\Software\vvyc\Host','HKCU:\Software\vvyc\Client','HKCU:\Software\VVRemote\Host','HKCU:\Software\VVRemote\Client')) {
         if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse }
     }
 }
@@ -190,8 +210,9 @@ $receiverFirewallRules = {
     param([switch]$Remove, [string]$Root)
     $ErrorActionPreference = 'Stop'
     if (!$Root) {
-        $Root = (Get-ItemProperty -LiteralPath 'HKLM:\Software\VVRemote\Client' -ErrorAction SilentlyContinue).InstallLocation
-        if (!$Root) { $Root = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'VVRemote\VVRemote Client' }
+        $Root = (Get-ItemProperty -LiteralPath 'HKLM:\Software\vvyc\Client' -ErrorAction SilentlyContinue).InstallLocation
+        if (!$Root) { $Root = (Get-ItemProperty -LiteralPath 'HKLM:\Software\VVRemote\Client' -ErrorAction SilentlyContinue).InstallLocation }
+        if (!$Root) { $Root = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'vvyc\vvyc Client' }
     }
     $programs = @('vvyc.exe','vvyc-stream.exe','moonlight-qt\PiuLink-Stream.exe','moonlight-qt\PiuLink-Moonlight.exe',
                   'third_party\moonlight\PiuLink-Moonlight.exe') | ForEach-Object { Join-Path $root $_ }
@@ -237,9 +258,12 @@ function Remove-RegisteredRoles {
     $installer = New-Object -ComObject WindowsInstaller.Installer
     foreach ($item in $installer.ProductsEx('','',4)) {
         $name = $item.InstallProperty('ProductName')
-        if ($name -notin 'VVRemote Host','VVRemote Client') { continue }
-        if ($item.InstallProperty('Publisher') -ne 'VVRemote') { continue }
-        if ($name -eq 'VVRemote Host') { Assert-HostServiceOwnership }
+        $publisher = $item.InstallProperty('Publisher')
+        $owned = ($name -eq 'VV远程' -and $publisher -eq 'VV远程') -or
+            ($name -in 'vvyc Host','vvyc Client' -and $publisher -eq 'vvyc') -or
+            ($name -in 'VVRemote Host','VVRemote Client' -and $publisher -eq 'VVRemote')
+        if (-not $owned) { continue }
+        if ($name -eq 'vvyc Host') { Assert-HostServiceOwnership }
         $id = $item.ProductCode()
         $msi = Join-Path ([Environment]::SystemDirectory) 'msiexec.exe'
         $msiStart = @{ FilePath = $msi; ArgumentList = @('/x',$id,'/quiet','/norestart','MSIDISABLERMRESTART=1'); Wait = $true; PassThru = $true; WindowStyle = 'Hidden' }
@@ -259,7 +283,7 @@ function Remove-Product {
         $id = $bundle.PSChildName
         $version = [version]$bundle.DisplayVersion
         if ($id -notmatch '^\{[\da-f-]{36}\}$') { throw '安装记录无效。' }
-        $expected = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) "Package Cache\$id\VVRemote-Windows-$version-win-x64.exe"
+        $expected = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) "Package Cache\$id\vvyc-Windows-$version-win-x64.exe"
         Assert-PlainPath $expected
         if ($bundle.BundleCachePath -ne $expected -or !(Test-Path -LiteralPath $expected -PathType Leaf)) { throw '原卸载程序缺失。请用对应版本的 VV远程 安装包修复，然后再卸载。' }
         $bundleStart = @{ FilePath = $expected; ArgumentList = @('/uninstall','/quiet','/norestart'); PassThru = $true; Wait = $true; WindowStyle = 'Hidden' }

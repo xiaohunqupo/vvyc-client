@@ -160,7 +160,7 @@ pub(super) fn ModalOverlay(mut state: Signal<MatteUiState>) -> Element {
 pub(super) fn HostApprovalModal(mut state: Signal<MatteUiState>) -> Element {
     // On Windows, `vvyc-host.exe` already presents a dedicated topmost native
     // Win32 approval card (`approval_dialog.rs`) that works regardless of whether
-    // `VVRemote` is open, minimized, or closed. Suppressing the
+    // `vvyc` is open, minimized, or closed. Suppressing the
     // duplicate in-app modal avoids showing two approval popups simultaneously.
     let _ = state;
     rsx! {}
@@ -713,14 +713,14 @@ pub(super) fn render_new_connection_modal(mut state: Signal<MatteUiState>) -> El
                             r#type: "button",
                             class: "p-list-item",
                             disabled: busy,
-                            title: String::from(if busy { "当前有其他操作正在进行" } else { "扫描同一局域网内正在运行的 VVRemote Host" }),
+                            title: String::from(if busy { "当前有其他操作正在进行" } else { "扫描同一局域网内正在运行的 vvyc Host" }),
                             onclick: move |_| {
                                 spawn_action(state, Action::Discover, "正在局域网发现电脑…");
                             },
                             Icon { kind: IconKind::Radar, size: 17 }
                             span {
                                 strong { "发现附近的电脑" }
-                                small { "扫描同一局域网内正在运行的 VVRemote Host" }
+                                small { "扫描同一局域网内正在运行的 vvyc Host" }
                             }
                             Icon { kind: IconKind::ChevronRight, size: 16 }
                         }

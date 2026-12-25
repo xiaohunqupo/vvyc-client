@@ -121,7 +121,7 @@ impl HostSnapshot {
     }
 
     pub fn connection_summary(&self) -> String {
-        let mut lines = vec![format!("VVRemote Host: {}", self.device_name)];
+        let mut lines = vec![format!("vvyc Host: {}", self.device_name)];
         if !self.lan_addresses.is_empty() {
             lines.push(format!("LAN: {}", self.lan_addresses.join(", ")));
         }

@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param([Parameter(Mandatory)][string]$InstallerPath)
 $ErrorActionPreference = 'Stop'
 $path = (Resolve-Path -LiteralPath $InstallerPath).Path
@@ -9,8 +9,12 @@ $view.Execute()
 $properties = @{}
 while ($row = $view.Fetch()) { $properties[$row.StringData(1)] = $row.StringData(2) }
 $view.Close()
-if ($properties['ProductName'] -ne 'VVRemote Client' -or $properties['Manufacturer'] -ne 'VVRemote') {
-    throw "Expected the VVRemote Client installer: $path"
+if ($properties['ProductName'] -ne 'VV远程' -or $properties['Manufacturer'] -ne 'VV远程') {
+    throw "Expected the VV远程 installer: $path"
+}
+$expectedVersion = (Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\rust-client\vvyc-version.txt') -Raw).Trim()
+if ($properties['ProductVersion'] -ne $expectedVersion) {
+    throw "Expected VV远程 version $expectedVersion, found $($properties['ProductVersion'])."
 }
 
 $view = $database.OpenView('SELECT `FileName` FROM `File`')
@@ -18,8 +22,22 @@ $view.Execute()
 $files = @()
 while ($record = $view.Fetch()) { $files += ($record.StringData(1) -split '\|')[-1] }
 $view.Close()
-foreach ($file in 'vvyc.exe', 'vvyc-stream.exe', 'vvyc-cli.exe') {
+foreach ($file in @(
+    'vvyc.exe', 'vvyc-stream.exe', 'vvyc-cli.exe', 'vvyc-host.exe', 'vvyc-host-cli.exe',
+    'vvyc-agent.exe', 'vvyc-direct.exe', 'vvyc-web-host.exe', 'vvyc-stream-host.exe',
+    'vvyc-stream-service.exe', 'vvyc-dxgi-sdr.exe', 'LICENSE-vvyc.md',
+    'MttVDD.inf', 'MttVDD.dll', 'MttVDD.cat', 'vdd_settings.xml'
+)) {
     if ($file -notin $files) { throw "Client MSI is missing $file." }
+}
+
+$view = $database.OpenView('SELECT `Action`, `Type` FROM `CustomAction`')
+$view.Execute()
+$actions = @{}
+while ($row = $view.Fetch()) { $actions[$row.StringData(1)] = [int]$row.StringData(2) }
+$view.Close()
+foreach ($action in 'InstallBundledVirtualDisplay', 'RollbackBundledVirtualDisplay', 'CommitBundledVirtualDisplay', 'RemoveOwnedVirtualDisplay') {
+    if (-not $actions.ContainsKey($action)) { throw "Client MSI is missing custom action $action." }
 }
 
 $fwTable = $null
