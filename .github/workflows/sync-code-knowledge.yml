@@ -30,8 +30,21 @@ jobs:
           path: services/piulink-support/knowledge/code_index.json
           retention-days: 14
 
+      - name: Check whether support sync SSH secrets are configured
+        id: support-sync
+        env:
+          SSH_KEY: ${{ secrets.SUPPORT_SYNC_SSH_KEY }}
+          SSH_HOST: ${{ secrets.SUPPORT_SYNC_HOST }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SUPPORT_SYNC_KNOWN_HOSTS }}
+        run: |
+          if [ -n "$SSH_KEY" ] && [ -n "$SSH_HOST" ] && [ -n "$SSH_KNOWN_HOSTS" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Push updated knowledge to support server (if SSH secrets configured)
-        if: ${{ secrets.SUPPORT_SYNC_SSH_KEY != '' && secrets.SUPPORT_SYNC_HOST != '' && secrets.SUPPORT_SYNC_KNOWN_HOSTS != '' }}
+        if: ${{ steps.support-sync.outputs.ready == 'true' }}
         env:
           SSH_KEY: ${{ secrets.SUPPORT_SYNC_SSH_KEY }}
           SSH_HOST: ${{ secrets.SUPPORT_SYNC_HOST }}

@@ -124,12 +124,7 @@ pub(super) fn await_first_byte(
         match socket.read(&mut byte) {
             Ok(0) => return Ok(None),
             Ok(_) => return Ok(Some(byte[0])),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::Interrupted | ErrorKind::TimedOut | ErrorKind::WouldBlock
-                ) =>
-            {
+            Err(error) if retryable_read(&error) => {
                 continue;
             }
             Err(error)
@@ -211,12 +206,29 @@ fn read_exact_before(
         match socket.read(&mut buffer[received..]) {
             Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
             Ok(size) => received += size,
-            Err(error) if matches!(
-                error.kind(),
-                ErrorKind::Interrupted | ErrorKind::TimedOut | ErrorKind::WouldBlock
-            ) => continue,
+            Err(error) if retryable_read(&error) => continue,
             Err(error) => return Err(error),
         }
     }
     Ok(())
+}
+
+fn retryable_read(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    if matches!(
+        error.kind(),
+        ErrorKind::Interrupted | ErrorKind::TimedOut | ErrorKind::WouldBlock
+    ) {
+        return true;
+    }
+    // Windows can surface a timed-out overlapped socket read as
+    // ERROR_IO_INCOMPLETE / ERROR_IO_PENDING instead of TimedOut.
+    #[cfg(windows)]
+    {
+        matches!(error.raw_os_error(), Some(996 | 997))
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }

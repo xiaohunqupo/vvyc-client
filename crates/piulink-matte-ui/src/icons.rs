@@ -112,6 +112,8 @@ pub const ALL_ICONS: &[IconKind] = &[
     IconKind::Search,
     IconKind::Pencil,
     IconKind::RefreshCw,
+    IconKind::Eye,
+    IconKind::EyeOff,
     IconKind::Github,
     IconKind::MessageCircle,
     IconKind::Globe,
