@@ -131,7 +131,7 @@ impl Host {
             concat!(
                 "<hostname>{}</hostname><uniqueid>{}</uniqueid>",
                 "<appversion>7.1.431.-1</appversion><GfeVersion>3.23.0.74</GfeVersion>",
-                "<HttpsPort>{}</HttpsPort><ExternalPort>{}</ExternalPort>",
+                "<HttpsPort>{}</HttpsPort><ExternalPort>{}</ExternalPort><PiuLinkCompanionPort>{}</PiuLinkCompanionPort>",
                 "<LocalIP>{}</LocalIP><PiuLinkDeviceAccess>{}</PiuLinkDeviceAccess><mac>{}</mac>",
                 "<PairStatus>{}</PairStatus><currentgame>{}</currentgame>",
                 "<state>{}</state><ServerCodecModeSupport>{}</ServerCodecModeSupport>",
@@ -141,6 +141,7 @@ impl Host {
             escape(&self.identity.id),
             self.port - 5,
             self.port,
+            crate::upnp_policy::companion_port(),
             local.advertised_ipv4(),
             u8::from(self.gate.is_some()),
             mac,

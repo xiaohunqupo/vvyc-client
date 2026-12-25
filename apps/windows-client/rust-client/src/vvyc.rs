@@ -186,15 +186,11 @@ pub fn sync_hosts(session: &Session) -> Result<usize, String> {
             if addr.is_empty() {
                 continue;
             }
-            inputs.push(if addr.contains(':') {
-                addr.to_string()
-            } else {
-                format!("{addr}:{}", host.host_port)
-            });
+            inputs.push(registered_lan_address(addr, host.host_port));
         }
         let mut saved_host = false;
         for input in inputs {
-            match crate::devices::save(&host.name, &input, &cancel) {
+            match crate::devices::remember_registered_address(&host.name, &input, &cancel) {
                 Ok(_) => {
                     saved += 1;
                     saved_host = true;
@@ -202,11 +198,6 @@ pub fn sync_hosts(session: &Session) -> Result<usize, String> {
                 }
                 Err(err) => {
                     let message = err.message();
-                    if message.contains("已在设备列表") {
-                        saved += 1;
-                        saved_host = true;
-                        break;
-                    }
                     if message.contains("不能连接本机") {
                         saved_host = true;
                         break;
@@ -414,19 +405,15 @@ pub fn prepare_cloud_host(session: &Session, host: &CloudHost) -> Result<String,
         if addr.is_empty() {
             continue;
         }
-        inputs.push(if addr.contains(':') {
-            addr.to_string()
-        } else {
-            format!("{addr}:{}", host.host_port)
-        });
+        inputs.push(registered_lan_address(addr, host.host_port));
     }
     for input in inputs {
-        match crate::devices::save(&host.name, &input, &cancel) {
-            Ok(_) => return Ok(input),
+        match crate::devices::remember_registered_address(&host.name, &input, &cancel) {
+            Ok(saved) => return Ok(saved),
             Err(err) => {
                 let message = err.message();
-                if message.contains("已在设备列表") {
-                    return Ok(input);
+                if message.contains("不能连接本机") {
+                    return Err(message);
                 }
             }
         }
@@ -977,6 +964,20 @@ fn mark_assist_code_rotated() {
         let _ = fs::create_dir_all(parent);
     }
     let _ = fs::write(path, now_secs().to_string());
+}
+
+fn registered_lan_address(addr: &str, port: u16) -> String {
+    let addr = addr.trim();
+    let port = if port == 0 {
+        crate::devices::DEFAULT_PORT
+    } else {
+        port
+    };
+    if addr.contains(':') {
+        addr.to_string()
+    } else {
+        format!("{addr}:{port}")
+    }
 }
 
 fn local_host_http_port() -> u16 {

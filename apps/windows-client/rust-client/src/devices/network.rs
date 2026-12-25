@@ -1,4 +1,4 @@
-use super::{check_cancelled, configured_default_port, Endpoint, SaveError};
+use super::{check_cancelled, compatibility_connect_ports, Endpoint, SaveError};
 use crate::commands::Device;
 use serde::Deserialize;
 use std::{
@@ -30,39 +30,42 @@ pub(super) fn discover(cancelled: &AtomicBool) -> Result<Vec<Device>, String> {
         ipv4_interfaces().map_err(|error| format!("无法读取本机网络接口（{error}）。"))?;
     let self_uid = local_host_uniqueid();
     let addresses = candidates(&interfaces);
-    let scan_port = configured_default_port();
+    let scan_ports = compatibility_connect_ports();
     let agent = direct_http(Duration::from_millis(450));
     let next = AtomicUsize::new(0);
     let (tx, rx) = mpsc::channel();
     thread::scope(|scope| {
         for _ in 0..addresses.len().min(48) {
-            let (next, addresses, agent, tx) = (&next, &addresses, &agent, tx.clone());
+            let (next, addresses, agent, tx, scan_ports) =
+                (&next, &addresses, &agent, tx.clone(), scan_ports.clone());
             scope.spawn(move || {
                 while !cancelled.load(Ordering::Acquire) {
                     let Some(address) = addresses.get(next.fetch_add(1, Ordering::Relaxed)) else {
                         break;
                     };
                     let ip = address.to_string();
-                    let endpoint = Endpoint {
-                        host: ip.clone(),
-                        port: scan_port,
-                    };
-                    let info = server_info(agent, &endpoint, parse_discovery_info, "");
-                    if let Some(info) = info {
-                        let name = info.name.unwrap_or_else(|| ip.clone());
-                        let saved_address = endpoint.moonlight_target();
-                        if tx
-                            .send((
-                                info.unique_id,
-                                Device {
-                                    name,
-                                    address: saved_address,
-                                    ..Device::default()
-                                },
-                            ))
-                            .is_err()
-                        {
-                            break;
+                    for &scan_port in &scan_ports {
+                        let endpoint = Endpoint {
+                            host: ip.clone(),
+                            port: scan_port,
+                        };
+                        let info = server_info(agent, &endpoint, parse_discovery_info, "");
+                        if let Some(info) = info {
+                            let name = info.name.unwrap_or_else(|| ip.clone());
+                            let saved_address = endpoint.moonlight_target();
+                            if tx
+                                .send((
+                                    info.unique_id,
+                                    Device {
+                                        name,
+                                        address: saved_address,
+                                        ..Device::default()
+                                    },
+                                ))
+                                .is_err()
+                            {
+                                return;
+                            }
                         }
                     }
                 }
@@ -313,6 +316,19 @@ fn parse_discovery_info(xml: &roxmltree::Document<'_>) -> Option<DiscoveryInfo> 
         name: value("hostname").map(str::to_owned),
         unique_id: value("uniqueid").map(str::to_owned),
     })
+}
+
+pub(super) fn host_responds(endpoint: &Endpoint, cancelled: &AtomicBool) -> bool {
+    if cancelled.load(Ordering::Acquire) {
+        return false;
+    }
+    server_info(
+        &direct_http(Duration::from_millis(800)),
+        endpoint,
+        parse_discovery_info,
+        "",
+    )
+    .is_some()
 }
 
 pub(super) fn read_host_id(endpoint: &Endpoint, cancelled: &AtomicBool) -> Option<Uuid> {
@@ -581,14 +597,21 @@ impl<'a> Invite<'a> {
                 let tx = tx.clone();
                 scope.spawn(move || {
                     if !cancelled.load(Ordering::Acquire) {
-                        let endpoint = Endpoint {
-                            host: hint.address.to_string(),
-                            port: hint.port.unwrap_or_else(configured_default_port),
+                        let ports = match hint.port {
+                            Some(port) => vec![port],
+                            None => compatibility_connect_ports(),
                         };
-                        if server_info(agent, &endpoint, parse_host_id, "?uniqueid=0123456789ABCDEF")
-                            == Some(self.host_id)
-                        {
-                            let _ = tx.send(endpoint);
+                        for port in ports {
+                            let endpoint = Endpoint {
+                                host: hint.address.to_string(),
+                                port,
+                            };
+                            if server_info(agent, &endpoint, parse_host_id, "?uniqueid=0123456789ABCDEF")
+                                == Some(self.host_id)
+                            {
+                                let _ = tx.send(endpoint);
+                                break;
+                            }
                         }
                     }
                 });

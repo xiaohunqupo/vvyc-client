@@ -1088,7 +1088,7 @@ pub(super) fn ClientInputTab(mut state: Signal<MatteUiState>) -> Element {
 
 pub(super) fn render_client_ports_and_rendezvous(mut state: Signal<MatteUiState>) -> Element {
     let s = state.read();
-    let custom_port_enabled = s.custom_port_enabled;
+    let extra_connect_ports = s.extra_connect_ports.clone();
     let custom_port_input = s.custom_port_input.clone();
     let custom_port_error = s.custom_port_error.clone();
     drop(s);
@@ -1097,86 +1097,84 @@ pub(super) fn render_client_ports_and_rendezvous(mut state: Signal<MatteUiState>
         section { class: "sec-row",
             div { class: "sec-meta",
                 h2 { "连接端口与打洞服务" }
-                p { "一般无需修改；自定义扫描端口或配置私有打洞节点列表时使用。" }
+                p { "未写明端口的地址按列表扫描。账号登记的主机直接使用登记端口。" }
             }
             div { class: "sec-card",
                 div { class: "v6-card-rows",
-                    label { class: "p-setting-row",
+                    div { class: "p-setting-row",
                         span {
-                            "使用自定义连接与扫描端口"
-                            small { "未开启时，扫描和裸 IP 连接默认使用 {crate::devices::DEFAULT_PORT}" }
-                        }
-                        input {
-                            class: "p-switch",
-                            r#type: "checkbox",
-                            checked: custom_port_enabled,
-                            onchange: move |e| {
-                                let on = e.checked();
-                                let prev_input = {
-                                    let mut st = state.write();
-                                    let prev = st.custom_port_input.clone();
-                                    st.custom_port_enabled = on;
-                                    st.custom_port_error.clear();
-                                    if !on {
-                                        st.custom_port_input = crate::devices::DEFAULT_PORT.to_string();
-                                    }
-                                    prev
-                                };
-                                if !on {
-                                    if let Err(err) = crate::devices::set_custom_port(None) {
-                                        let mut st = state.write();
-                                        st.custom_port_enabled = true;
-                                        st.custom_port_input = prev_input;
-                                        st.custom_port_error = err;
-                                    } else {
-                                        announce(state, format!("已恢复默认连接端口 {}", crate::devices::DEFAULT_PORT));
-                                    }
-                                }
-                            },
+                            "连接与扫描端口"
+                            small { "出厂包含 vvyc {crate::devices::DEFAULT_PORT} 和官方 PiuLink {crate::devices::PIULINK_PORT}，可再添加端口。" }
                         }
                     }
-                    if custom_port_enabled {
-                        div { class: "v6-field-block",
+                    div { class: "v6-field-block",
+                        p { "出厂端口：{crate::devices::DEFAULT_PORT}、{crate::devices::PIULINK_PORT}" }
+                        for port in extra_connect_ports {
                             div { class: "p-port-row",
-                                input {
-                                    class: "p-field",
-                                    placeholder: "{crate::devices::DEFAULT_PORT}",
-                                    value: "{custom_port_input}",
-                                    oninput: move |e| {
-                                        let mut st = state.write();
-                                        st.custom_port_input = e.value();
-                                        st.custom_port_error.clear();
-                                    },
-                                }
+                                span { "{port}" }
                                 button {
                                     r#type: "button",
                                     class: "p-btn p-tint v6-sm",
                                     onclick: move |_| {
-                                        let raw = state.read().custom_port_input.trim().to_string();
-                                        match raw.parse::<u16>() {
-                                            Ok(port) if (crate::devices::MIN_CUSTOM_PORT..=crate::devices::MAX_CUSTOM_PORT).contains(&port) => {
-                                                if let Err(err) = crate::devices::set_custom_port(Some(port)) {
-                                                    state.write().custom_port_error = err;
-                                                } else {
-                                                    state.write().custom_port_error.clear();
-                                                    announce(state, format!("已保存自定义连接与扫描端口 {port}"));
-                                                }
+                                        if let Err(err) = crate::devices::remove_extra_connect_port(port) {
+                                            state.write().custom_port_error = err;
+                                        } else {
+                                            {
+                                                let mut st = state.write();
+                                                st.extra_connect_ports = crate::devices::extra_connect_ports();
+                                                st.custom_port_error.clear();
                                             }
-                                            _ => {
-                                                state.write().custom_port_error = format!(
-                                                    "请输入 {}–{} 之间的端口。",
-                                                    crate::devices::MIN_CUSTOM_PORT,
-                                                    crate::devices::MAX_CUSTOM_PORT
-                                                );
-                                            }
+                                            announce(state, format!("已移除端口 {port}"));
                                         }
                                     },
-                                    "保存端口"
+                                    "移除"
                                 }
                             }
-                            if !custom_port_error.is_empty() {
-                                p { class: "p-form-error", "{custom_port_error}" }
+                        }
+                        div { class: "p-port-row",
+                            input {
+                                class: "p-field",
+                                placeholder: "额外端口",
+                                value: "{custom_port_input}",
+                                oninput: move |e| {
+                                    let mut st = state.write();
+                                    st.custom_port_input = e.value();
+                                    st.custom_port_error.clear();
+                                },
                             }
+                            button {
+                                r#type: "button",
+                                class: "p-btn p-tint v6-sm",
+                                onclick: move |_| {
+                                    let raw = state.read().custom_port_input.trim().to_string();
+                                    match raw.parse::<u16>() {
+                                        Ok(port) if (crate::devices::MIN_CUSTOM_PORT..=crate::devices::MAX_CUSTOM_PORT).contains(&port) => {
+                                            if let Err(err) = crate::devices::add_extra_connect_port(port) {
+                                                state.write().custom_port_error = err;
+                                            } else {
+                                                {
+                                                    let mut st = state.write();
+                                                    st.extra_connect_ports = crate::devices::extra_connect_ports();
+                                                    st.custom_port_input.clear();
+                                                    st.custom_port_error.clear();
+                                                }
+                                                announce(state, format!("已添加端口 {port}"));
+                                            }
+                                        }
+                                        _ => {
+                                            state.write().custom_port_error = format!(
+                                                "请输入 {}–{} 之间的端口。",
+                                                crate::devices::MIN_CUSTOM_PORT,
+                                                crate::devices::MAX_CUSTOM_PORT
+                                            );
+                                        }
+                                    }
+                                },
+                                "添加端口"
+                            }
+                        }
+                        if !custom_port_error.is_empty() {
+                            p { class: "p-form-error", "{custom_port_error}" }
                         }
                     }
                 }

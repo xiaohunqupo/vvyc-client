@@ -337,8 +337,8 @@ pub(crate) fn open_settings(mut state: Signal<MatteUiState>) {
     st.vv.lock_current.clear();
     st.vv.revealed_password.clear();
     st.draft_settings = crate::devices::load_default_stream_settings();
-    st.custom_port_enabled = crate::devices::custom_port().is_some();
-    st.custom_port_input = crate::devices::configured_default_port().to_string();
+    st.extra_connect_ports = crate::devices::extra_connect_ports();
+    st.custom_port_input.clear();
     st.custom_port_error.clear();
     st.rendezvous_servers_input = crate::devices::load_rendezvous_servers().join("\n");
     st.rendezvous_servers_error.clear();
@@ -1695,19 +1695,30 @@ pub(crate) fn spawn_save_host_port(mut state: Signal<MatteUiState>, port: Option
     });
 }
 
-pub(crate) fn spawn_save_client_port(mut state: Signal<MatteUiState>, port: Option<u16>) {
-    match crate::devices::set_custom_port(port) {
+pub(crate) fn spawn_add_client_port(mut state: Signal<MatteUiState>, port: u16) {
+    match crate::devices::add_extra_connect_port(port) {
         Ok(()) => {
             let mut st = state.write();
-            st.custom_port_enabled = port.is_some();
-            st.custom_port_input = port
-                .unwrap_or(crate::devices::DEFAULT_PORT)
-                .to_string();
+            st.extra_connect_ports = crate::devices::extra_connect_ports();
+            st.custom_port_input.clear();
             st.custom_port_error.clear();
-            st.vv.status = match port {
-                Some(port) => format!("已保存自定义连接与扫描端口 {port}。"),
-                None => format!("已恢复默认连接端口 {}。", crate::devices::DEFAULT_PORT),
-            };
+            st.vv.status = format!("已把端口 {port} 加入连接与扫描列表。");
+        }
+        Err(err) => {
+            let mut st = state.write();
+            st.custom_port_error = err.clone();
+            st.vv.status = err;
+        }
+    }
+}
+
+pub(crate) fn spawn_remove_client_port(mut state: Signal<MatteUiState>, port: u16) {
+    match crate::devices::remove_extra_connect_port(port) {
+        Ok(()) => {
+            let mut st = state.write();
+            st.extra_connect_ports = crate::devices::extra_connect_ports();
+            st.custom_port_error.clear();
+            st.vv.status = format!("已从连接与扫描列表移除端口 {port}。");
         }
         Err(err) => {
             let mut st = state.write();

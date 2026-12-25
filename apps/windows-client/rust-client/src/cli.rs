@@ -802,7 +802,7 @@ fn diagnose(options: &[&str], trailing_json: bool, cancel: &AtomicBool) -> Resul
     let version = settings::installed_version_label(&exe);
     let env = settings::diagnostic_env_summary();
     let saved_count = profiles::hosts().map(|list| list.len()).unwrap_or(0);
-    let custom_port = crate::devices::custom_port();
+    let custom_port = crate::devices::extra_connect_ports();
     let events = settings::diagnostic_events_json();
     let local_host = match settings::query_local_access_summary(&exe, cancel) {
         settings::LocalHostPoll::Ready(summary) => json!({
@@ -847,7 +847,7 @@ fn diagnose(options: &[&str], trailing_json: bool, cancel: &AtomicBool) -> Resul
         outln(format_args!("Version: {} | {}", report["version"].as_str().unwrap_or(""), env))?;
         outln(format_args!(
             "Saved hosts: {saved_count} | Custom port: {}",
-            custom_port.map_or_else(|| "default (58989)".to_string(), |p| p.to_string())
+            format!("58989, 48989{}", custom_port.iter().map(|port| format!(", {port}")).collect::<String>())
         ))?;
         outln(format_args!(
             "Local Host: installed={} ready={} inviteEnabled={}",
@@ -948,7 +948,7 @@ fn status_cmd(json_output: bool) -> Result<(), Error> {
     let version = settings::installed_version_label(&exe);
     let env = settings::diagnostic_env_summary();
     let saved_count = profiles::hosts().map(|list| list.len()).unwrap_or(0);
-    let custom_port = crate::devices::custom_port();
+    let custom_port = crate::devices::extra_connect_ports();
     if json_output {
         print_json(&json!({
             "version": version,
@@ -961,7 +961,7 @@ fn status_cmd(json_output: bool) -> Result<(), Error> {
             "Version: {} | Saved hosts: {} | Custom port: {}",
             version,
             saved_count,
-            custom_port.map_or_else(|| "default (58989)".to_string(), |p| p.to_string())
+            format!("58989, 48989{}", custom_port.iter().map(|port| format!(", {port}")).collect::<String>())
         ))
     }
 }

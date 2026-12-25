@@ -109,6 +109,10 @@ if (!$ClientOnly) {
     if (!(Test-Path -LiteralPath $engineExe -PathType Leaf)) {
         throw "Host staging did not produce engine\vvyc-stream-host.exe: $hostStage"
     }
+    $marker = Join-Path $engineDir 'piulink-device-access.required'
+    if (!(Test-Path -LiteralPath $marker -PathType Leaf)) {
+        New-Item -ItemType File -Path $marker | Out-Null
+    }
     Get-ChildItem -LiteralPath $hostStage -Force | Where-Object { $_.Name -ne 'manifest.json' } | ForEach-Object {
         $destination = Join-Path $resolvedOutput $_.Name
         if ($_.PSIsContainer) {

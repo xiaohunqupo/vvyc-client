@@ -10,7 +10,7 @@ use super::actions::{
     lock_vv_client, set_assist_refresh_policy, spawn_publish_self, spawn_reveal_host_password,
     spawn_refresh_network, spawn_rotate_assist_code, spawn_vv_check_update, spawn_vv_install_update,
     submit_vv_lock_setup, unlock_vv_client, unlock_vv_with_account,
-    spawn_rotate_piu_invite, spawn_save_client_port, spawn_save_engine_network,
+    spawn_rotate_piu_invite, spawn_add_client_port, spawn_remove_client_port, spawn_save_engine_network,
     spawn_save_host_port, spawn_save_rendezvous, spawn_set_assist_access, spawn_set_lan_stealth,
     spawn_set_host_password, spawn_set_public_access, spawn_shared_autostart,
     set_shared_theme, spawn_vv_action, switch_product_mode, device_address_matches,
@@ -152,7 +152,7 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
     let host_port_custom = s.host_port_custom_enabled;
     let host_port_input = s.host_port_input.clone();
     let host_port_error = s.host_port_error.clone();
-    let custom_port_enabled = s.custom_port_enabled;
+    let extra_connect_ports = s.extra_connect_ports.clone();
     let custom_port_input = s.custom_port_input.clone();
     let custom_port_error = s.custom_port_error.clone();
     let rendezvous_input = s.rendezvous_servers_input.clone();
@@ -468,7 +468,7 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                     host_port_custom,
                                     host_port_input,
                                     host_port_error,
-                                    custom_port_enabled,
+                                    extra_connect_ports,
                                     custom_port_input,
                                     custom_port_error,
                                     rendezvous_input,
@@ -2365,7 +2365,7 @@ fn VvNetworkSettings(
     host_port_custom: bool,
     host_port_input: String,
     host_port_error: String,
-    custom_port_enabled: bool,
+    extra_connect_ports: Vec<u16>,
     custom_port_input: String,
     custom_port_error: String,
     rendezvous_input: String,
@@ -2511,67 +2511,59 @@ fn VvNetworkSettings(
                 } else if !host_port_error.is_empty() {
                     p { class: "vv-set-error", "{host_port_error}" }
                 }
-                label { class: "vv-set-row",
+                div { class: "vv-set-row is-stack",
                     Icon { kind: IconKind::Search, size: 18 }
                     div { class: "vv-set-copy",
-                        strong { "自定义连接与扫描端口" }
-                        small { "未开启时，扫描和地址连接默认使用 {crate::devices::DEFAULT_PORT}" }
-                    }
-                    input {
-                        class: "vv-switch",
-                        r#type: "checkbox",
-                        checked: custom_port_enabled,
-                        onchange: move |e| {
-                            if e.checked() {
+                        strong { "连接与扫描端口" }
+                        small { "未写明端口时按列表查找。出厂包含 {crate::devices::DEFAULT_PORT} 和 {crate::devices::PIULINK_PORT}。账号登记的主机使用登记端口。" }
+                        p { "出厂端口：{crate::devices::DEFAULT_PORT}、{crate::devices::PIULINK_PORT}" }
+                        for port in extra_connect_ports {
+                            div { class: "vv-set-row",
+                                span { "{port}" }
+                                button {
+                                    r#type: "button",
+                                    class: "vv-btn",
+                                    onclick: move |_| spawn_remove_client_port(state, port),
+                                    "移除"
+                                }
+                            }
+                        }
+                        input {
+                            id: "vv-client-port",
+                            class: "vv-field",
+                            placeholder: "额外端口",
+                            value: "{custom_port_input}",
+                            oninput: move |e| {
                                 let mut st = state.write();
-                                st.custom_port_enabled = true;
+                                st.custom_port_input = e.value();
                                 st.custom_port_error.clear();
-                            } else {
-                                spawn_save_client_port(state, None);
-                            }
-                        },
-                    }
-                }
-                if custom_port_enabled {
-                    div { class: "vv-set-row is-stack",
-                        div { class: "vv-set-copy",
-                            input {
-                                id: "vv-client-port",
-                                class: "vv-field",
-                                placeholder: "{crate::devices::DEFAULT_PORT}",
-                                value: "{custom_port_input}",
-                                oninput: move |e| {
-                                    let mut st = state.write();
-                                    st.custom_port_input = e.value();
-                                    st.custom_port_error.clear();
-                                },
-                            }
-                            if !custom_port_error.is_empty() {
-                                small { class: "vv-set-error", "{custom_port_error}" }
-                            }
-                            button {
-                                r#type: "button",
-                                class: "vv-btn vv-btn-primary",
-                                onclick: move |_| {
-                                    spawn(async move {
-                                        let fallback = state.read().custom_port_input.clone();
-                                        let raw = read_dom_field("vv-client-port", fallback).await;
-                                        match raw.trim().parse::<u16>() {
-                                            Ok(port) if (crate::devices::MIN_CUSTOM_PORT..=crate::devices::MAX_CUSTOM_PORT).contains(&port) => {
-                                                spawn_save_client_port(state, Some(port));
-                                            }
-                                            _ => {
-                                                state.write().custom_port_error = format!(
-                                                    "请输入 {}–{} 之间的端口。",
-                                                    crate::devices::MIN_CUSTOM_PORT,
-                                                    crate::devices::MAX_CUSTOM_PORT
-                                                );
-                                            }
+                            },
+                        }
+                        if !custom_port_error.is_empty() {
+                            small { class: "vv-set-error", "{custom_port_error}" }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "vv-btn vv-btn-primary",
+                            onclick: move |_| {
+                                spawn(async move {
+                                    let fallback = state.read().custom_port_input.clone();
+                                    let raw = read_dom_field("vv-client-port", fallback).await;
+                                    match raw.trim().parse::<u16>() {
+                                        Ok(port) if (crate::devices::MIN_CUSTOM_PORT..=crate::devices::MAX_CUSTOM_PORT).contains(&port) => {
+                                            spawn_add_client_port(state, port);
                                         }
-                                    });
-                                },
-                                "保存端口"
-                            }
+                                        _ => {
+                                            state.write().custom_port_error = format!(
+                                                "请输入 {}–{} 之间的端口。",
+                                                crate::devices::MIN_CUSTOM_PORT,
+                                                crate::devices::MAX_CUSTOM_PORT
+                                            );
+                                        }
+                                    }
+                                });
+                            },
+                            "添加端口"
                         }
                     }
                 }

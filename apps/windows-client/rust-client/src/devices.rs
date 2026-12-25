@@ -4,8 +4,8 @@ use std::{
     net::{IpAddr, Ipv6Addr},
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicU16, Ordering},
-        mpsc, Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex,
     },
     thread,
 };
@@ -51,18 +51,29 @@ pub(crate) use network::{is_local_approval_route, magic_packet, DirectInviteErro
 use repository::Repository;
 
 pub(crate) const DEFAULT_PORT: u16 = 58_989;
+/// Original PiuLink HTTP base port. Factory list entry for unregistered hosts.
+pub(crate) const PIULINK_PORT: u16 = 48_989;
 pub(crate) const MIN_CUSTOM_PORT: u16 = 1024;
 pub(crate) const MAX_CUSTOM_PORT: u16 = 65_514;
+pub(crate) const FACTORY_CONNECT_PORTS: [u16; 2] = [DEFAULT_PORT, PIULINK_PORT];
+const MAX_EXTRA_CONNECT_PORTS: usize = 16;
 const CANCELLED: &str = "操作已取消。";
 pub(crate) const DUPLICATE_ADDRESS: &str = "这个地址已在设备列表中。";
 
-// 0 = unset/unloaded (check disk once), u16::MAX = explicitly disabled (use DEFAULT_PORT)
-static CUSTOM_PORT_CACHE: AtomicU16 = AtomicU16::new(0);
+static EXTRA_PORTS_CACHE: Mutex<Option<Vec<u16>>> = Mutex::new(None);
 
-fn custom_port_file() -> Option<PathBuf> {
+fn client_config_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .map(|base| base.join("VVRemote").join("Client").join("custom-port.txt"))
+        .map(|base| base.join("VVRemote").join("Client"))
+}
+
+fn extra_ports_file() -> Option<PathBuf> {
+    client_config_dir().map(|dir| dir.join("custom-ports.txt"))
+}
+
+fn legacy_custom_port_file() -> Option<PathBuf> {
+    client_config_dir().map(|dir| dir.join("custom-port.txt"))
 }
 
 fn default_stream_settings_file() -> Option<PathBuf> {
@@ -611,47 +622,120 @@ fn parse_valid_custom_port(text: &str) -> Option<u16> {
     (MIN_CUSTOM_PORT..=MAX_CUSTOM_PORT).contains(&port).then_some(port)
 }
 
-pub(crate) fn custom_port() -> Option<u16> {
-    let cached = CUSTOM_PORT_CACHE.load(Ordering::Acquire);
-    if cached == u16::MAX {
-        return None;
+fn parse_extra_ports(text: &str) -> Vec<u16> {
+    let mut ports = Vec::new();
+    for line in text.lines() {
+        let Some(port) = parse_valid_custom_port(line) else {
+            continue;
+        };
+        if FACTORY_CONNECT_PORTS.contains(&port) || ports.contains(&port) {
+            continue;
+        }
+        ports.push(port);
+        if ports.len() == MAX_EXTRA_CONNECT_PORTS {
+            break;
+        }
     }
-    if (MIN_CUSTOM_PORT..=MAX_CUSTOM_PORT).contains(&cached) {
-        return Some(cached);
+    ports
+}
+
+fn load_extra_ports() -> Vec<u16> {
+    if let Some(text) = extra_ports_file().and_then(|path| fs::read_to_string(path).ok()) {
+        return parse_extra_ports(&text);
     }
-    let loaded = custom_port_file()
+    legacy_custom_port_file()
         .and_then(|path| fs::read_to_string(path).ok())
-        .and_then(|text| parse_valid_custom_port(&text));
-    CUSTOM_PORT_CACHE.store(loaded.unwrap_or(u16::MAX), Ordering::Release);
+        .and_then(|text| parse_valid_custom_port(&text))
+        .filter(|port| !FACTORY_CONNECT_PORTS.contains(port))
+        .into_iter()
+        .collect()
+}
+
+pub(crate) fn extra_connect_ports() -> Vec<u16> {
+    let mut cache = EXTRA_PORTS_CACHE.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(ports) = cache.as_ref() {
+        return ports.clone();
+    }
+    let loaded = load_extra_ports();
+    *cache = Some(loaded.clone());
     loaded
 }
 
-pub(crate) fn configured_default_port() -> u16 {
-    custom_port().unwrap_or(DEFAULT_PORT)
+/// Factory vvyc and official PiuLink ports, followed by ports the user added.
+pub(crate) fn connect_port_list() -> Vec<u16> {
+    let mut ports = FACTORY_CONNECT_PORTS.to_vec();
+    for port in extra_connect_ports() {
+        if !ports.contains(&port) {
+            ports.push(port);
+        }
+    }
+    ports
 }
 
-pub(crate) fn set_custom_port(port: Option<u16>) -> Result<(), String> {
-    if let Some(p) = port {
-        if !(MIN_CUSTOM_PORT..=MAX_CUSTOM_PORT).contains(&p) {
-            return Err(format!("自定义端口须在 {MIN_CUSTOM_PORT} 到 {MAX_CUSTOM_PORT} 之间。"));
-        }
+pub(crate) fn configured_default_port() -> u16 {
+    DEFAULT_PORT
+}
+
+fn write_extra_ports(ports: &[u16]) -> Result<(), String> {
+    let path = extra_ports_file().ok_or_else(|| "无法定位本地配置目录。".to_owned())?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|_| "无法创建配置目录。".to_owned())?;
     }
-    let path = custom_port_file().ok_or_else(|| "无法定位本地配置目录。".to_owned())?;
-    if let Some(p) = port {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|_| "无法创建配置目录。".to_owned())?;
-        }
-        write_text_atomic(&path, &format!("{p}\n")).map_err(|_| "无法保存自定义端口。".to_owned())?;
-        CUSTOM_PORT_CACHE.store(p, Ordering::Release);
+    let body = ports
+        .iter()
+        .map(|port| port.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let body = if body.is_empty() {
+        String::new()
     } else {
-        if let Err(err) = fs::remove_file(&path) {
-            if err.kind() != std::io::ErrorKind::NotFound {
-                return Err(format!("无法清除自定义端口配置：{err}"));
-            }
-        }
-        CUSTOM_PORT_CACHE.store(u16::MAX, Ordering::Release);
-    }
+        format!("{body}\n")
+    };
+    write_text_atomic(&path, &body).map_err(|_| "无法保存自定义端口。".to_owned())?;
+    *EXTRA_PORTS_CACHE.lock().unwrap_or_else(|err| err.into_inner()) = Some(ports.to_vec());
     Ok(())
+}
+
+pub(crate) fn add_extra_connect_port(port: u16) -> Result<(), String> {
+    if !(MIN_CUSTOM_PORT..=MAX_CUSTOM_PORT).contains(&port) {
+        return Err(format!(
+            "自定义端口须在 {MIN_CUSTOM_PORT} 到 {MAX_CUSTOM_PORT} 之间。"
+        ));
+    }
+    if FACTORY_CONNECT_PORTS.contains(&port) {
+        return Err(format!("{port} 已在出厂端口列表中。"));
+    }
+    let mut ports = extra_connect_ports();
+    if ports.contains(&port) {
+        return Ok(());
+    }
+    if ports.len() >= MAX_EXTRA_CONNECT_PORTS {
+        return Err(format!("最多额外添加 {MAX_EXTRA_CONNECT_PORTS} 个端口。"));
+    }
+    ports.push(port);
+    write_extra_ports(&ports)
+}
+
+pub(crate) fn remove_extra_connect_port(port: u16) -> Result<(), String> {
+    let mut ports = extra_connect_ports();
+    ports.retain(|saved| *saved != port);
+    write_extra_ports(&ports)
+}
+
+pub(crate) fn address_has_explicit_port(input: &str) -> bool {
+    let input = input.trim();
+    if let Some(rest) = input.strip_prefix('[') {
+        return rest.contains("]:");
+    }
+    if is_ipv6(input) {
+        return false;
+    }
+    input.matches(':').count() == 1
+}
+
+/// Ports to try when the address itself does not name a port.
+pub(crate) fn compatibility_connect_ports() -> Vec<u16> {
+    connect_port_list()
 }
 
 pub(crate) struct Endpoint {
@@ -711,7 +795,7 @@ impl Endpoint {
         } else {
             self.host.clone()
         };
-        if self.port == DEFAULT_PORT && custom_port().is_none() {
+        if self.port == DEFAULT_PORT {
             host
         } else {
             format!("{host}:{}", self.port)
@@ -791,8 +875,14 @@ pub(crate) fn target_metadata(target: &str) -> Result<TargetMetadata, String> {
     if let Some(profile) = repository::find(&profiles, target)? {
         return profile.target_metadata();
     }
+    let endpoint = Endpoint::parse(target)?;
+    let raw_address = if address_has_explicit_port(target) {
+        registered_target(&endpoint)
+    } else {
+        endpoint.moonlight_target()
+    };
     Ok(TargetMetadata {
-        raw_address: Endpoint::parse(target)?.moonlight_target(),
+        raw_address,
         invite_link: None,
         expected_host: None,
     })
@@ -812,10 +902,15 @@ pub(crate) fn resolve_metadata(
             let route = crate::invite::resolve(&link, &metadata.raw_address, cancelled)?;
             (route.address().to_owned(), Some(route))
         }
-        None => (
-            Endpoint::parse_persisted(&metadata.raw_address)?.moonlight_target(),
-            None,
-        ),
+        None => {
+            let raw = metadata.raw_address.trim();
+            let address = if address_has_explicit_port(raw) {
+                registered_target(&Endpoint::parse_persisted(raw)?)
+            } else {
+                raw.to_owned()
+            };
+            (address, None)
+        }
     };
     if let Some(expected) = metadata.expected_host {
         routes::verify_paired_host(&address, Some(expected), cancelled)?;
@@ -1097,12 +1192,88 @@ fn save_device(name: &str, input: &str, cancelled: &AtomicBool) -> Result<Reply,
     let endpoint = if let Some(link) = link {
         network::Invite::parse(link)?.resolve(cancelled)?
     } else {
-        Endpoint::parse(input)?
+        resolve_direct_endpoint(input, cancelled)?
     };
     if network::is_self_host_address(&endpoint.host) {
         return Err(SaveError::Other("不能连接本机作为远程主机。".into()));
     }
     store_device(name, &endpoint, link, cancelled).map_err(Into::into)
+}
+
+fn resolve_direct_endpoint(input: &str, cancelled: &AtomicBool) -> Result<Endpoint, SaveError> {
+    let parsed = Endpoint::parse(input)?;
+    if address_has_explicit_port(input) {
+        return Ok(parsed);
+    }
+    for port in connect_port_list() {
+        check_cancelled(cancelled)?;
+        let endpoint = Endpoint {
+            host: parsed.host.clone(),
+            port,
+        };
+        if network::host_responds(&endpoint, cancelled) {
+            return Ok(endpoint);
+        }
+    }
+    Ok(parsed)
+}
+
+/// Persist the port recorded by vvyc for an account host. Later connections use this address.
+pub(crate) fn remember_registered_address(
+    name: &str,
+    address: &str,
+    cancelled: &AtomicBool,
+) -> Result<String, SaveError> {
+    let endpoint = Endpoint::parse(address)?;
+    let registered = registered_target(&endpoint);
+    match save(name, &registered, cancelled) {
+        Ok(_) => {
+            update_registered_address(&registered, cancelled)?;
+            Ok(registered)
+        }
+        Err(err) => {
+            let message = err.message();
+            if message == DUPLICATE_ADDRESS {
+                update_registered_address(&registered, cancelled)?;
+                Ok(registered)
+            } else {
+                Err(SaveError::Other(message))
+            }
+        }
+    }
+}
+
+fn registered_target(endpoint: &Endpoint) -> String {
+    let host = if endpoint.host.contains(':') {
+        format!("[{}]", endpoint.host)
+    } else {
+        endpoint.host.clone()
+    };
+    format!("{host}:{}", endpoint.port)
+}
+
+fn update_registered_address(address: &str, cancelled: &AtomicBool) -> Result<(), String> {
+    let endpoint = Endpoint::parse(address)?;
+    Repository::local()?.mutate(cancelled, |profiles| {
+        let Some(index) = profiles.iter().position(|profile| {
+            profile
+                .string("address")
+                .and_then(|saved| Endpoint::parse_persisted(saved).ok())
+                .is_some_and(|saved| saved.host.eq_ignore_ascii_case(&endpoint.host))
+        }) else {
+            return Err(DUPLICATE_ADDRESS.to_owned());
+        };
+        let name = profiles[index]
+            .string("name")
+            .unwrap_or("受邀电脑")
+            .to_owned();
+        let id = profiles[index]
+            .id()
+            .ok_or_else(|| repository::MISSING.to_owned())?;
+        edit_profile(profiles, id, &name, address)?;
+        profiles[index].edit(&name, address, false);
+        Ok(())
+    })
 }
 
 pub(crate) fn is_placeholder_device_name(name: &str) -> bool {
@@ -1370,8 +1541,8 @@ fn check_cancelled(cancelled: &AtomicBool) -> Result<(), String> {
 }
 
 #[cfg(test)]
-pub(crate) fn set_custom_port_for_test(port: u16) {
-    CUSTOM_PORT_CACHE.store(port, Ordering::Release);
+pub(crate) fn set_extra_ports_for_test(ports: Vec<u16>) {
+    *EXTRA_PORTS_CACHE.lock().unwrap_or_else(|err| err.into_inner()) = Some(ports);
 }
 
 #[cfg(test)]
@@ -1434,6 +1605,18 @@ mod tests {
         ] {
             assert!(Endpoint::parse_with_default(input, DEFAULT_PORT).is_err(), "{input}");
         }
+    }
+
+    #[test]
+    fn bare_addresses_try_piulink_ports_after_the_vvyc_default() {
+        assert!(!address_has_explicit_port("192.168.1.42"));
+        assert!(!address_has_explicit_port("2001:db8::7"));
+        assert!(!address_has_explicit_port("[2001:db8::7]"));
+        assert!(address_has_explicit_port("192.168.1.42:48989"));
+        assert!(address_has_explicit_port("[2001:db8::7]:48989"));
+        let ports = compatibility_connect_ports();
+        assert_eq!(ports.first().copied(), Some(DEFAULT_PORT));
+        assert!(ports.contains(&PIULINK_PORT));
     }
 
     #[test]
@@ -1502,7 +1685,7 @@ mod tests {
             );
             return;
         }
-        CUSTOM_PORT_CACHE.store(50123, Ordering::Release);
+        set_extra_ports_for_test(vec![50123]);
 
         // 1. Renaming an invited device or bare-IP 58989 direct device must preserve 58989.
         let invited =
@@ -1529,11 +1712,11 @@ mod tests {
             DEFAULT_PORT
         );
 
-        // 2. Unsaved bare CLI target adopts configured_default_port() (50123) through resolve_metadata.
+        // 2. Unsaved bare CLI target stays bare so connection walks the port list.
         let unsaved = target_metadata("192.168.99.77").unwrap();
         let (resolved, route) = resolve_metadata(unsaved, &AtomicBool::new(false)).unwrap();
         assert!(route.is_none());
-        assert_eq!(resolved, "192.168.99.77:50123");
+        assert_eq!(resolved, "192.168.99.77");
     }
 
     #[test]
@@ -1550,25 +1733,26 @@ mod tests {
             assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stdout));
             return;
         }
-        CUSTOM_PORT_CACHE.store(50000, Ordering::Release);
+        set_extra_ports_for_test(vec![50000]);
 
-        assert_eq!(configured_default_port(), 50000);
-        // Bare user input adopts configured custom port.
+        assert!(connect_port_list().contains(&50000));
+        // Bare user input stays on the factory default until the port list answers.
         let manual = Endpoint::parse("192.168.1.42").unwrap();
-        assert_eq!(manual.port, 50000);
-        assert_eq!(manual.moonlight_target(), "192.168.1.42:50000");
+        assert_eq!(manual.port, DEFAULT_PORT);
+        assert_eq!(manual.moonlight_target(), "192.168.1.42");
 
-        // Persisted bare host keeps DEFAULT_PORT (58989) and retains explicit :58989.
+        // Persisted bare host keeps DEFAULT_PORT (58989). Explicit registered ports stay explicit.
         let saved = Endpoint::parse_persisted("192.168.1.42").unwrap();
         assert_eq!(saved.port, DEFAULT_PORT);
-        assert_eq!(saved.moonlight_target(), "192.168.1.42:58989");
+        assert_eq!(saved.moonlight_target(), "192.168.1.42");
+        let registered = target_metadata("192.168.1.42:58989").unwrap();
+        let (resolved, _) = resolve_metadata(registered, &AtomicBool::new(false)).unwrap();
+        assert_eq!(resolved, "192.168.1.42:58989");
 
-        // Explicit :58989 survives round-trip when custom port is active.
         let explicit = Endpoint::parse("192.168.1.42:58989").unwrap();
         assert_eq!(explicit.port, DEFAULT_PORT);
-        assert_eq!(explicit.moonlight_target(), "192.168.1.42:58989");
         assert_eq!(
-            Endpoint::parse_persisted(&explicit.moonlight_target()).unwrap().port,
+            Endpoint::parse_persisted("192.168.1.42:58989").unwrap().port,
             DEFAULT_PORT
         );
     }

@@ -47,7 +47,7 @@ impl Authorization {
             || !(32..=128).contains(&token.len())
             || !matches!(
                 reply.receiver_port,
-                None | Some(STANDARD_PORT | DESKTOP_PORT)
+                None | Some(STANDARD_PORT | DESKTOP_PORT | 48012 | 48013)
             )
         {
             return Err(invalid());

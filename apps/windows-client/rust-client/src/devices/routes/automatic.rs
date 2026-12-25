@@ -817,7 +817,7 @@ mod tests {
             );
             return;
         }
-        crate::devices::set_custom_port_for_test(49100);
+        crate::devices::set_extra_ports_for_test(vec![49100]);
         let persisted = |address: &str| Destination::Direct {
             address: address.to_owned(),
         };

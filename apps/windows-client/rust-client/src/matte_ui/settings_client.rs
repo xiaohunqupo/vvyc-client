@@ -45,9 +45,8 @@ pub(super) fn render_client_settings_only(mut state: Signal<MatteUiState>) -> El
     let can_reconfigure = s.can_reconfigure_active_stream();
     let reconfiguring = s.pending_reconfigure.is_some();
     let selected_gamepad = if gamepad_modes.contains(&stgs.extras.host_gamepad.as_str()) { stgs.extras.host_gamepad.clone() } else { String::new() };
-    let custom_port_enabled = s.custom_port_enabled;
-    let custom_port_input = s.custom_port_input.clone();
-    let custom_port_error = s.custom_port_error.clone();
+    let _custom_port_input = s.custom_port_input.clone();
+    let _custom_port_error = s.custom_port_error.clone();
     let current_theme = s.matte_theme;
     let transparent = s.transparent;
     let reduced = s.reduced_motion;

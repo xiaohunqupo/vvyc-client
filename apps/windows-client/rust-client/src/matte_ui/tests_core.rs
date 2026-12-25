@@ -96,7 +96,7 @@ use super::tests_helpers::*;
             s.modal = ModalKind::Settings;
             s.settings_scope = SettingsScope::Client;
             s.settings_tab = tab;
-            s.custom_port_enabled = true;
+            s.extra_connect_ports = vec![50123];
             s.diag_confirm_open = true;
             s.diag_preview = "{\"scope\":\"app-only\"}".to_string();
             s.update_status = "当前已是最新版本。".to_string();

@@ -31,23 +31,11 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(25);
 const QUIT_TIMEOUT: Duration = Duration::from_secs(10);
 const XML_LIMIT: usize = 32 * 1024;
 pub(crate) const COMPANION_PORT: u16 = piulink_host_core::config::COMPANION_PORT;
+const PIULINK_COMPANION_PORT: u16 = piulink_host_core::config::PIULINK_COMPANION_PORT;
 
 pub(crate) fn probe_port(address: &str, timeout: Duration) -> Result<Duration, String> {
-    let endpoint = Endpoint::parse(address)?;
     let start = Instant::now();
-    let mut stream = endpoint.connect(start + timeout)?;
-    let response = wire::request(
-        &mut stream,
-        &endpoint.authority(endpoint.port),
-        "GET",
-        "/serverinfo?uniqueid=0123456789ABCDEF",
-        &[],
-        &[],
-        XML_LIMIT,
-    )?;
-    require_success(&response)?;
-    let xml = parse_xml(&response.body)?;
-    let _ = success_root(&xml)?;
+    discover_endpoint_staged(address, None, &mut "probe", timeout)?;
     Ok(start.elapsed())
 }
 
@@ -86,7 +74,8 @@ pub(crate) fn stream_advertisement_cancellable_staged(
 ) -> Result<StreamAdvertisement, (&'static str, String)> {
     let mut stage = "endpoint_parse";
     let (endpoint, peer, status) =
-        discover_endpoint_staged(address, cancel, &mut stage).map_err(|err| (stage, err))?;
+        discover_endpoint_staged(address, cancel, &mut stage, PROBE_TIMEOUT)
+            .map_err(|err| (stage, err))?;
     Ok(StreamAdvertisement {
         host_id: status.id,
         host: endpoint.host,
@@ -601,61 +590,128 @@ fn discover_endpoint(
     cancel: Option<&AtomicBool>,
 ) -> Result<(Endpoint, SocketAddr, HostStatus), String> {
     let mut stage = "endpoint_parse";
-    discover_endpoint_staged(address, cancel, &mut stage)
+    discover_endpoint_staged(address, cancel, &mut stage, PROBE_TIMEOUT)
 }
 
 fn discover_endpoint_staged(
     address: &str,
     cancel: Option<&AtomicBool>,
     stage: &mut &'static str,
+    timeout: Duration,
 ) -> Result<(Endpoint, SocketAddr, HostStatus), String> {
     if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
         return Err("操作已取消。".into());
     }
     *stage = "endpoint_parse";
-    let endpoint = Endpoint::parse(address)?;
-    *stage = "tcp_connect";
-    let mut stream = endpoint
-        .connect(Instant::now() + PROBE_TIMEOUT)?
-        .with_cancel(cancel);
-    let peer = stream.peer_addr()?;
-    let response = wire::request_staged(
-        &mut stream,
-        &endpoint.authority(endpoint.port),
-        "GET",
-        "/serverinfo?uniqueid=0123456789ABCDEF",
-        &[],
-        &[],
-        XML_LIMIT,
-        Some(stage),
-    )?;
-    *stage = "http_status";
-    require_success(&response)?;
-    *stage = "xml_parse";
-    let xml = parse_xml(&response.body)?;
-    let root = success_root(&xml)?;
-    *stage = "host_status";
-    let status = HostStatus {
-        id: child_text(root, "uniqueid")
-            .filter(|id| !id.trim().is_empty() && id.len() <= 128)
-            .ok_or("Host 未公布有效的设备标识。")?
-            .to_owned(),
-        hostname: child_text(root, "hostname")
-            .map(str::trim)
-            .filter(|name| !name.is_empty() && name.len() <= 128)
-            .map(str::to_owned),
-        https_port: child_text(root, "HttpsPort")
-            .and_then(|port| port.parse().ok())
-            .filter(|port| *port != 0),
-        companion_port: child_text(root, "PiuLinkCompanionPort")
-            .and_then(|value| value.parse::<u16>().ok())
-            .filter(|port| *port != 0)
-            .unwrap_or(COMPANION_PORT),
-        device_access: child_text(root, "PiuLinkDeviceAccess") == Some("1"),
-        server_codec_modes: child_text(root, "ServerCodecModeSupport")
-            .and_then(|modes| modes.parse().ok()),
+    let parsed = Endpoint::parse(address)?;
+    let ports = if crate::devices::address_has_explicit_port(address) {
+        vec![parsed.port]
+    } else {
+        crate::devices::compatibility_connect_ports()
     };
-    Ok((endpoint, peer, status))
+    let mut last_error = "无法连接主机。".to_owned();
+    for port in ports {
+        if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
+            return Err("操作已取消。".into());
+        }
+        let mut endpoint = parsed.clone();
+        endpoint.port = port;
+        *stage = "tcp_connect";
+        let mut stream = match endpoint.connect(Instant::now() + timeout) {
+            Ok(stream) => stream.with_cancel(cancel),
+            Err(err) => {
+                last_error = err;
+                continue;
+            }
+        };
+        let peer = match stream.peer_addr() {
+            Ok(peer) => peer,
+            Err(err) => {
+                last_error = err.to_string();
+                continue;
+            }
+        };
+        let response = match wire::request_staged(
+            &mut stream,
+            &endpoint.authority(endpoint.port),
+            "GET",
+            "/serverinfo?uniqueid=0123456789ABCDEF",
+            &[],
+            &[],
+            XML_LIMIT,
+            Some(stage),
+        ) {
+            Ok(response) => response,
+            Err(err) => {
+                last_error = err;
+                continue;
+            }
+        };
+        *stage = "http_status";
+        if let Err(err) = require_success(&response) {
+            last_error = err;
+            continue;
+        }
+        *stage = "xml_parse";
+        let xml = match parse_xml(&response.body) {
+            Ok(xml) => xml,
+            Err(err) => {
+                last_error = err;
+                continue;
+            }
+        };
+        let root = match success_root(&xml) {
+            Ok(root) => root,
+            Err(err) => {
+                last_error = err;
+                continue;
+            }
+        };
+        *stage = "host_status";
+        let advertised_companion = child_text(root, "PiuLinkCompanionPort")
+            .and_then(|value| value.parse::<u16>().ok())
+            .filter(|port| *port != 0);
+        let status = HostStatus {
+            id: child_text(root, "uniqueid")
+                .filter(|id| !id.trim().is_empty() && id.len() <= 128)
+                .ok_or("Host 未公布有效的设备标识。")?
+                .to_owned(),
+            hostname: child_text(root, "hostname")
+                .map(str::trim)
+                .filter(|name| !name.is_empty() && name.len() <= 128)
+                .map(str::to_owned),
+            https_port: child_text(root, "HttpsPort")
+                .and_then(|port| port.parse().ok())
+                .filter(|port| *port != 0),
+            companion_port: resolve_companion_port(peer, endpoint.port, advertised_companion),
+            device_access: child_text(root, "PiuLinkDeviceAccess") == Some("1"),
+            server_codec_modes: child_text(root, "ServerCodecModeSupport")
+                .and_then(|modes| modes.parse().ok()),
+        };
+        return Ok((endpoint, peer, status));
+    }
+    Err(last_error)
+}
+
+fn resolve_companion_port(peer: SocketAddr, http_port: u16, advertised: Option<u16>) -> u16 {
+    if let Some(port) = advertised {
+        return port;
+    }
+    match http_port {
+        58_989 => return COMPANION_PORT,
+        48_989 | 47_989 => return PIULINK_COMPANION_PORT,
+        _ => {}
+    }
+    // A custom HTTP port does not identify the product. Companion stays a fixed side port,
+    // so probe the vvyc port first and then the original PiuLink port.
+    for port in [COMPANION_PORT, PIULINK_COMPANION_PORT] {
+        let mut addr = peer;
+        addr.set_port(port);
+        if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok() {
+            return port;
+        }
+    }
+    COMPANION_PORT
 }
 
 fn tls_error(error: io::Error) -> String {
