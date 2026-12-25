@@ -22,8 +22,8 @@ pub const BACKEND_D3D11VA: &str = "d3d11va";
 pub const BACKEND_SOFTWARE: &str = "software";
 pub const BACKEND_UNAVAILABLE: &str = "unavailable";
 
-const CACHE_VENDOR_DIR: &str = "ATIPiu Labs";
-const CACHE_APP_DIR: &str = "PiuLink Client";
+const CACHE_VENDOR_DIR: &str = "VVRemote";
+const CACHE_APP_DIR: &str = "Client";
 const CACHE_FILE_NAME: &str = "decode-probe-cache.json";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
@@ -334,7 +334,7 @@ pub fn recommended_tier(
         })
 }
 
-/// Returns `%LOCALAPPDATA%\ATIPiu Labs\PiuLink Client\decode-probe-cache.json`.
+/// Returns `%LOCALAPPDATA%\VVRemote\Client\decode-probe-cache.json`.
 pub fn default_cache_path() -> Option<PathBuf> {
     let local_app_data = std::env::var_os("LOCALAPPDATA")?;
     if local_app_data.is_empty() {

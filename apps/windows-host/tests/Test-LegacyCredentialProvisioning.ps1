@@ -2,8 +2,8 @@
 param([Parameter(Mandatory)][string]$HostAssembly)
 $ErrorActionPreference = 'Stop'
 $assembly = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $HostAssembly).Path)
-$identity = $assembly.GetType('PiuLink.Host.Services.SunshineManagedIdentity', $true)
-$credentialType = $assembly.GetType('PiuLink.Host.Services.SunshineDeviceCredential', $true)
+$identity = $assembly.GetType('VVRemote.Host.Services.SunshineManagedIdentity', $true)
+$credentialType = $assembly.GetType('VVRemote.Host.Services.SunshineDeviceCredential', $true)
 $build = $identity.GetMethod('BuildProvisioningScript', [Reflection.BindingFlags]'NonPublic, Static')
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ("PiuLink credential test " + [Guid]::NewGuid().ToString('N'))
 $configDir = Join-Path $fixture 'config'

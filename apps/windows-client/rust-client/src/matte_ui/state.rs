@@ -222,7 +222,7 @@ pub(super) struct NoticesPrefs {
 }
 
 fn notices_prefs_path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("PiuLink").join("notices-state.json"))
+    std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("VVRemote").join("notices-state.json"))
 }
 
 pub(super) fn load_notices_prefs() -> NoticesPrefs {

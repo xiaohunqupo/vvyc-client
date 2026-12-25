@@ -11,6 +11,6 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(not(windows))]
 fn main() -> std::process::ExitCode {
-    eprintln!("PiuLink Windows Client requires Windows.");
+    eprintln!("VV远程 Client requires Windows.");
     std::process::ExitCode::FAILURE
 }

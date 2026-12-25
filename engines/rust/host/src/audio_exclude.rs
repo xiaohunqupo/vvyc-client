@@ -44,7 +44,7 @@ fn config_paths() -> Vec<PathBuf> {
     if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
         paths.push(
             PathBuf::from(dir)
-                .join("PiuLink")
+                .join("VVRemote")
                 .join("Host")
                 .join("audio-exclude-processes.txt"),
         );
@@ -52,7 +52,7 @@ fn config_paths() -> Vec<PathBuf> {
     if let Some(dir) = std::env::var_os("PROGRAMDATA") {
         paths.push(
             PathBuf::from(dir)
-                .join("PiuLink")
+                .join("VVRemote")
                 .join("Host")
                 .join("audio-exclude-processes.txt"),
         );

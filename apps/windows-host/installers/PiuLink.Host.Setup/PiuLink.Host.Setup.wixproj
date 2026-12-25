@@ -4,10 +4,10 @@
     <Platform>x64</Platform>
     <InstallerPlatform>x64</InstallerPlatform>
     <Cultures>zh-CN</Cultures>
-    <OutputName>PiuLink.Host.Setup</OutputName>
+    <OutputName>VVRemote.Host.Setup</OutputName>
     <!-- A later driver variant must not overwrite a previously copied MSI. -->
     <CreateHardLinksForCopyFilesToOutputDirectoryIfPossible>false</CreateHardLinksForCopyFilesToOutputDirectoryIfPossible>
-    <PublishDirectory>$(MSBuildThisFileDirectory)..\staging\PiuLink.Host</PublishDirectory>
+    <PublishDirectory>$(MSBuildThisFileDirectory)..\staging\VVRemote.Host</PublishDirectory>
     <PiuLinkPublicPreview Condition="'$(PiuLinkPublicPreview)' == ''">0</PiuLinkPublicPreview>
     <PiuLinkPureRust Condition="'$(PiuLinkPureRust)' == ''">1</PiuLinkPureRust>
     <PiuLinkSkipRustBuild Condition="'$(PiuLinkSkipRustBuild)' == ''">0</PiuLinkSkipRustBuild>

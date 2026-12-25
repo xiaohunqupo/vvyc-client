@@ -25,7 +25,7 @@ pub fn local_data_dir() -> PathBuf {
 }
 
 pub fn shared_text_folder_in(local_data: &Path) -> PathBuf {
-    local_data.join("PiuLink").join("shared-text")
+    local_data.join("VVRemote").join("shared-text")
 }
 
 pub fn shared_text_folder() -> PathBuf {
@@ -41,7 +41,7 @@ pub fn path_for(id: Uuid) -> PathBuf {
 }
 
 fn ensure_no_reparse_in_shared_text_ancestry(local_data: &Path) -> io::Result<PathBuf> {
-    let piulink_dir = local_data.join("PiuLink");
+    let piulink_dir = local_data.join("VVRemote");
     if let Ok(meta) = fs::symlink_metadata(&piulink_dir) {
         if is_reparse_point(&meta) || !meta.is_dir() {
             return Err(io::Error::new(

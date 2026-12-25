@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param([Parameter(Mandatory)][string]$InstallerPath, [switch]$LayoutOnly, [switch]$UseThisComputersMicrophone, [switch]$PublicPreview, [switch]$WithPreviewMicrophone, [switch]$WithVirtualDisplay, [switch]$RequireCli, [switch]$RequireEngineRuntime, [switch]$RequireVendorCodecs)
 $ErrorActionPreference = 'Stop'
 $path = (Resolve-Path -LiteralPath $InstallerPath).Path
@@ -18,7 +18,7 @@ if ($view.Fetch()) {
     $view = $database.OpenView('SELECT `Key`, `Name` FROM `RemoveRegistry`')
     $view.Execute()
     while ($record = $view.Fetch()) {
-        if ($record.StringData(1) -ne 'Software\Microsoft\Windows\CurrentVersion\Run' -or $record.StringData(2) -ne 'PiuLink Host') {
+        if ($record.StringData(1) -ne 'Software\Microsoft\Windows\CurrentVersion\Run' -or $record.StringData(2) -ne 'VVRemote Host') {
             throw "Installer contains unexpected RemoveRegistry entry: $($record.StringData(1))\$($record.StringData(2))"
         }
     }
@@ -30,7 +30,7 @@ while ($record = $view.Fetch()) {
     $registryKey = $record.StringData(1)
     $registryName = $record.StringData(2)
     if ($registryName -in @('-', '*') -or
-        ($registryKey -eq 'Software\ATIPiu Labs\PiuLink Host' -and
+        ($registryKey -eq 'Software\VVRemote\Host' -and
          $registryName -in @(
             'ActivationInstallationId',
             'FileTransferDevices',
@@ -45,7 +45,7 @@ $view.Execute()
 $files = @()
 while ($record = $view.Fetch()) { $files += ($record.StringData(1) -split '\|')[-1] }
 $view.Close()
-$requiredFiles = @('PiuLink.Engine.exe', 'PiuLink.Engine.Service.exe', 'dxgi-info.exe', 'piulink-engine.json', 'PiuLink.ShareTarget.exe', 'PiuLink.Share.msix', 'Register-ShareTarget.ps1')
+$requiredFiles = @('PiuLink.Engine.exe', 'PiuLink.Engine.Service.exe', 'dxgi-info.exe', 'piulink-engine.json', 'vvyc-share-target.exe', 'PiuLink.Share.msix', 'Register-ShareTarget.ps1')
 $rust = 'piulink-stream-service.exe' -in $files
 $view = $database.OpenView('SELECT `Value` FROM `Property` WHERE `Property` = ''PIULINK_RUST_SUNSHINE_COEXISTENCE''')
 $view.Execute()
@@ -79,7 +79,7 @@ if ($rust -or $RequireEngineRuntime -or $PublicPreview -or $WithVirtualDisplay) 
 if ($rust) {
     if (@($files | Where-Object { $_ -in @('PiuLink.Engine.exe','PiuLink.Engine.Service.exe','sunshine.exe','sunshinesvc.exe','piulink_nvenc_rate.dll') }).Count) { throw 'Mixed Rust and Sunshine engine payloads.' }
     $isPureRust = @($files | Where-Object { $_ -eq 'coreclr.dll' }).Count -eq 0 -and @($files | Where-Object { $_ -eq 'piulink.host.dll' }).Count -eq 0
-    $requiredFiles = @('piulink-stream-host.exe','piulink-stream-service.exe','piulink-dxgi-sdr.exe','ffmpeg.exe','opus.dll','piulink-device-access.required','PiuLink.ShareTarget.exe')
+    $requiredFiles = @('piulink-stream-host.exe','piulink-stream-service.exe','piulink-dxgi-sdr.exe','ffmpeg.exe','opus.dll','piulink-device-access.required','vvyc-share-target.exe')
     if (!$isPureRust) {
         $requiredFiles += @('PiuLink.Share.msix','Register-ShareTarget.ps1')
     }
@@ -88,18 +88,18 @@ if ($rust -and $PublicPreview -and $packageVersion -ge [version]'0.2.264' -and !
     if (@($files | Where-Object { $_ -eq 'coreclr.dll' }).Count -ne 1) {
         throw 'Expected a single deduplicated .NET runtime (coreclr.dll) in the Host MSI.'
     }
-    $requiredFiles += @('PiuLink.ShareTarget.dll', 'PiuLink.ShareTarget.deps.json', 'PiuLink.ShareTarget.runtimeconfig.json')
+    $requiredFiles += @('vvyc-share-target.dll', 'vvyc-share-target.deps.json', 'vvyc-share-target.runtimeconfig.json')
     $versionView = $database.OpenView('SELECT `FileName`, `Version` FROM `File`')
     $versionView.Execute()
     $shareTargetVersion = $null
     while ($row = $versionView.Fetch()) {
-        if (($row.StringData(1) -split '\|')[-1] -eq 'PiuLink.ShareTarget.exe') {
+        if (($row.StringData(1) -split '\|')[-1] -eq 'vvyc-share-target.exe') {
             $shareTargetVersion = $row.StringData(2)
         }
     }
     $versionView.Close()
     if ([string]::IsNullOrWhiteSpace($shareTargetVersion) -or [version]$shareTargetVersion -lt [version]'2.0.0.0') {
-        throw "Expected PiuLink.ShareTarget.exe MSI file version >= 2.0.0.0 for clean major upgrades (found: '$shareTargetVersion')."
+        throw "Expected vvyc-share-target.exe MSI file version >= 2.0.0.0 for clean major upgrades (found: '$shareTargetVersion')."
     }
 }
 if ($rust -and $PublicPreview -and $packageVersion -ge [version]'0.2.228') {
@@ -108,7 +108,7 @@ if ($rust -and $PublicPreview -and $packageVersion -ge [version]'0.2.228') {
         if ($primary -notin @($locations[$name])) { throw "Missing compact primary codec payload beside ffmpeg.exe: $name" }
     }
 }
-if ($RequireCli) { $requiredFiles += if ($isPureRust) { @('piulink-host.exe') } else { @('piulink-host.exe', 'piulink-host.dll', 'piulink-host.deps.json', 'piulink-host.runtimeconfig.json') } }
+if ($RequireCli) { $requiredFiles += if ($isPureRust) { @('vvyc-host-cli.exe') } else { @('vvyc-host-cli.exe', 'piulink-host.dll', 'piulink-host.deps.json', 'piulink-host.runtimeconfig.json') } }
 $displayFiles = @('MttVDD.inf','MttVDD.dll','MttVDD.cat','vdd_settings.xml','Virtual-Display-Driver-MIT.txt')
 if (!$WithVirtualDisplay -and ($files | Where-Object { $_ -in $displayFiles })) {
     throw 'Unexpected virtual display driver payload.'
@@ -176,7 +176,7 @@ $view.Execute()
 $found = $false
 while ($record = $view.Fetch()) {
     if ($rust -and $record.StringData(1) -eq 'SunshineService') { throw 'Unexpected Sunshine service in Rust package.' }
-    if ($rust -and $record.StringData(1) -eq 'PiuLinkRustStream' -and $record.StringData(2) -eq 'PiuLink Rust Streaming Service') { $found = $true }
+    if ($rust -and $record.StringData(1) -eq 'VVRemoteStream' -and $record.StringData(2) -eq 'VV远程 Streaming Service') { $found = $true }
     if (!$rust -and $record.StringData(1) -eq 'SunshineService'  -and $record.StringData(2) -eq 'PiuLink Streaming Engine') { $found = $true }
 }
 $view.Close()
@@ -273,8 +273,8 @@ if ($packageVersion -ge [version]'0.2.229') {
     $shellEntry = $false
     while ($record = $view.Fetch()) {
         if ($record.IntegerData(1) -eq 2 -and
-            $record.StringData(2) -eq 'Software\Classes\*\shell\PiuLink.Send\command' -and
-            $record.StringData(3) -eq '"[INSTALLFOLDER]PiuLink.Host.exe" --send "%1"') {
+            $record.StringData(2) -eq 'Software\Classes\*\shell\VVRemote.Send\command' -and
+            $record.StringData(3) -eq '"[INSTALLFOLDER]vvyc-host.exe" --send "%1"') {
             $shellEntry = $true
         }
     }

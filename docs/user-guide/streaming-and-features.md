@@ -9,7 +9,7 @@
 
 | 功能维度 | Windows (`0.7.0`) | macOS (`0.7.0`) | Linux (`0.7.0`) | Android (`0.7.0`) | iOS (`0.7.0` 预览) | HarmonyOS (`0.7.0` 预览) |
 | --- | --- | --- | --- | --- | --- | --- |
-| **被控端 Host** | ✅ 正式支持（`PiuLinkRustStream`） | ✅ 支持（macOS 13+，纯 Rust `PiuLinkHost`） | ✅ 支持（`desktop`/`niri`/`headless`） | ❌ 纯控制端 | ❌ 纯控制端 | ❌ 纯控制端 |
+| **被控端 Host** | ✅ 正式支持（`VVRemoteStream`） | ✅ 支持（macOS 13+，纯 Rust `PiuLinkHost`） | ✅ 支持（`desktop`/`niri`/`headless`） | ❌ 纯控制端 | ❌ 纯控制端 | ❌ 纯控制端 |
 | **硬件解码 / 编码** | ✅ NVENC / AMF / QSV / 软编；控制端原生 D3D11VA HEVC RExt 4:4:4（免付费 HEVC 扩展） | ✅ 纯 Rust `PiuLinkStream` VideoToolbox（H.264/HEVC/4:4:4/15+ Apple Silicon HDR）+ SVT-AV1 CPU 软编 | ✅ VA-API 硬解（需 `/dev/dri/renderD128`） | ✅ 纯 Rust NDK `AMediaCodec` 异步低延迟硬解（H.264/HEVC/AV1）+ 无锁 SPSC AAudio | ✅ VideoToolbox + 共享 Rust 引擎优先（SDR H.264/HEVC） | ✅ 系统硬解（真机待验）+ 超分/SDR→HDR |
 | **虚拟屏 / 超级屏** | ✅ MttVDD（支持独占、窗口迁移、DP 唤醒恢复、10Hz 降载） | 🧪 默认构建含虚拟屏助手（最多 4 块，30–120Hz，≤4K） | ⚠️ 仅 `headless` 无头分辨率（无热插拔 UI） | ✅ 支持超级屏（平板支持「超级屏优先竖屏 1440×2160」选项，默认关闭） | ✅ 支持智能超级屏 | ✅ 支持超级屏切换 |
 | **远端麦克风回传** | ✅ PiuLinkMic（WASAPI / USB-IP） | ✅ Client `PiuLinkMicrophoneCapture` → `/v1/microphone`；Host 需装 **BlackHole 2ch** | ✅ `pactl` 虚拟源（16kHz mono） | ✅ 纯 Rust AAudio 采集回传（Host/USB-IP/WASAPI） | 🧪 已实现（待真机验收） | 🧪 已实现（WASAPI / USB-IP，待真机验收） |
@@ -25,7 +25,7 @@
 
 ## 二、Windows 端（`0.7.0`）完整设置与快捷键
 
-统一工作台 `PiuLink.Client.Rust.exe` 点击顶部设置进入 **设置驾驶舱**，分为 **「本机被控中心」** 与 **「客户端偏好」** 两大作用域。
+统一工作台 `vvyc.exe` 点击顶部设置进入 **设置驾驶舱**，分为 **「本机被控中心」** 与 **「客户端偏好」** 两大作用域。
 
 ### A. 本机被控中心（Host）
 - **顶部状态玻璃栏**：显示机器名、IP:端口及 5 种状态（`被控服务运行中` / `未检测到本机被控组件` / `未就绪（无物理屏且未装虚拟屏幕）` / **`被控服务已停止`（附带一键「启动服务」按钮）** / `正在启动被控服务`）；快捷按钮：**复制邀请 / 二维码 / 服务开启**。
@@ -34,7 +34,7 @@
   - *安全与已配对设备*：已配对设备（设为信任 / 取消信任 / 断开 / 移除）、**访问密码管理**（8–128 字符，修改前若正被远控会强制先断开）、**锁屏无感唤醒代理**（默认 `true`）。
   - *音频、网络与驱动引擎*：音频路由（自动 / 5.1 / 7.1）、ViGEmBus 状态、**P2P 直连穿透**（默认 `false`，开启前强制设密码）、**开机自启**（默认 `true`）、整包版本与检查更新。
   - *输入权限与锁屏自解*：UIPI 特权窗口拦截探测、`48011` 锁屏自动解锁就绪状态。
-- **Tab 2：视频与编码**（读写 `%LOCALAPPDATA%\PiuLink\RustHost\sunshine.conf`）
+- **Tab 2：视频与编码**（读写 `%LOCALAPPDATA%\VVRemote\RustHost\sunshine.conf`）
   - 采集方式（自动 / `wgc` / `ddx`）、编码器（自动 / `nvenc` / `amdvce` / `quicksync` / `software`）、HEVC 模式与 AV1 模式（自动 / `0 禁用` / `1 仅通告` / `2 启用(含HDR)` / `3 强制启用`）、指定显卡适配器、指定输出显示器。
   - **NVENC 调优**：预设（P1–P7）、两遍编码（`disabled` / `quarter_res` / `full_res`）、分片编码（`driver_decides` / `enabled` / `disabled`）、HAGS 实时优先（默认 `false`）。
   - **AMD AMF 调优**：画质（`balanced` / `quality` / `speed`）、延迟模式（`ultralowlatency` / `lowlatency` / `lowlatency_high_quality`）、码率控制（`vbr_latency` / `cbr` / `cqp` / `vbr_peak`）。

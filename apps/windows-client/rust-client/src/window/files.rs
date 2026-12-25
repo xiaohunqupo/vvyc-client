@@ -372,7 +372,7 @@ pub(crate) fn inbox() -> Result<PathBuf, String> {
         let length = (0..).take_while(|&index| *path.add(index) != 0).count();
         let downloads = OsString::from_wide(std::slice::from_raw_parts(path, length));
         CoTaskMemFree(path.cast());
-        Ok(Path::new(&downloads).join("PiuLink"))
+        Ok(Path::new(&downloads).join("VVRemote"))
     }
 }
 

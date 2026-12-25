@@ -136,7 +136,7 @@ pub fn run() -> io::Result<()> {
         let branded_icon = std::env::current_exe()
             .ok()
             .map(|path| {
-                let file = path.with_file_name("PiuLink.ico");
+                let file = path.with_file_name("vv-remote.ico");
                 let icon_path: Vec<_> = file.as_os_str().encode_wide().chain([0]).collect();
                 LoadImageW(
                     null_mut(),

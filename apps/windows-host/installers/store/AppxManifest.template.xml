@@ -16,7 +16,7 @@
   <Properties>
     <DisplayName>PiuLink</DisplayName>
     <PublisherDisplayName>__PUBLISHER_DISPLAY_NAME__</PublisherDisplayName>
-    <Description>Stream your Windows desktop with the PiuLink Host.</Description>
+    <Description>Stream your Windows desktop with the VVRemote Host.</Description>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
 
@@ -34,18 +34,18 @@
   <Applications>
     <Application
       Id="PiuLinkHost"
-      Executable="PiuLink.Host.exe"
+      Executable="vvyc-host.exe"
       EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
         AppListEntry="default"
-        DisplayName="PiuLink"
+        DisplayName="VV远程"
         Description="Configure your streaming Host and connect your PiuLink devices."
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png" />
       <Extensions>
         <desktop6:Extension Category="windows.service" Executable="engine\piulink-stream-service.exe" EntryPoint="Windows.FullTrustApplication">
-          <desktop6:Service Name="PiuLinkRustStream" StartupType="auto" StartAccount="localSystem" />
+          <desktop6:Service Name="VVRemoteStream" StartupType="auto" StartAccount="localSystem" />
         </desktop6:Extension>
       </Extensions>
     </Application>
@@ -61,7 +61,7 @@
       </desktop2:FirewallRules>
     </desktop2:Extension>
     <desktop2:Extension Category="windows.firewallRules">
-      <desktop2:FirewallRules Executable="PiuLink.Host.exe">
+      <desktop2:FirewallRules Executable="vvyc-host.exe">
         <desktop2:Rule Direction="in" IPProtocol="TCP" Profile="all" LocalPortMin="48011" LocalPortMax="48012" />
       </desktop2:FirewallRules>
     </desktop2:Extension>

@@ -5,7 +5,7 @@ use super::tests_helpers::*;
     fn every_home_state_modal_tab_and_scope_renders_without_panic() {
         // 1. Empty Home + Footer
         let (tx, _rx) = tokio_mpsc::unbounded_channel();
-        let empty = MatteUiState::new(PathBuf::from("PiuLink.Client.Rust.exe"), tx, false);
+        let empty = MatteUiState::new(PathBuf::from("vvyc.exe"), tx, false);
         render_harness(empty, false, false);
 
         // 2. Populated Home + ContextMenu + connecting & error states

@@ -13,8 +13,8 @@ use windows_sys::Win32::{
 
 const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
 const DEPENDENCIES: &str = r"SOFTWARE\Classes\Installer\Dependencies";
-const UPGRADE_CODE: &str = "{F64CE4C2-4931-47CE-91CA-4E3760AA1CA5}";
-const APPEARANCE: &str = r"Software\ATIPiu Labs\PiuLink Windows\Appearance";
+const UPGRADE_CODE: &str = "{A7C4E2B1-6D90-4F38-9C15-2E8B7A4D6F01}";
+const APPEARANCE: &str = r"Software\VVRemote\Windows\Appearance";
 const WINDOWS_APPEARANCE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 
 pub(super) fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
@@ -357,8 +357,8 @@ pub(super) fn installation(executable: &Path) -> Option<Installation> {
             let Some(product) = installed.child(&id) else {
                 continue;
             };
-            if product.string("DisplayName").as_deref() != Some("PiuLink Client")
-                || product.string("Publisher").as_deref() != Some("ATIPiu Labs")
+            if product.string("DisplayName").as_deref() != Some("VVRemote Client")
+                || product.string("Publisher").as_deref() != Some("VVRemote")
                 || !product
                     .os_string("InstallLocation")
                     .is_some_and(|path| same_path(Path::new(&path), directory))
@@ -394,8 +394,8 @@ pub(super) fn installation(executable: &Path) -> Option<Installation> {
             let Some(bundle) = installed.child(&id) else {
                 continue;
             };
-            if bundle.string("DisplayName").as_deref() == Some("PiuLink Windows")
-                && bundle.string("Publisher").as_deref() == Some("ATIPiu Labs")
+            if bundle.string("DisplayName").as_deref() == Some("VV远程")
+                && bundle.string("Publisher").as_deref() == Some("VVRemote")
                 && bundle.contains("BundleUpgradeCode", UPGRADE_CODE)
             {
                 let client = bundle
@@ -477,7 +477,7 @@ fn registered_bundle(path: &Path, bundle: &str, version: &str) -> bool {
     let expected = Path::new(&program_data)
         .join("Package Cache")
         .join(bundle)
-        .join(format!("PiuLink-Windows-{version}-win-x64.exe"));
+        .join(format!("VVRemote-Windows-{version}-win-x64.exe"));
     same_path(path, &expected)
         && expected.ancestors().all(|ancestor| {
             std::fs::symlink_metadata(ancestor)

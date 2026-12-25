@@ -1,6 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod product;
+#[cfg(windows)]
 mod chrome;
 #[cfg(windows)]
 mod compact;
@@ -66,5 +68,5 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("PiuLink Windows Player requires Windows.");
+    eprintln!("VV远程 Player requires Windows.");
 }

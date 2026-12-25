@@ -16,7 +16,7 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 
 if (-not $OutputDir) {
-    $OutputDir = Join-Path $repoRoot "artifacts\PiuLink-Windows-Rust-Suite-$Profile"
+    $OutputDir = Join-Path $repoRoot "artifacts\VVRemote-Windows-Rust-Suite-$Profile"
 }
 $OutputDir = [System.IO.Path]::GetFullPath($OutputDir)
 
@@ -30,9 +30,9 @@ if (-not $TargetDir) {
 $TargetDir = [System.IO.Path]::GetFullPath($TargetDir)
 
 $clientBinaryMap = @(
-    [ordered]@{ Source = 'piulink-windows-client.exe'; Staged = 'PiuLink.Client.Rust.exe'; Role = 'client-app' }
-    [ordered]@{ Source = 'piulink.exe';                Staged = 'piulink.exe';             Role = 'client-cli' }
-    [ordered]@{ Source = 'piulink-stream-rust.exe';    Staged = 'PiuLink-Stream-Rust.exe'; Role = 'stream-player' }
+    [ordered]@{ Source = 'piulink-windows-client.exe'; Staged = 'vvyc.exe'; Role = 'client-app' }
+    [ordered]@{ Source = 'piulink.exe';                 Staged = 'vvyc-cli.exe';         Role = 'client-cli' }
+    [ordered]@{ Source = 'piulink-stream-rust.exe';    Staged = 'vvyc-stream.exe'; Role = 'stream-player' }
 )
 
 function Assert-ZeroDotNetRuntime {
@@ -193,7 +193,7 @@ foreach ($d in $hostResult.Drivers) {
 $manifestPath = Join-Path $OutputDir 'manifest.json'
 $manifestObj = [ordered]@{
     schemaVersion         = 1
-    product               = 'PiuLink.Windows.Suite.Rust'
+    product               = 'VVRemote.Windows.Suite.Rust'
     runtime               = 'pure-rust'
     profile               = $Profile
     dotnetRuntimeDllCount = 0

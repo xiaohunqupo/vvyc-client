@@ -158,7 +158,7 @@ pub struct VirtualDeviceManager {
 impl Default for VirtualDeviceManager {
     fn default() -> Self {
         let state_path = local_data_dir()
-            .join("PiuLink")
+            .join("VVRemote")
             .join("RustHost")
             .join("virtual-devices-state.json");
         let mut dirs = Vec::new();

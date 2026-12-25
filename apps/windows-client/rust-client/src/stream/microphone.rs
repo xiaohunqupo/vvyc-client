@@ -32,7 +32,7 @@ impl Failure {
     pub fn message(&self) -> &'static str {
         match self {
             Self::InactiveSession => "请重新连接主机后再开启麦克风。",
-            Self::UpdateHost => "请更新 PiuLink 被控端后再使用麦克风。",
+            Self::UpdateHost => "请更新 VV远程被控端后再使用麦克风。",
             Self::HostBusy => "主机麦克风正在使用，请稍后重试。",
             Self::VirtualInput => "主机缺少可用的虚拟录音设备。",
             Self::SecureConnection => "无法验证麦克风连接，请确认主机在线并已配对。",

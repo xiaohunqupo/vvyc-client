@@ -47,7 +47,7 @@ pub(super) fn App() -> Element {
         std::env::args_os().any(|arg| arg == "--local-access" || arg == "--host")
     });
     let exe_path = use_hook(|| {
-        std::env::current_exe().unwrap_or_else(|_| PathBuf::from("PiuLink.Client.Rust.exe"))
+        std::env::current_exe().unwrap_or_else(|_| PathBuf::from("vvyc.exe"))
     });
     let (tx_init, rx_init) = use_hook(|| {
         let (tx, rx) = tokio_mpsc::unbounded_channel::<UiEvent>();

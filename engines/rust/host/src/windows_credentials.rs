@@ -8,7 +8,7 @@ use windows::Win32::Security::Credentials::{
 use windows_core::{HRESULT, PCWSTR, PWSTR};
 use zeroize::Zeroizing;
 
-const TARGET: &str = "ATIPiu Labs/PiuLink Host/Sunshine control";
+const TARGET: &str = "VVRemote/Host/Sunshine control";
 
 #[derive(Clone)]
 pub struct WindowsVault(Vec<u16>);

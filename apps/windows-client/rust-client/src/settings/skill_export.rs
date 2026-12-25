@@ -58,7 +58,7 @@ How to install
 Stateless CLI quick reference
 -----------------------------
 - Client health & environment summary: `piulink diagnose --json`
-- Host service & port self-check:      `piulink-host check --json`
+- Host service & port self-check:      `vvyc-host-cli check --json`
 - Dry-run anonymized log preview:      `piulink upload-logs --dry-run --json`
 - Upload anonymized logs (after OK):   `piulink upload-logs --yes --json`
 

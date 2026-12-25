@@ -812,7 +812,7 @@ pub(super) fn render_host_files_service_sections(mut state: Signal<MatteUiState>
                 div { class: "v6-card-rows",
                     div { class: "v6-field-block",
                         p { class: "p-note", style: "margin: 0;",
-                            "串流服务(PiuLinkRustStream)：{svc_label} · 端口({svc_port})：{port_label} · 宿主守护：{daemon_label}"
+                            "串流服务(VVRemoteStream)：{svc_label} · 端口({svc_port})：{port_label} · 宿主守护：{daemon_label}"
                         }
                         p { class: "p-note", style: "margin: 4px 0 0;",
                             "伴随服务(48011)：",

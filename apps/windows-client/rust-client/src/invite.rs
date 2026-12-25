@@ -631,7 +631,7 @@ fn connect(invite: &Invite<'_>, cancelled: &AtomicBool) -> Result<native::Tunnel
     .map_err(|failure| -> String { match failure {
         native::Failure::Cancelled => CANCELLED.into(),
         native::Failure::LocalPortConflict(detail) => {
-            format!("P2P 通道已建立，但本机转发端口被占用或无权绑定（{detail}）。常见原因是本机正在运行 PiuLink Host / 被控端服务（占用了 48984 / 48989 / 49010 等端口）；请先停止本机被控端服务后重试。")
+            format!("P2P 通道已建立，但本机转发端口被占用或无权绑定（{detail}）。常见原因是本机正在运行 VVRemote Host / 被控端服务（占用了 48984 / 48989 / 49010 等端口）；请先停止本机被控端服务后重试。")
         }
         native::Failure::Negotiation(detail) if public_direct == Some("enabled") => {
             format!("主机报告公网入口已开启，但本次 P2P 打洞未成功（{detail}）。请检查当前网络是否允许 UDP，或切换网络重试。")

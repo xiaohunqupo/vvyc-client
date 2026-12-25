@@ -26,7 +26,7 @@ mod shim {
     fn resolve_client_host_exe() -> Option<PathBuf> {
         let exe = std::env::current_exe().ok()?;
         let dir = exe.parent()?;
-        for candidate in ["PiuLink.Client.Rust.exe", "piulink-windows-client.exe"] {
+        for candidate in ["vvyc.exe", "piulink-windows-client.exe"] {
             let path = dir.join(candidate);
             if path.is_file() {
                 return Some(path);
@@ -38,10 +38,18 @@ mod shim {
     pub fn run() -> ExitCode {
         let Some(target) = resolve_client_host_exe() else {
             eprintln!(
-                "Could not locate PiuLink.Client.Rust.exe next to piulink.exe."
+                "Could not locate vvyc.exe next to vvyc-cli.exe."
             );
             return ExitCode::from(1);
         };
+        if let Ok(current) = std::env::current_exe() {
+            let current = current.canonicalize().unwrap_or(current);
+            let resolved = target.canonicalize().unwrap_or_else(|_| target.clone());
+            if current == resolved {
+                eprintln!("vvyc-cli.exe cannot launch itself as the client host.");
+                return ExitCode::from(1);
+            }
+        }
 
         unsafe {
             SetConsoleCtrlHandler(Some(ignore_ctrl_events), 1);
@@ -79,6 +87,6 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(not(windows))]
 fn main() -> std::process::ExitCode {
-    eprintln!("PiuLink Windows Client requires Windows.");
+    eprintln!("VV远程 Client requires Windows.");
     std::process::ExitCode::FAILURE
 }

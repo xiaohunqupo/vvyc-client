@@ -665,7 +665,7 @@ fn dark_appearance() -> bool {
     let saved = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            windows_sys::core::w!(r"Software\ATIPiu Labs\PiuLink Windows\Appearance"),
+            windows_sys::core::w!(r"Software\VVRemote\Windows\Appearance"),
             windows_sys::core::w!("Theme"),
             RRF_RT_REG_SZ,
             null_mut(),

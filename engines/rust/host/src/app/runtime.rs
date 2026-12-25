@@ -77,7 +77,7 @@ fn owned_vdd_lease_active() -> bool {
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"));
-    base.join("PiuLink").join("owned-vdd-lease.marker").is_file()
+    base.join("VVRemote").join("owned-vdd-lease.marker").is_file()
 }
 
 fn pending_display_recovery_journal_exists_in(
@@ -87,7 +87,7 @@ fn pending_display_recovery_journal_exists_in(
     for root in [profile_local_appdata, local_appdata].into_iter().flatten() {
         if !root.is_empty()
             && std::path::PathBuf::from(root)
-                .join("PiuLink")
+                .join("VVRemote")
                 .join("RustHost")
                 .join("display-recovery.json")
                 .is_file()
@@ -105,14 +105,14 @@ fn pending_display_recovery_journal_exists() -> bool {
     )
 }
 
-/// Probes whether `PiuLink.Host.exe` is actually alive by checking its LocalAccess
-/// named pipe (`\\.\pipe\ATIPiuLabs.PiuLink.Host.LocalAccess.v1`) or companion
+/// Probes whether `vvyc-host.exe` is actually alive by checking its LocalAccess
+/// named pipe (`\\.\pipe\VVRemote.Host.LocalAccess.v1`) or companion
 /// TCP port (`127.0.0.1:48011`).
 fn is_companion_host_alive() -> bool {
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_SEM_TIMEOUT};
     use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
 
-    let pipe_name: Vec<u16> = r"\\.\pipe\ATIPiuLabs.PiuLink.Host.LocalAccess.v1"
+    let pipe_name: Vec<u16> = r"\\.\pipe\VVRemote.Host.LocalAccess.v1"
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
@@ -120,7 +120,7 @@ fn is_companion_host_alive() -> bool {
         return true;
     }
     if unsafe { GetLastError() } == ERROR_SEM_TIMEOUT {
-        // Pipe exists and is currently busy handling a client -> PiuLink.Host.exe is alive.
+        // Pipe exists and is currently busy handling a client -> vvyc-host.exe is alive.
         return true;
     }
     let probe_addr = std::net::SocketAddr::from(([127, 0, 0, 1], 48011));
@@ -140,11 +140,11 @@ fn managed_companion_active_from(
         if exe.with_file_name("piulink-device-access.required").is_file() {
             return true;
         }
-        // Installed managed suite layout: <install>\engine\piulink-stream-host.exe + <install>\PiuLink.Host.exe
+        // Installed managed suite layout: <install>\engine\piulink-stream-host.exe + <install>\vvyc-host.exe
         if exe
             .parent()
             .and_then(|p| p.parent())
-            .is_some_and(|p| p.join("PiuLink.Host.exe").is_file())
+            .is_some_and(|p| p.join("vvyc-host.exe").is_file())
         {
             return true;
         }
@@ -188,7 +188,7 @@ fn trigger_companion_repair_desktop_if_installed() {
     let Some(host_exe) = exe
         .parent()
         .and_then(|p| p.parent())
-        .map(|p| p.join("PiuLink.Host.exe"))
+        .map(|p| p.join("vvyc-host.exe"))
         .filter(|p| p.is_file())
     else {
         return;
@@ -206,7 +206,7 @@ fn trigger_companion_repair_desktop_if_installed() {
 }
 
 /// Post-`SessionEnded` fallback executed after a short grace delay when no new
-/// session has started: if `PiuLink.Host.exe` is NOT alive while an owned VDD
+/// session has started: if `vvyc-host.exe` is NOT alive while an owned VDD
 /// lease marker or `display-recovery.json` is still pending, disable the leased
 /// owned VDD and trigger physical display recovery so the user is never left on
 /// a detached/black screen.
@@ -220,7 +220,7 @@ fn recover_orphaned_display_after_session_end(owned_vdd: Option<&owned_vdd_clien
         return;
     }
     eprintln!(
-        "PiuLink Rust Host: post-session fallback detected PiuLink.Host.exe is not alive (owned_vdd_lease={lease_pending}, display_recovery_journal={journal_pending}); recovering display"
+        "PiuLink Rust Host: post-session fallback detected vvyc-host.exe is not alive (owned_vdd_lease={lease_pending}, display_recovery_journal={journal_pending}); recovering display"
     );
     if lease_pending {
         if let Some(client) = owned_vdd {
@@ -443,7 +443,7 @@ fn spawn_companion_host_watchdog(stop: Arc<AtomicBool>) {
     let Some(host_exe) = exe
         .parent()
         .and_then(|p| p.parent())
-        .map(|p| p.join("PiuLink.Host.exe"))
+        .map(|p| p.join("vvyc-host.exe"))
         .filter(|p| p.is_file())
     else {
         return;
@@ -544,7 +544,7 @@ pub(crate) fn run() -> Result<()> {
     let managed_profile = env::var_os("PIULINK_PROFILE_LOCALAPPDATA")
         .filter(|path| !path.is_empty())
         .or_else(|| env::var_os("LOCALAPPDATA"))
-        .map(|path| std::path::PathBuf::from(path).join("PiuLink").join("RustHost"));
+        .map(|path| std::path::PathBuf::from(path).join("VVRemote").join("RustHost"));
 
     struct WatchdogStopGuard(Arc<AtomicBool>);
     impl Drop for WatchdogStopGuard {
@@ -561,7 +561,7 @@ pub(crate) fn run() -> Result<()> {
         if env::var_os("PIULINK_PROFILE_LOCALAPPDATA").is_none() {
             bootstrap::ensure_managed_credential(&profile)?;
         }
-        // Never spawn PiuLink.Host.exe --silent from a SYSTEM-owned pre-login host:
+        // Never spawn vvyc-host.exe --silent from a SYSTEM-owned pre-login host:
         // it would steal the single-instance pipe and block the user-session tray after sign-in.
         if !stop_event.as_ref().is_some_and(|stop| stop.system_owned) {
             spawn_companion_host_watchdog(watchdog_stop);
@@ -816,17 +816,17 @@ mod tests {
             std::process::id()
         ));
         let engine_dir = dir.join("engine");
-        let rust_host_dir = dir.join("appdata").join("PiuLink").join("RustHost");
+        let rust_host_dir = dir.join("appdata").join("VVRemote").join("RustHost");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&engine_dir).unwrap();
         std::fs::create_dir_all(&rust_host_dir).unwrap();
         let exe = engine_dir.join("piulink-stream-host.exe");
         std::fs::write(&exe, b"").unwrap();
-        std::fs::write(dir.join("PiuLink.Host.exe"), b"").unwrap();
+        std::fs::write(dir.join("vvyc-host.exe"), b"").unwrap();
         std::fs::write(rust_host_dir.join("display-recovery.json"), b"{}").unwrap();
 
         let appdata = dir.join("appdata");
-        // Even with PiuLink.Host.exe and display-recovery.json on disk, a dead companion
+        // Even with vvyc-host.exe and display-recovery.json on disk, a dead companion
         // must report false so piulink-stream-host does NOT skip owned VDD release.
         assert!(!managed_companion_active_from(
             Some(&exe),
@@ -834,7 +834,7 @@ mod tests {
             None,
             false,
         ));
-        // When PiuLink.Host.exe is live, it reports true.
+        // When vvyc-host.exe is live, it reports true.
         assert!(managed_companion_active_from(
             Some(&exe),
             Some(appdata.as_os_str()),

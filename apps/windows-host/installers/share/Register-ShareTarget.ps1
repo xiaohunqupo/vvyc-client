@@ -5,7 +5,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$packageName = 'ATIPiuLabs.PiuLink.Share'
+$packageName = 'VVRemote.Share'
 
 $installed = Get-AppxPackage -Name $packageName -ErrorAction SilentlyContinue
 if ($Action -eq 'Unregister' -and $installed) {
@@ -15,7 +15,7 @@ if ($Action -eq 'Unregister' -and $installed) {
 if ($Action -eq 'Register') {
     $root = [IO.Path]::GetFullPath($PSScriptRoot)
     $packagePath = Join-Path $root 'PiuLink.Share.msix'
-    $executablePath = Join-Path $root 'ShareTarget\PiuLink.ShareTarget.exe'
+    $executablePath = Join-Path $root 'ShareTarget\vvyc-share-target.exe'
     if (-not (Test-Path -LiteralPath $packagePath)) {
         throw "PiuLink share identity package is missing: $packagePath"
     }

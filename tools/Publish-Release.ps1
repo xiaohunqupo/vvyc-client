@@ -300,7 +300,7 @@ function Start-WindowsMsiJobs(
         if ($pyExe) { $env:PYTHON = $pyExe }
         Set-Location $repoRoot
         $argsList = @(
-            (Join-Path $repoRoot 'apps\windows-host\installers\PiuLink.Host.Setup\PiuLink.Host.Setup.wixproj'),
+            (Join-Path $repoRoot 'apps\windows-host\installers\VVRemote.Host.Setup\VVRemote.Host.Setup.wixproj'),
             '-c', 'Release',
             '-m:1',
             '-o', $hostOut,
@@ -358,13 +358,13 @@ function Complete-WindowsSuiteBundle(
     $suiteVerify = Join-Path $OutBase 'suite-verify'
     New-Item -ItemType Directory -Force -Path $suiteOut | Out-Null
 
-    $hostMsi = Join-Path $MsiState.HostOut 'zh-CN\PiuLink.Host.Setup.msi'
-    $clientMsi = Join-Path $MsiState.ClientOut "zh-CN\PiuLink-Client-$ClientVersion-win-x64.msi"
+    $hostMsi = Join-Path $MsiState.HostOut 'zh-CN\VVRemote.Host.Setup.msi'
+    $clientMsi = Join-Path $MsiState.ClientOut "zh-CN\vvyc-client-$ClientVersion-win-x64.msi"
     & (Join-Path $RepoRoot 'apps\windows-suite\Build-WindowsSuite.ps1') `
         -HostMsi $hostMsi -ClientMsi $clientMsi -SuiteVersion $HostVersion -OutputDirectory $suiteOut
     if ($LASTEXITCODE -ne 0) { throw 'Windows Suite bundle build failed.' }
 
-    $bundleName = "PiuLink-Windows-$HostVersion-win-x64.exe"
+    $bundleName = "VVRemote-Windows-$HostVersion-win-x64.exe"
     $bundlePath = Join-Path $suiteOut $bundleName
     if (Test-Path -LiteralPath $suiteVerify) {
         Remove-Item -LiteralPath $suiteVerify -Recurse -Force
@@ -730,7 +730,7 @@ if (-not $SkipBuild) {
             $winExe = Complete-WindowsSuiteBundle -MsiState $msiState -OutBase $OutputDir -StageDir $StageDir -HostVersion $HostVersion -ClientVersion $ClientVersion
             if (-not $SkipGitHub) {
                 Write-Phase "Uploading GitHub Release ($winTag)"
-                $ghReleaseJobs += Start-GitHubReleaseJob -Tag $winTag -Title "PiuLink Windows $HostVersion" -Files @($winExe) -BodyFile $NotesFile
+                $ghReleaseJobs += Start-GitHubReleaseJob -Tag $winTag -Title "VV远程 $HostVersion" -Files @($winExe) -BodyFile $NotesFile
             }
         }
         if ($linuxJob) {
@@ -750,8 +750,8 @@ if (-not $SkipBuild) {
 } elseif (-not $SkipGitHub) {
     Write-Phase 'Publishing GitHub Releases'
     if ($Windows) {
-        $exe = Join-Path $StageDir "PiuLink-Windows-$HostVersion-win-x64.exe"
-        $ghReleaseJobs += Start-GitHubReleaseJob -Tag $winTag -Title "PiuLink Windows $HostVersion" -Files @($exe) -BodyFile $NotesFile
+        $exe = Join-Path $StageDir "VVRemote-Windows-$HostVersion-win-x64.exe"
+        $ghReleaseJobs += Start-GitHubReleaseJob -Tag $winTag -Title "VV远程 $HostVersion" -Files @($exe) -BodyFile $NotesFile
     }
     if ($Android) {
         $uni = Join-Path $StageDir "PiuLink-Android-$AndroidVersion-nonRoot-universal-release.apk"

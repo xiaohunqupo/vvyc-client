@@ -1,5 +1,5 @@
-//! CLI subcommand implementation embedded in `PiuLink.Host.exe` (invoked via `--cli`
-//! from the thin `piulink-host.exe` console shim).
+//! CLI subcommand implementation embedded in `vvyc-host.exe` (invoked via `--cli`
+//! from the thin `vvyc-host-cli.exe` console shim).
 
 use anyhow::{bail, Result};
 use piulink_host_core::config::{HostConfig, DEFAULT_HTTP_PORT, MAX_PORT, MIN_PORT};
@@ -9,19 +9,19 @@ use piulink_host_core::recovery::DisplayRecoveryJournal;
 use std::time::Duration;
 
 const HELP: &str = "\
-PiuLink Host CLI for Windows (Pure Rust)
+vvyc-host CLI for Windows (Pure Rust)
 
-  piulink-host doctor [--json]
-  piulink-host check [--json] [--pipe-name <name>]
-  piulink-host status [--json] [--pipe-name <name>]
-  piulink-host port
-  piulink-host set-port <1024-65514|default>
-  piulink-host end-stream [--pipe-name <name>]
-  piulink-host repair-desktop [--pipe-name <name>]
-  piulink-host probe <host[:port]> [--json]
-  piulink-host logs [--lines <n>] [--json]
-  piulink-host terminal-helper --pipe <name> --token <hex> [--shell <name>] [--cols N] [--rows M]
-  piulink-host terminal-attach <id> --pipe <name> --token <hex>
+  vvyc-host-cli doctor [--json]
+  vvyc-host-cli check [--json] [--pipe-name <name>]
+  vvyc-host-cli status [--json] [--pipe-name <name>]
+  vvyc-host-cli port
+  vvyc-host-cli set-port <1024-65514|default>
+  vvyc-host-cli end-stream [--pipe-name <name>]
+  vvyc-host-cli repair-desktop [--pipe-name <name>]
+  vvyc-host-cli probe <host[:port]> [--json]
+  vvyc-host-cli logs [--lines <n>] [--json]
+  vvyc-host-cli terminal-helper --pipe <name> --token <hex> [--shell <name>] [--cols N] [--rows M]
+  vvyc-host-cli terminal-attach <id> --pipe <name> --token <hex>
 ";
 
 fn extract_flag_value(args: &mut Vec<String>, flag: &str) -> Result<Option<String>> {
@@ -167,7 +167,7 @@ fn run_inner(raw_args: &[String]) -> Result<u8> {
         }
         "set-port" => {
             let Some(raw) = args.get(1) else {
-                bail!("Usage: piulink-host set-port <{MIN_PORT}-{MAX_PORT}|default>");
+                bail!("Usage: vvyc-host-cli set-port <{MIN_PORT}-{MAX_PORT}|default>");
             };
             let config = make_config();
             let port = if raw.eq_ignore_ascii_case("default") {
@@ -231,7 +231,7 @@ fn run_inner(raw_args: &[String]) -> Result<u8> {
         }
         "probe" => {
             let Some(target) = args.get(1) else {
-                bail!("Usage: piulink-host probe <host[:port]>");
+                bail!("Usage: vvyc-host-cli probe <host[:port]>");
             };
             if let Err(err) = parse_probe_target(target, DEFAULT_HTTP_PORT) {
                 if as_json {
@@ -307,7 +307,7 @@ fn run_inner(raw_args: &[String]) -> Result<u8> {
                     )?
                 );
             } else {
-                eprintln!("Invalid command: {other}. Run `piulink-host --help`.");
+                eprintln!("Invalid command: {other}. Run `vvyc-host-cli --help`.");
             }
             Ok(64)
         }

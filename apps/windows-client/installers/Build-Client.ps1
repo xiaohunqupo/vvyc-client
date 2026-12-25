@@ -37,9 +37,13 @@ $rustStage = if (-not [string]::IsNullOrWhiteSpace($env:PIULINK_RUST_CACHE_ROOT)
 $controller = Join-Path $clientRoot 'rust-client'
 $player = Join-Path $repoRoot 'engines\rust\integration\windows-player'
 $artifacts = [ordered]@{
-    'piulink-windows-client.exe' = 'PiuLink.Client.Rust.exe'
-    'piulink.exe' = 'piulink.exe'
-    'piulink-stream-rust.exe' = 'PiuLink-Stream-Rust.exe'
+    'piulink-windows-client.exe' = 'vvyc.exe'
+    'piulink.exe' = 'vvyc-cli.exe'
+    'piulink-stream-rust.exe' = 'vvyc-stream.exe'
+}
+$stagedNames = @($artifacts.Values | ForEach-Object { $_.ToLowerInvariant() })
+if (($stagedNames | Select-Object -Unique).Count -ne $stagedNames.Count) {
+    throw "Packaged client filenames must be unique on Windows, including letter case."
 }
 $cargoProfile = $Configuration.ToLowerInvariant()
 foreach ($project in $controller, $player) {
@@ -65,14 +69,14 @@ foreach ($artifact in $artifacts.GetEnumerator()) {
     $built = Join-Path $rustStage "$rustTarget\$cargoProfile\$($artifact.Key)"
     Copy-Item -LiteralPath $built -Destination (Join-Path $resolvedOutput $artifact.Value)
 }
-Copy-Item -LiteralPath (Join-Path $repoRoot 'assets\brand\exports\windows\piulink-host.ico') `
-    -Destination (Join-Path $resolvedOutput 'PiuLink.ico')
+Copy-Item -LiteralPath (Join-Path $repoRoot 'assets\brand\exports\windows\vv-remote.ico') `
+    -Destination (Join-Path $resolvedOutput 'vv-remote.ico')
 Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE.md') -Destination $resolvedOutput
 Write-Output "PiuLink Rust Client $Configuration build published to $resolvedOutput"
 
 if (!$SkipArchive) {
     $clientVersion = (Get-Content -LiteralPath (Join-Path $controller 'installer-version.txt') -Raw).Trim()
-    $archivePath = Join-Path (Split-Path -Parent $resolvedOutput) "PiuLink.Client-$clientVersion-$Runtime.zip"
+    $archivePath = Join-Path (Split-Path -Parent $resolvedOutput) "vvyc-$clientVersion-$Runtime.zip"
     Compress-Archive -Path (Join-Path $resolvedOutput '*') -DestinationPath $archivePath -CompressionLevel Optimal -Force
     Write-Output "Portable archive created at $archivePath"
 }

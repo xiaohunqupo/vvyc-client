@@ -945,7 +945,7 @@ fn collect_host_log_tail_events(now_sec: u64) -> Vec<serde_json::Value> {
     #[cfg(target_os = "windows")]
     {
         if let Some(program_data) = std::env::var_os("ProgramData") {
-            let base = std::path::PathBuf::from(program_data).join("PiuLink");
+            let base = std::path::PathBuf::from(program_data).join("VVRemote");
             candidates.push(("service-crash.log", base.join("service-crash.log"), true));
             candidates.push((
                 "prelogin-host.log",
@@ -955,8 +955,8 @@ fn collect_host_log_tail_events(now_sec: u64) -> Vec<serde_json::Value> {
         }
         if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
             let base = std::path::PathBuf::from(local_app_data)
-                .join("ATIPiu Labs")
-                .join("PiuLink Host")
+                .join("VVRemote")
+                .join("VVRemote Host")
                 .join("logs");
             candidates.push(("stream-host.log", base.join("stream-host.log"), false));
             candidates.push(("host.log", base.join("host.log"), false));
@@ -1203,7 +1203,7 @@ fn handle_joint_diagnostics_upload_route<S: Read + Write>(
             match agent
                 .post("https://47.93.41.226:8443/piulink/v1/diagnostics")
                 .header("Content-Type", "application/json")
-                .header("User-Agent", "PiuLink-Host-JointDiag")
+                .header("User-Agent", "VVRemote-Host-JointDiag")
                 .send(payload.as_str())
             {
                 Ok(resp) => {

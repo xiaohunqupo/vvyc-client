@@ -260,7 +260,7 @@ unsafe extern "system" fn tray_wnd_proc(
                                 }
                                 StopServiceOutcome::Failed => {
                                     show_stop_service_feedback(
-                                        "未能停止后台被控服务，PiuLink 被控服务仍在后台运行。\n\n请再次右键托盘图标选择「完全退出（停止被控服务）」重试，或以管理员身份运行服务管理器停止 PiuLinkRustStream。",
+                                        "未能停止后台被控服务，VV远程被控服务仍在后台运行。\n\n请再次右键托盘图标选择「完全退出（停止被控服务）」重试，或以管理员身份运行服务管理器停止 VVRemoteStream。",
                                     );
                                 }
                             }
@@ -701,7 +701,7 @@ fn query_rust_stream_service() -> ServiceQueryState {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     match Command::new("sc.exe")
-        .args(["query", "PiuLinkRustStream"])
+        .args(["query", "VVRemoteStream"])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
     {
@@ -789,10 +789,10 @@ fn stop_host_and_service() -> StopServiceOutcome {
         ServiceQueryState::NotInstalled | ServiceQueryState::Stopped
     );
 
-    // 1. Try direct non-elevated `sc.exe stop PiuLinkRustStream` first (MSI grants IU SERVICE_STOP).
+    // 1. Try direct non-elevated `sc.exe stop VVRemoteStream` first (MSI grants IU SERVICE_STOP).
     if !stopped {
         if let Ok(output) = Command::new("sc.exe")
-            .args(["stop", "PiuLinkRustStream"])
+            .args(["stop", "VVRemoteStream"])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
         {
@@ -804,12 +804,12 @@ fn stop_host_and_service() -> StopServiceOutcome {
     }
 
     // 2. If non-elevated stop was denied or did not complete, request a single UAC elevation.
-    //    Do NOT kill PiuLink.Host.exe before UAC succeeds so cancelling UAC leaves Host intact.
+    //    Do NOT kill vvyc-host.exe before UAC succeeds so cancelling UAC leaves Host intact.
     if !stopped {
         let verb = to_wide("runas");
         let file = to_wide("powershell.exe");
         let args = to_wide(
-            "-NoProfile -NonInteractive -WindowStyle Hidden -Command \"Stop-Service -Name 'PiuLinkRustStream' -Force -ErrorAction SilentlyContinue; Stop-Process -Name 'PiuLink.Host','piulink-direct','piulink-stream-host','piulink-stream-service' -Force -ErrorAction SilentlyContinue\"",
+            "-NoProfile -NonInteractive -WindowStyle Hidden -Command \"Stop-Service -Name 'VVRemoteStream' -Force -ErrorAction SilentlyContinue; Stop-Process -Name 'vvyc-host','piulink-direct','piulink-stream-host','piulink-stream-service' -Force -ErrorAction SilentlyContinue\"",
         );
         unsafe {
             let mut sei: SHELLEXECUTEINFOW = std::mem::zeroed();
@@ -836,7 +836,7 @@ fn stop_host_and_service() -> StopServiceOutcome {
 
     // 3. Service is confirmed stopped (or not installed); clean up remaining user-session Host processes.
     let _ = Command::new("taskkill")
-        .args(["/F", "/IM", "PiuLink.Host.exe", "/IM", "piulink-direct.exe"])
+        .args(["/F", "/IM", "vvyc-host.exe", "/IM", "piulink-direct.exe"])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
 
@@ -864,7 +864,7 @@ unsafe fn load_tray_icon() -> (HICON, bool) {
             if preferred.is_file() {
                 preferred
             } else {
-                exe.with_file_name("PiuLink.ico")
+                exe.with_file_name("vv-remote.ico")
             }
         };
         if ico.is_file() {

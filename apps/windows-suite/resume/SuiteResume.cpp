@@ -26,7 +26,7 @@ struct Role {
     bool resume = false;
 };
 
-Role roles[] = {{L"Host", L"PiuLink.Host.exe", L"--silent"}, {L"Client", L"PiuLink.Client.Rust.exe", L""}};
+Role roles[] = {{L"Host", L"vvyc-host.exe", L"--silent"}, {L"Client", L"vvyc.exe", L""}};
 ComPtr<IBootstrapperEngine> engine;
 bool removingHost = false;
 bool interactive = false;
@@ -49,11 +49,12 @@ void ApplyBundleWindowIcon(HWND hwnd) {
 }
 
 std::wstring RoleFolder(const std::wstring& root, const Role& role) {
-    return root + L"\\PiuLink " + role.package;
+    return root + L"\\VVRemote " + role.package;
 }
 
 std::wstring InstalledRoleFolder(const Role& role) {
-    const auto key = std::wstring(L"Software\\ATIPiu Labs\\PiuLink ") + role.package;
+    const auto key = std::wstring(role.package) == L"Host" ? std::wstring(L"Software\\VVRemote\\Host")
+                                                         : std::wstring(L"Software\\VVRemote\\Client");
     wchar_t path[MAX_PATH]{};
     DWORD bytes = sizeof(path);
     if (RegGetValueW(HKEY_LOCAL_MACHINE, key.c_str(), L"InstallLocation", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
@@ -72,7 +73,7 @@ void CancelInvalidLocation(BOOL& cancel) {
         const auto message = keepInstallFolder
             ? L"当前安装的位置不符合权限要求。请让管理员检查原安装目录及其父目录的权限，再重试升级。现有安装已保留。"
             : L"请选择固定本地磁盘上仅管理员可修改的程序目录，或使用默认安装位置。";
-        MessageBoxW(setupWindow, message, L"PiuLink Windows", MB_OK | MB_ICONERROR);
+        MessageBoxW(setupWindow, message, L"VV远程", MB_OK | MB_ICONERROR);
     }
     cancel = TRUE;
 }
@@ -96,9 +97,9 @@ bool ValidateInstallRoot(std::wstring& root, const Role& role) {
 }
 
 bool ConfirmDefaultFolder() {
-    const auto explanation = L"所选目录或其上级目录允许普通用户修改，无法安全安装。建议直接在目标盘新建专用目录（如 D:\\PiuLink），或改用默认安装位置：\n\n";
+    const auto explanation = L"所选目录或其上级目录允许普通用户修改，无法安全安装。建议直接在目标盘新建专用目录（如 D:\\VVRemote），或改用默认安装位置：\n\n";
     const auto message = std::wstring(explanation) + defaultInstallFolder;
-    return MessageBoxW(setupWindow, message.c_str(), L"PiuLink Windows",
+    return MessageBoxW(setupWindow, message.c_str(), L"VV远程",
                        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
 }
 
@@ -138,7 +139,7 @@ void RemoveOwnedStartup() {
     HKEY key;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
                       0, KEY_QUERY_VALUE | KEY_SET_VALUE, &key) != ERROR_SUCCESS) return;
-    const wchar_t* valueNames[] = {L"PiuLink Host", L"PiuLinkHost", L"PiuLink"};
+    const wchar_t* valueNames[] = {L"VVRemote Host", L"VVRemoteHost", L"VVRemote"};
     const auto hostQuoted = L"\"" + roles[0].path + L"\"";
     const auto clientQuoted = L"\"" + roles[1].path + L"\"";
     for (const wchar_t* valueName : valueNames) {
@@ -199,10 +200,10 @@ HRESULT DetectLocalHost() {
         const bool installedRust = GetFileAttributesW(rustService.c_str()) != INVALID_FILE_ATTRIBUTES;
         if (installedHost && (!rustHost || !installedRust)) {
             engine->Log(BOOTSTRAPPER_LOG_LEVEL_ERROR,
-                L"The legacy PiuLink Host and an independent Sunshine installation share a service name. The upgrade cannot safely remove the legacy Host.");
+                L"The legacy VVRemote Host and an independent Sunshine installation share a service name. The upgrade cannot safely remove the legacy Host.");
             if (interactive) MessageBoxW(setupWindow,
-                L"旧版 PiuLink 被控端和独立 Sunshine 共用服务名。请先核对旧版服务归属，再升级，以免中断现有串流。",
-                L"PiuLink Windows", MB_OK | MB_ICONERROR);
+                L"旧版 VV远程被控端和独立 Sunshine 共用服务名。请先核对旧版服务归属，再升级，以免中断现有串流。",
+                L"VV远程", MB_OK | MB_ICONERROR);
             return HRESULT_FROM_WIN32(ERROR_SERVICE_EXISTS);
         }
         if (rustHost) {
@@ -274,13 +275,13 @@ void WaitForPidsToExit(const std::vector<DWORD>& pids, DWORD timeoutMs) {
 
 bool IsCompanionExecutable(const Role& role, const wchar_t* exeName) {
     if (&role == &roles[1]) {
-        return _wcsicmp(exeName, L"PiuLink.Client.Rust.exe") == 0 ||
+        return _wcsicmp(exeName, L"vvyc.exe") == 0 ||
                _wcsicmp(exeName, L"PiuLink.Client.exe") == 0 ||
-               _wcsicmp(exeName, L"PiuLink-Stream-Rust.exe") == 0 ||
+               _wcsicmp(exeName, L"vvyc-stream.exe") == 0 ||
                _wcsicmp(exeName, L"piulink-direct.exe") == 0 ||
-               _wcsicmp(exeName, L"piulink.exe") == 0;
+               _wcsicmp(exeName, L"vvyc-cli.exe") == 0;
     }
-    return _wcsicmp(exeName, L"PiuLink.Host.exe") == 0 ||
+    return _wcsicmp(exeName, L"vvyc-host.exe") == 0 ||
            _wcsicmp(exeName, L"piulink-stream-host.exe") == 0 ||
            _wcsicmp(exeName, L"piulink-web-host.exe") == 0 ||
            _wcsicmp(exeName, L"piulink-direct.exe") == 0;
@@ -513,7 +514,7 @@ extern "C" __declspec(dllexport) HRESULT WINAPI BAFunctionsCreate(const BA_FUNCT
     HRESULT hr = SHGetKnownFolderPath(FOLDERID_ProgramFilesX64, 0, nullptr, &folder);
     if (FAILED(hr)) return hr;
     try {
-        defaultInstallFolder = std::wstring(folder) + L"\\ATIPiu Labs";
+        defaultInstallFolder = std::wstring(folder) + L"\\VVRemote";
         for (auto& role : roles) {
             const auto installed = InstalledRoleFolder(role);
             role.path = installed + L"\\" + role.executable;

@@ -246,8 +246,8 @@ fn verify_child() {
     };
     let primary_address = primary.discovery.address;
     let data_file = appdata
-        .join("ATIPiu Labs")
-        .join("PiuLink Client")
+        .join("VVRemote")
+        .join("Client")
         .join("hosts.json");
     fs::create_dir_all(data_file.parent().unwrap()).unwrap();
     fs::write(

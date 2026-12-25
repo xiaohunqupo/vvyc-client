@@ -41,7 +41,7 @@ pub(crate) fn lock_exclusive_with_timeout(file: &File, timeout: Duration) -> io:
 pub(crate) fn recovery_dir() -> Result<PathBuf> {
     Ok(
         PathBuf::from(std::env::var_os("LOCALAPPDATA").context("missing LocalAppData")?)
-            .join("PiuLink")
+            .join("VVRemote")
             .join("DisplayRecovery"),
     )
 }
@@ -49,7 +49,7 @@ pub(crate) fn recovery_dir() -> Result<PathBuf> {
 pub(crate) fn legacy_recovery_dir() -> Result<PathBuf> {
     Ok(
         PathBuf::from(std::env::var_os("LOCALAPPDATA").context("missing LocalAppData")?)
-            .join("PiuLink")
+            .join("VVRemote")
             .join("RustDisplayModeRecovery"),
     )
 }

@@ -109,7 +109,7 @@ pub(super) fn handle(command: &Command) -> Result<State, String> {
                         *value,
                     ) {
                         eprintln!(
-                            "[piulink-client] WARN: failed to update PiuLinkRustStream StartType(auto={value}): {err}"
+                            "[piulink-client] WARN: failed to update VVRemoteStream StartType(auto={value}): {err}"
                         );
                     }
                     if *value {
@@ -150,21 +150,21 @@ pub(super) fn handle(command: &Command) -> Result<State, String> {
                 "start" => {
                     let port = HostConfig::default().get_configured_http_port();
                     piulink_host_core::service_control::start_service_with_fallback(
-                        "PiuLinkRustStream",
+                        "VVRemoteStream",
                         Some(port),
                     )
                     .map_err(|e| format!("启动串流服务失败：{e}"))?;
                 }
                 "stop" => {
                     piulink_host_core::service_control::stop_service_with_fallback(
-                        "PiuLinkRustStream",
+                        "VVRemoteStream",
                     )
                     .map_err(|e| format!("停止串流服务失败：{e}"))?;
                 }
                 "restart" | "restartEngine" => {
                     let port = HostConfig::default().get_configured_http_port();
                     piulink_host_core::service_control::restart_service_with_fallback(
-                        "PiuLinkRustStream",
+                        "VVRemoteStream",
                         Some(port),
                     )
                     .map_err(|e| format!("重启串流服务失败：{e}"))?;
@@ -174,7 +174,7 @@ pub(super) fn handle(command: &Command) -> Result<State, String> {
                         .ok()
                         .and_then(|exe| super::local_host_executable(&exe));
                     let Some(host_exe) = host_exe else {
-                        return Err("未找到 PiuLink.Host.exe，请检查本机被控端安装。".to_string());
+                        return Err("未找到 vvyc-host.exe，请检查本机被控端安装。".to_string());
                     };
                     let mut cmd = ProcessCommand::new(&host_exe);
                     if let Some(parent) = host_exe.parent() {
@@ -182,7 +182,7 @@ pub(super) fn handle(command: &Command) -> Result<State, String> {
                     }
                     cmd.arg("--silent")
                         .spawn()
-                        .map_err(|e| format!("启动 PiuLink.Host 守护进程失败：{e}"))?;
+                        .map_err(|e| format!("启动 vvyc-host 守护进程失败：{e}"))?;
                     std::thread::sleep(Duration::from_millis(450));
                 }
                 "wingetVdd" => {
@@ -220,8 +220,8 @@ pub(super) fn handle(command: &Command) -> Result<State, String> {
                     let dir = std::env::var_os("LOCALAPPDATA")
                         .map(PathBuf::from)
                         .unwrap_or_else(|| PathBuf::from("."))
-                        .join("ATIPiu Labs")
-                        .join("PiuLink Host")
+                        .join("VVRemote")
+                        .join("VVRemote Host")
                         .join("logs");
                     std::fs::create_dir_all(&dir)
                         .map_err(|e| format!("无法创建或访问被控端日志目录：{e}"))?;
@@ -244,7 +244,7 @@ pub(super) fn handle(command: &Command) -> Result<State, String> {
                                 .map(PathBuf::from)
                                 .unwrap_or_else(|| PathBuf::from("."))
                                 .join("Downloads")
-                                .join("PiuLink")
+                                .join("VVRemote")
                         }
                     };
                     std::fs::create_dir_all(&dir)
@@ -257,7 +257,7 @@ pub(super) fn handle(command: &Command) -> Result<State, String> {
                 "recoverWindows" | "repairDesktop" | "installMic"
                 | "enableSsh" | "disableSsh" | "disconnectStream" | "openWebAccess"
                 | "openSendFiles" | "openHostConsole" => {
-                    return Err("请先启动 PiuLink Host 后再执行此操作。".to_string());
+                    return Err("请先启动 VVRemote Host 后再执行此操作。".to_string());
                 }
                 _ => return Err(format!("不支持的服务操作：{action}")),
             }
@@ -526,7 +526,7 @@ fn build_state() -> State {
 }
 
 fn local_piulink_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("PiuLink"))
+    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("VVRemote"))
 }
 
 fn devices_json_path() -> Option<PathBuf> {
@@ -632,7 +632,7 @@ fn ensure_invite_runner_started(authority: &Arc<Mutex<DeviceAccessAuthority>>) {
             };
             let direct_exe = std::env::current_exe()
                 .ok()
-                .and_then(|exe| exe.parent()?.parent().map(|r| r.join("PiuLink Host").join("piulink-direct.exe")))
+                .and_then(|exe| exe.parent()?.parent().map(|r| r.join("VVRemote Host").join("piulink-direct.exe")))
                 .unwrap_or_else(|| PathBuf::from("piulink-direct.exe"));
             *guard = Some(DirectInviteRunner::spawn(
                 authority.clone(),

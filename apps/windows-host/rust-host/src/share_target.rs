@@ -1,4 +1,4 @@
-//! Pure-Rust `PiuLink.ShareTarget.exe` (replaces `PiuLink.ShareTarget.csproj` + C++ launcher).
+//! Pure-Rust `vvyc-share-target.exe` (replaces `vvyc-share-target.csproj` + C++ launcher).
 
 use anyhow::{bail, Result};
 use piulink_host_core::shared_text;
@@ -9,7 +9,7 @@ use std::process::{Command, ExitCode};
 fn host_executable_beside() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
-    for name in ["PiuLink.Host.exe", "piulink-host-app.exe"] {
+    for name in ["vvyc-host.exe", "piulink-host-app.exe"] {
         let candidate = dir.join(name);
         if candidate.is_file() {
             return Some(candidate);
@@ -25,12 +25,12 @@ fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         println!(
-            "PiuLink.ShareTarget (Pure Rust)\n\
+            "vvyc-share-target (Pure Rust)\n\
              \n\
              Usage:\n\
-               PiuLink.ShareTarget.exe --text <text> [--stage-only]\n\
-               PiuLink.ShareTarget.exe --stdin [--stage-only]\n\
-               PiuLink.ShareTarget.exe --file <path...>"
+               vvyc-share-target.exe --text <text> [--stage-only]\n\
+               vvyc-share-target.exe --stdin [--stage-only]\n\
+               vvyc-share-target.exe --file <path...>"
         );
         return Ok(());
     }
@@ -53,7 +53,7 @@ fn run() -> Result<()> {
                     .status()?;
                 if !status.success() {
                     shared_text::delete_shared_text(id);
-                    bail!("PiuLink.Host.exe failed to accept shared text");
+                    bail!("vvyc-host.exe failed to accept shared text");
                 }
             } else {
                 println!("Staged shared text {} at {}", id, path.display());
@@ -74,7 +74,7 @@ fn run() -> Result<()> {
                     .status()?;
                 if !status.success() {
                     shared_text::delete_shared_text(id);
-                    bail!("PiuLink.Host.exe failed to accept shared text");
+                    bail!("vvyc-host.exe failed to accept shared text");
                 }
             } else {
                 println!("{} {}", id, path.display());
@@ -93,7 +93,7 @@ fn run() -> Result<()> {
                 }
                 let status = cmd.status()?;
                 if !status.success() {
-                    bail!("PiuLink.Host.exe failed to accept shared files");
+                    bail!("vvyc-host.exe failed to accept shared files");
                 }
             } else {
                 for f in files {
@@ -111,7 +111,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("PiuLink.ShareTarget error: {err}");
+            eprintln!("vvyc-share-target error: {err}");
             ExitCode::FAILURE
         }
     }

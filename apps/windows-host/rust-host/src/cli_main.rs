@@ -1,5 +1,5 @@
-//! Thin console shim for `piulink-host.exe` that forwards CLI invocations to
-//! the sibling `PiuLink.Host.exe --cli ...` (or `piulink-host-app.exe` in dev/test),
+//! Thin console shim for `vvyc-host-cli.exe` that forwards CLI invocations to
+//! the sibling `vvyc-host.exe --cli ...` (or `piulink-host-app.exe` in dev/test),
 //! avoiding duplicating `piulink-host-core` across two multi-MiB executables.
 
 use std::ffi::OsString;
@@ -9,7 +9,7 @@ use std::process::{Command, ExitCode, Stdio};
 fn resolve_host_binary() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
-    for candidate in ["PiuLink.Host.exe", "piulink-host-app.exe"] {
+    for candidate in ["vvyc-host.exe", "piulink-host-app.exe"] {
         let path = dir.join(candidate);
         if path.is_file() {
             return Some(path);
@@ -20,7 +20,7 @@ fn resolve_host_binary() -> Option<PathBuf> {
 
 fn main() -> ExitCode {
     let Some(host_exe) = resolve_host_binary() else {
-        eprintln!("piulink-host: unable to locate sibling PiuLink.Host.exe");
+        eprintln!("vvyc-host-cli: unable to locate sibling vvyc-host.exe");
         return ExitCode::FAILURE;
     };
 
@@ -40,7 +40,7 @@ fn main() -> ExitCode {
             ExitCode::from((code & 0xFF) as u8)
         }
         Err(err) => {
-            eprintln!("piulink-host: failed to launch {}: {err}", host_exe.display());
+            eprintln!("vvyc-host-cli: failed to launch {}: {err}", host_exe.display());
             ExitCode::FAILURE
         }
     }

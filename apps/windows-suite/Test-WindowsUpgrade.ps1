@@ -8,8 +8,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $stateFile = [IO.Path]::GetFullPath($StatePath)
-$programRoot = Join-Path $env:ProgramFiles 'ATIPiu Labs'
-$rustProfile = Join-Path $env:LOCALAPPDATA 'PiuLink/RustHost'
+$programRoot = Join-Path $env:ProgramFiles 'VVRemote'
+$rustProfile = Join-Path $env:LOCALAPPDATA 'VVRemote/RustHost'
 $qtSettings = 'HKCU:/Software/Moonlight Game Streaming Project/Moonlight'
 
 function Get-JsonDigest($Value) {
@@ -23,10 +23,10 @@ function Get-ExecutableDigests($HostRoot, $ClientRoot) {
         RustService = (Join-Path $HostRoot 'engine/piulink-stream-service.exe')
         CaptureHelper = (Join-Path $HostRoot 'engine/codecs/piulink-dxgi-sdr.exe')
     }
-    if (Test-Path -LiteralPath (Join-Path $ClientRoot 'PiuLink-Stream-Rust.exe') -PathType Leaf) {
-        $paths.NativeController = Join-Path $ClientRoot 'PiuLink.Client.Rust.exe'
-        $paths.NativeReceiver = Join-Path $ClientRoot 'PiuLink-Stream-Rust.exe'
-        $paths.NativeClientCli = Join-Path $ClientRoot 'piulink.exe'
+    if (Test-Path -LiteralPath (Join-Path $ClientRoot 'vvyc-stream.exe') -PathType Leaf) {
+        $paths.NativeController = Join-Path $ClientRoot 'vvyc.exe'
+        $paths.NativeReceiver = Join-Path $ClientRoot 'vvyc-stream.exe'
+        $paths.NativeClientCli = Join-Path $ClientRoot 'vvyc-cli.exe'
     } else {
         $paths.QtReceiver = Join-Path $ClientRoot 'moonlight-qt/PiuLink-Stream.exe'
     }
@@ -38,7 +38,7 @@ function Get-ExecutableDigests($HostRoot, $ClientRoot) {
 }
 
 function Get-InstalledProducts {
-    $names = 'PiuLink Windows', 'PiuLink Host', 'PiuLink Client'
+    $names = 'VV远程', 'VVRemote Host', 'VVRemote Client'
     $keys = @(
         'HKLM:/Software/Microsoft/Windows/CurrentVersion/Uninstall/*',
         'HKLM:/Software/WOW6432Node/Microsoft/Windows/CurrentVersion/Uninstall/*'
@@ -74,7 +74,7 @@ function Get-PairingFingerprints {
         }
         $result.QtPairings = Get-JsonDigest $client
     } else { $result.QtPairings = $null }
-    $hostsFile = "$env:LOCALAPPDATA/ATIPiu Labs/PiuLink Client/hosts.json"
+    $hostsFile = "$env:LOCALAPPDATA/VVRemote/Client/hosts.json"
     # First launch materializes an empty list on a Host-only installation.
     $result.SavedHosts = $null
     if (Test-Path -LiteralPath $hostsFile) {
@@ -87,19 +87,19 @@ function Get-PairingFingerprints {
 function Get-LocalState {
     [xml]$info = (Invoke-WebRequest -Uri "http://127.0.0.1:$ServerInfoPort/serverinfo" -TimeoutSec 5).Content
     if ($info.root.state -ne 'SUNSHINE_SERVER_FREE' -or $info.root.currentgame -ne '0') { throw 'Host is not idle.' }
-    if (Test-Path -LiteralPath "$env:LOCALAPPDATA/PiuLink/DisplayRecovery/transaction.json") {
+    if (Test-Path -LiteralPath "$env:LOCALAPPDATA/VVRemote/DisplayRecovery/transaction.json") {
         throw 'A display recovery transaction is still pending.'
     }
     if (Get-Service -Name SunshineService -ErrorAction SilentlyContinue) { throw 'SunshineService is still registered.' }
-    $hostRoot = Join-Path $programRoot 'PiuLink Host'
-    $clientRoot = Join-Path $programRoot 'PiuLink Client'
+    $hostRoot = Join-Path $programRoot 'VVRemote Host'
+    $clientRoot = Join-Path $programRoot 'VVRemote Client'
     $engineRoot = Join-Path $hostRoot 'engine'
     $legacyFiles = 'sunshine.exe', 'PiuLink.Engine.exe', 'piulink_nvenc_rate.dll',
         'tools/sunshinesvc.exe', 'tools/PiuLink.Engine.Service.exe'
     foreach ($name in $legacyFiles) {
         if (Test-Path -LiteralPath (Join-Path $engineRoot $name)) { throw "Legacy engine file still installed: $name." }
     }
-    $service = Get-CimInstance Win32_Service -Filter "Name='PiuLinkRustStream'"
+    $service = Get-CimInstance Win32_Service -Filter "Name='VVRemoteStream'"
     if ($null -eq $service -or $service.State -ne 'Running' -or $service.StartMode -ne 'Auto') {
         throw 'The Rust service must be running with automatic startup.'
     }
@@ -142,14 +142,14 @@ if ($Phase -eq 'Baseline') {
     [xml]$manifest = Get-Content -Raw -LiteralPath (Join-Path $layout 'ba/manifest.xml')
     [xml]$bundlePackages = Get-Content -Raw -LiteralPath (Join-Path $layout 'ba/BootstrapperApplicationData.xml')
     $suite = $manifest.SelectSingleNode("//*[local-name()='Registration']").Version
-    $hostRoot = Join-Path $layout 'bundle-Host/PFiles64/ATIPiu Labs/PiuLink Host'
-    $clientRoot = Join-Path $layout 'bundle-Client/PFiles64/ATIPiu Labs/PiuLink Client'
+    $hostRoot = Join-Path $layout 'bundle-Host/PFiles64/VVRemote/VVRemote Host'
+    $clientRoot = Join-Path $layout 'bundle-Client/PFiles64/VVRemote/Client'
     $expectedProducts = [ordered]@{
-        'PiuLink Windows' = $suite
-        'PiuLink Host' = $bundlePackages.SelectSingleNode("//*[local-name()='WixPackageProperties' and @Package='Host']").Version
-        'PiuLink Client' = $bundlePackages.SelectSingleNode("//*[local-name()='WixPackageProperties' and @Package='Client']").Version
+        'VV远程' = $suite
+        'VVRemote Host' = $bundlePackages.SelectSingleNode("//*[local-name()='WixPackageProperties' and @Package='Host']").Version
+        'VVRemote Client' = $bundlePackages.SelectSingleNode("//*[local-name()='WixPackageProperties' and @Package='Client']").Version
     }
-    if ([version]$expectedProducts['PiuLink Windows'] -le [version]$snapshot.Products['PiuLink Windows']) {
+    if ([version]$expectedProducts['VV远程'] -le [version]$snapshot.Products['VV远程']) {
         throw 'The candidate suite does not upgrade the installed suite.'
     }
     $evidence = [ordered]@{
@@ -163,7 +163,7 @@ if ($Phase -eq 'Baseline') {
     if ($evidence.Schema -ne 1 -or $evidence.Baseline.ComputerUser -ne $snapshot.ComputerUser) {
         throw 'The baseline belongs to a different machine, Windows account or schema.'
     }
-    if ([version]$evidence.ExpectedProducts['PiuLink Windows'] -le [version]$evidence.Baseline.Products['PiuLink Windows']) {
+    if ([version]$evidence.ExpectedProducts['VV远程'] -le [version]$evidence.Baseline.Products['VV远程']) {
         throw 'The recorded candidate does not upgrade the baseline suite.'
     }
     foreach ($key in $evidence.ExpectedProducts.Keys) {
@@ -196,8 +196,8 @@ try {
 
 [pscustomobject]@{
     Phase = $Phase
-    InstalledSuite = $snapshot.Products['PiuLink Windows']
-    CandidateSuite = $evidence.ExpectedProducts['PiuLink Windows']
+    InstalledSuite = $snapshot.Products['VV远程']
+    CandidateSuite = $evidence.ExpectedProducts['VV远程']
     PairedDevices = $snapshot.PairedDevices
     WindowsBoot = $snapshot.Boot
     State = $stateFile

@@ -2,7 +2,7 @@ param([switch]$SkipInstaller)
 
 $ErrorActionPreference = 'Stop'
 if ($env:USERNAME -ne 'WDAGUtilityAccount' -or $PSScriptRoot -ine 'C:\PiuLinkQA\Input') {
-    throw 'Run this check through the PiuLink Windows Sandbox configuration.'
+    throw 'Run this check through the VV远程 Sandbox configuration.'
 }
 
 $results = 'C:\PiuLinkQA\Results'
@@ -42,7 +42,7 @@ public static class NativeSuiteCheck {
 function Wait-RustService {
     $deadline = (Get-Date).AddSeconds(35)
     do {
-        $service = Get-CimInstance Win32_Service -Filter "Name='PiuLinkRustStream'"
+        $service = Get-CimInstance Win32_Service -Filter "Name='VVRemoteStream'"
         if ($service.State -eq 'Running' -and $service.StartMode -eq 'Auto' -and $service.ProcessId) {
             return $service.ProcessId
         }
@@ -64,9 +64,9 @@ function Wait-NativeWindow([string]$Class, [string]$Title, [int]$Seconds) {
 function Wait-ControllerProcess([string]$Path) {
     $deadline = (Get-Date).AddSeconds(30)
     do {
-        foreach ($candidate in Get-Process -Name 'PiuLink.Client.Rust' -ErrorAction SilentlyContinue) {
+        foreach ($candidate in Get-Process -Name 'vvyc' -ErrorAction SilentlyContinue) {
             if ($candidate.Path -ieq $Path -and $candidate.MainWindowHandle -ne [IntPtr]::Zero -and
-                $candidate.MainWindowTitle -in 'PiuLink','PiuLink 控制端') { return $candidate }
+                $candidate.MainWindowTitle -in 'PiuLink','VV远程') { return $candidate }
         }
         Start-Sleep -Milliseconds 200
     } until ((Get-Date) -ge $deadline)
@@ -111,52 +111,52 @@ try {
     }
     $paths = 'HKLM:/Software/Microsoft/Windows/CurrentVersion/Uninstall/*',
         'HKLM:/Software/WOW6432Node/Microsoft/Windows/CurrentVersion/Uninstall/*'
-    $suite = @(Get-ItemProperty $paths -ErrorAction SilentlyContinue | Where-Object DisplayName -eq 'PiuLink Windows')
+    $suite = @(Get-ItemProperty $paths -ErrorAction SilentlyContinue | Where-Object DisplayName -eq 'VV远程')
     if ($suite.Count -ne 1 -or $suite[0].DisplayVersion -ne $expected) { throw "Expected suite $expected." }
     $report.SuiteVersion = $suite[0].DisplayVersion
-    $root = Join-Path $env:ProgramFiles 'ATIPiu Labs'
-    foreach ($path in 'PiuLink Host/engine/piulink-stream-host.exe', 'PiuLink Client/PiuLink.Client.Rust.exe',
-        'PiuLink Client/PiuLink-Stream-Rust.exe', 'PiuLink Client/piulink.exe') {
+    $root = Join-Path $env:ProgramFiles 'VVRemote'
+    foreach ($path in 'VVRemote Host/engine/piulink-stream-host.exe', 'VVRemote Client/vvyc.exe',
+        'VVRemote Client/vvyc-stream.exe', 'VVRemote Client/vvyc-cli.exe') {
         if (!(Test-Path -LiteralPath (Join-Path $root $path) -PathType Leaf)) { throw "Missing installed component $path." }
     }
     if ([version]$expected -ge [version]'0.2.247') {
-        $directoryTransfer = Join-Path $root 'PiuLink Host/piulink_file_transfer.dll'
+        $directoryTransfer = Join-Path $root 'VVRemote Host/piulink_file_transfer.dll'
         if (!(Test-Path -LiteralPath $directoryTransfer -PathType Leaf)) {
             throw 'The installed Host is missing the native directory-transfer component.'
         }
         $report.NativeDirectoryTransferSha256 = (Get-FileHash -LiteralPath $directoryTransfer).Hash
     }
-    foreach ($path in 'PiuLink Client/PiuLink.Client.exe', 'PiuLink Client/coreclr.dll', 'PiuLink Client/moonlight-qt') {
+    foreach ($path in 'VVRemote Client/PiuLink.Client.exe', 'VVRemote Client/coreclr.dll', 'VVRemote Client/moonlight-qt') {
         if (Test-Path -LiteralPath (Join-Path $root $path)) { throw "Unexpected legacy client component $path." }
     }
-    $cli = Join-Path $root 'PiuLink Client/piulink.exe'
+    $cli = Join-Path $root 'VVRemote Client/vvyc-cli.exe'
     $help = & $cli --help
     if ($LASTEXITCODE -ne 0 -or ($help -join "`n") -notmatch 'stream') { throw 'The native Windows client CLI did not start.' }
-    $client = Join-Path $root 'PiuLink Client/PiuLink.Client.Rust.exe'
+    $client = Join-Path $root 'VVRemote Client/vvyc.exe'
     $shell = New-Object -ComObject WScript.Shell
     $desktop = $shell.SpecialFolders.Item('AllUsersDesktop')
     $menu = $shell.SpecialFolders.Item('AllUsersPrograms')
-    foreach ($path in (Join-Path $desktop 'PiuLink.lnk'), (Join-Path $menu 'PiuLink/PiuLink.lnk')) {
+    foreach ($path in (Join-Path $desktop 'VV远程.lnk'), (Join-Path $menu 'VV远程/VV远程.lnk')) {
         if (!(Test-Path -LiteralPath $path) -or $shell.CreateShortcut($path).TargetPath -ine $client) {
             throw "The integrated shortcut does not launch the Rust client: $path."
         }
     }
-    Start-Process -FilePath (Join-Path $desktop 'PiuLink.lnk')
+    Start-Process -FilePath (Join-Path $desktop 'VV远程.lnk')
     $process = Wait-ControllerProcess $client
     $controller = $process.MainWindowHandle
-    $modernController = $process.MainWindowTitle -eq 'PiuLink'
+    $modernController = $process.MainWindowTitle -eq 'VV远程'
     $report.NativeClient = $process.Path
     [void][NativeSuiteCheck]::PostMessage($controller, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
     if (!$process.WaitForExit(8000)) { throw 'The native controller did not close before the activation check.' }
     if ((Get-Service -Name SunshineService -ErrorAction SilentlyContinue) -or
-        (Test-Path -LiteralPath (Join-Path $root 'PiuLink Host/engine/sunshine.exe'))) {
+        (Test-Path -LiteralPath (Join-Path $root 'VVRemote Host/engine/sunshine.exe'))) {
         throw 'The clean installation deployed a legacy Sunshine executable or service.'
     }
     $report.FirstService = Wait-RustService
-    Restart-Service -Name PiuLinkRustStream
+    Restart-Service -Name VVRemoteStream
     $report.RestartedService = Wait-RustService
     if ($report.FirstService -eq $report.RestartedService) { throw 'The service process did not restart.' }
-    $hostBinary = Join-Path $root 'PiuLink Host/PiuLink.Host.exe'
+    $hostBinary = Join-Path $root 'VVRemote Host/vvyc-host.exe'
     Start-Process -FilePath $hostBinary -ArgumentList '--access'
     if ($modernController) {
         $activation = Wait-ControllerProcess $client
@@ -189,7 +189,7 @@ try {
         if ($null -eq $listed) { throw 'The native controller did not receive the installed Host authorized-device list.' }
         $report.NativeAuthorizedDeviceCount = $listed
     }
-    $controller = Wait-NativeWindow 'PiuLinkRustClient' 'PiuLink 控制端' 10
+    $controller = Wait-NativeWindow 'PiuLinkRustClient' 'VV远程' 10
     [void][NativeSuiteCheck]::PostMessage($access, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 250
     Click-NativeButton $controller 118
@@ -222,7 +222,7 @@ try {
     }
     [uint32]$mappingPid = 0
     [void][NativeSuiteCheck]::GetWindowThreadProcessId($mapping, [ref]$mappingPid)
-    $player = Join-Path $root 'PiuLink Client/PiuLink-Stream-Rust.exe'
+    $player = Join-Path $root 'VVRemote Client/vvyc-stream.exe'
     if ((Get-Process -Id $mappingPid).Path -ine $player) { throw 'Keyboard mappings did not open in the installed Rust player.' }
     $report.NativeKeyboardMappings = $true
     [void][NativeSuiteCheck]::PostMessage($mapping, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)

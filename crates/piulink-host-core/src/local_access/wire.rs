@@ -5,7 +5,7 @@ use crate::ssh::SshAuthorizedKey;
 use crate::virtual_devices::VirtualDeviceStatus;
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_PIPE_NAME: &str = "ATIPiuLabs.PiuLink.Host.LocalAccess.v1";
+pub const DEFAULT_PIPE_NAME: &str = crate::product::PIPE_NAME;
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 pub const MAX_REPLY_BYTES: usize = 96 * 1024;
 pub(super) const MAX_APPROVAL_LABEL_UTF16: usize = 140;

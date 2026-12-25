@@ -82,7 +82,7 @@ pub(super) fn prepare(
         return Err("可用更新已变化，请重新检查后再下载。".into());
     }
     let directory = system::local_app_data()?
-        .join("PiuLink")
+        .join("VVRemote")
         .join("Updates")
         .join("win-suite");
     fs::create_dir_all(&directory).map_err(io_error)?;
@@ -204,7 +204,7 @@ fn parse_catalog(data: &[u8], installed: [u32; 3]) -> Result<Option<Release>, St
     let next = version(&release.version).ok_or("更新目录中的版本无效。")?;
     if !safe_name(&release.tag)
         || !safe_name(&release.name)
-        || !(release.name.starts_with("PiuLink-Windows-") || release.name.starts_with("PiuLink-v"))
+        || !(release.name.starts_with("VVRemote-Windows-") || release.name.starts_with("PiuLink-v"))
         || !release.name.ends_with("-win-x64.exe")
         || !is_hash(&release.sha256)
         || !is_hash(&release.map_sha256)
@@ -654,7 +654,7 @@ mod tests {
         let accept = parse_catalog(data, [0, 0, 0]).unwrap().unwrap();
         assert!(parse_catalog(data, [999, 0, 0]).unwrap().is_none());
         let mut unsafe_catalog: serde_json::Value = serde_json::from_slice(data).unwrap();
-        unsafe_catalog["win-suite"]["name"] = "../PiuLink-Windows-fake-win-x64.exe".into();
+        unsafe_catalog["win-suite"]["name"] = "../VVRemote-Windows-fake-win-x64.exe".into();
         let tampered = serde_json::to_vec(&unsafe_catalog).unwrap();
         assert!(piulink_tunnel::updates::verify_catalog_signature(&tampered, sig).is_err());
         assert!(parse_catalog(&tampered, [0, 0, 0]).is_err());

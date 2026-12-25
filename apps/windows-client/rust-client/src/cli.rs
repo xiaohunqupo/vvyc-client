@@ -30,27 +30,27 @@ use windows_sys::Win32::{
 };
 use zeroize::Zeroizing;
 
-const HELP: &str = "PiuLink Client CLI for Windows
+const HELP: &str = "vvyc Client CLI for Windows
 
-    piulink hosts [--json]                   List saved Host profiles
-    piulink discover [--json]                Find Hosts on the local network
-    piulink probe <host> [--json]            Check whether the streaming port responds
-    piulink apps <host> [--json]             Read the paired Host's application list
-    piulink displays <host> [--json]         Read the paired Host's available displays
-    piulink stream <host> <app> [options]    Open a stream and wait for the window to close
-    piulink quit <host>                      Close the current Host application
-    piulink wake <host> [mac]                Send a Wake-on-LAN packet
-    piulink diagnose [--json] [--upload] [--dry-run] [--yes] [--description TEXT]
+    vvyc-cli hosts [--json]              List saved Host profiles
+    vvyc-cli discover [--json]           Find Hosts on the local network
+    vvyc-cli probe <host> [--json]       Check whether the streaming port responds
+    vvyc-cli apps <host> [--json]        Read the paired Host's application list
+    vvyc-cli displays <host> [--json]    Read the paired Host's available displays
+    vvyc-cli stream <host> <app> [options] Open a stream and wait for the window to close
+    vvyc-cli quit <host>                 Close the current Host application
+    vvyc-cli wake <host> [mac]           Send a Wake-on-LAN packet
+    vvyc-cli diagnose [--json] [--upload] [--dry-run] [--yes] [--description TEXT]
                                              Inspect anonymized app-only diagnostics (stateless)
-    piulink upload-logs [--json] [--dry-run] [--yes] [--description TEXT]
+    vvyc-cli upload-logs [--json] [--dry-run] [--yes] [--description TEXT]
                                              Preview and upload app-only diagnostics with consent
-    piulink status [--json]                  Show client version, saved host count, and port config
-    piulink tunnel [--json]                  Check local UDP bind and STUN/ICE reachability
-    piulink stream-stats [--json]            Show recent stream/decoder diagnostic events
-    piulink trace <on|off|status> [--json]   Toggle detailed per-second stream trace logging
-    piulink logs [--lines N] [--json]        Show recent local client diagnostic events
-    piulink version [--json]                 Show client CLI version and platform info
-    piulink skill <show|status|install>      Inspect or install the AI diagnostic skill
+    vvyc-cli status [--json]             Show client version, saved host count, and port config
+    vvyc-cli tunnel [--json]             Check local UDP bind and STUN/ICE reachability
+    vvyc-cli stream-stats [--json]       Show recent stream/decoder diagnostic events
+    vvyc-cli trace <on|off|status> [--json] Toggle detailed per-second stream trace logging
+    vvyc-cli logs [--lines N] [--json]   Show recent local client diagnostic events
+    vvyc-cli version [--json]            Show client CLI version and platform info
+    vvyc-cli skill <show|status|install> Inspect or install the AI diagnostic skill
 
     <host> accepts a saved name, profile ID, network address, or quoted Host invitation.
     Stream options override the saved profile for this run.
@@ -58,7 +58,7 @@ const HELP: &str = "PiuLink Client CLI for Windows
       --display-mode windowed|fullscreen|borderless
       --auto-bitrate balanced|stable|quality
       --password PASSWORD   --password-stdin";
-const USAGE: &str = "Invalid command or arguments. Run piulink --help.";
+const USAGE: &str = "Invalid command or arguments. Run vvyc-cli --help.";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_TARGET_BYTES: usize = 16 * 1024;
 static CANCEL: AtomicBool = AtomicBool::new(false);
@@ -610,7 +610,7 @@ fn stream_options(
             continue;
         }
         let Some(&value) = options.get(i + 1) else {
-            return Err("Every stream option requires a value. Run piulink --help.".into());
+            return Err("Every stream option requires a value. Run vvyc-cli --help.".into());
         };
         i += 2;
         match option {
@@ -644,7 +644,7 @@ fn stream_options(
             }
             _ => {
                 return Err(format!(
-                    "Invalid stream option or value: {option}. Run piulink --help."
+                    "Invalid stream option or value: {option}. Run vvyc-cli --help."
                 ))
             }
         }
@@ -739,7 +739,7 @@ fn parse_diag_flags<'a>(
             }
             other => {
                 return Err(Error::Usage(format!(
-                    "Invalid option {other}. Run piulink --help."
+                    "Invalid option {other}. Run vvyc-cli --help."
                 )));
             }
         }
@@ -793,7 +793,7 @@ fn confirm_log_upload(preview_json: &str, assume_yes: bool) -> Result<bool, Erro
 }
 
 fn exe_path() -> PathBuf {
-    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("piulink.exe"))
+    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("vvyc-cli.exe"))
 }
 
 fn diagnose(options: &[&str], trailing_json: bool, cancel: &AtomicBool) -> Result<u8, Error> {
@@ -843,7 +843,7 @@ fn diagnose(options: &[&str], trailing_json: bool, cancel: &AtomicBool) -> Resul
     if flags.json {
         if !flags.upload && !flags.dry_run { print_json(&report)?; }
     } else {
-        outln(format_args!("=== PiuLink Client App-Only Diagnostics ==="))?;
+        outln(format_args!("=== VVRemote Client App-Only Diagnostics ==="))?;
         outln(format_args!("Version: {} | {}", report["version"].as_str().unwrap_or(""), env))?;
         outln(format_args!(
             "Saved hosts: {saved_count} | Custom port: {}",
@@ -928,14 +928,14 @@ fn version_cmd(json_output: bool) -> Result<(), Error> {
     let version = settings::installed_version_label(&exe);
     if json_output {
         print_json(&json!({
-            "name": "piulink",
+            "name": "vvyc-cli",
             "version": version,
             "platform": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
         }))
     } else {
         outln(format_args!(
-            "piulink {} ({}/{})",
+            "vvyc-cli {} ({}/{})",
             version,
             std::env::consts::OS,
             std::env::consts::ARCH
@@ -1218,8 +1218,8 @@ fn handle_trace_command(mode: &str, json_output: bool) -> Result<(), Error> {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .ok_or_else(|| Error::Operation("无法定位 LOCALAPPDATA 目录。".into()))?
-        .join("ATIPiu Labs")
-        .join("PiuLink Client");
+        .join("VVRemote")
+        .join("Client");
     let flag_path = base.join("debug-trace.flag");
     let log_path = base.join("logs").join("stream-trace.jsonl");
     match mode {

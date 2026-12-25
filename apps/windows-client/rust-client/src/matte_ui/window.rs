@@ -247,8 +247,7 @@ pub fn run_matte_window() {
     let data_dir = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("ATIPiu Labs")
-        .join("PiuLink")
+        .join("VVRemote")
         .join("WebView2");
     let _ = std::fs::create_dir_all(&data_dir);
 
@@ -272,7 +271,7 @@ pub(super) fn load_window_icon() -> Option<TaoIcon> {
         .ok()
         .and_then(|p| {
             std::fs::read(p.with_file_name("vv-remote.ico"))
-                .or_else(|_| std::fs::read(p.with_file_name("PiuLink.ico")))
+                .or_else(|_| std::fs::read(p.with_file_name("vv-remote.ico")))
                 .ok()
         });
     let ico_bytes = exe_ico.as_deref().unwrap_or(EMBEDDED_ICO);

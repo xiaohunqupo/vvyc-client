@@ -21,7 +21,7 @@ jobs:
         shell: pwsh
         run: |
           if ($env:SUITE_VERSION -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid suite version' }
-          $file = "PiuLink-Windows-$env:SUITE_VERSION-win-x64.exe"
+          $file = "VVRemote-Windows-$env:SUITE_VERSION-win-x64.exe"
           $tag = "windows-$env:SUITE_VERSION"
           $release = gh release view $tag --json assets,isDraft | ConvertFrom-Json
           $asset = $release.assets | Where-Object name -eq $file
@@ -44,7 +44,7 @@ jobs:
         run: |
           $exe = Get-ChildItem dist/*-compact.exe
           $original = Get-ChildItem canonical/*.exe
-          $restored = Join-Path $env:LOCALAPPDATA "PiuLink/Installers/$($original.Name)"
+          $restored = Join-Path $env:LOCALAPPDATA "VVRemote/Installers/$($original.Name)"
           if (Test-Path $restored) { throw 'Expected an empty installer cache' }
           New-NetFirewallRule -DisplayName 'PiuLink compact offline test' -Direction Outbound -Action Block -Program $exe.FullName | Out-Null
           $p = Start-Process $exe.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
@@ -53,29 +53,29 @@ jobs:
           New-NetFirewallRule -DisplayName 'PiuLink suite offline test' -Direction Outbound -Action Block -Program $restored | Out-Null
           $p = Start-Process $restored -ArgumentList '/install','/quiet','/norestart' -Wait -PassThru
           if ($p.ExitCode -notin 0,3010) { throw "Fresh install failed: $($p.ExitCode)" }
-          $root = Join-Path $env:ProgramFiles 'ATIPiu Labs'
-          $hostDir = "$root/PiuLink Host"
+          $root = Join-Path $env:ProgramFiles 'VVRemote'
+          $hostDir = "$root/VVRemote Host"
           $engine = "$hostDir/engine"
-          $clientDir = "$root/PiuLink Client"
+          $clientDir = "$root/VVRemote Client"
           $requiredFiles = @(
-            "$hostDir/PiuLink.Host.exe",
-            "$hostDir/piulink-host.exe",
+            "$hostDir/vvyc-host.exe",
+            "$hostDir/vvyc-host-cli.exe",
             "$hostDir/piulink-web-host.exe",
             "$engine/piulink-stream-service.exe",
             "$engine/piulink-stream-host.exe",
             "$engine/codecs/piulink-dxgi-sdr.exe",
-            "$clientDir/PiuLink.Client.Rust.exe",
-            "$clientDir/PiuLink-Stream-Rust.exe"
+            "$clientDir/vvyc.exe",
+            "$clientDir/vvyc-stream.exe"
           )
           foreach ($req in $requiredFiles) {
             if (!(Test-Path $req)) { throw "Installed pure-Rust component missing: $req" }
           }
-          $service = Get-CimInstance Win32_Service -Filter "Name='PiuLinkRustStream'"
+          $service = Get-CimInstance Win32_Service -Filter "Name='VVRemoteStream'"
           $serviceExe = Join-Path $engine 'piulink-stream-service.exe'
           if (!$service -or $service.PathName.Trim('"') -ne [IO.Path]::GetFullPath($serviceExe)) {
             throw 'Incorrect pure-Rust engine service registration'
           }
-          $suite = Get-ItemProperty 'HKLM:/Software/Microsoft/Windows/CurrentVersion/Uninstall/*','HKLM:/Software/Wow6432Node/Microsoft/Windows/CurrentVersion/Uninstall/*' -ErrorAction SilentlyContinue | Where-Object DisplayName -eq 'PiuLink Windows'
+          $suite = Get-ItemProperty 'HKLM:/Software/Microsoft/Windows/CurrentVersion/Uninstall/*','HKLM:/Software/Wow6432Node/Microsoft/Windows/CurrentVersion/Uninstall/*' -ErrorAction SilentlyContinue | Where-Object DisplayName -eq 'VV远程'
           if ($suite.DisplayVersion -ne $env:SUITE_VERSION) { throw 'Wrong suite registration' }
           "$((Get-FileHash $exe).Hash.ToLowerInvariant())  $($exe.Name)" | Set-Content -Encoding utf8NoBOM dist/SHA256SUMS-compact.txt
           "Fresh download: $($exe.Length) bytes. Canonical installer: $($original.Length) bytes." >> $env:GITHUB_STEP_SUMMARY

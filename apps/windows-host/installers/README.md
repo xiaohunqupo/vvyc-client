@@ -2,7 +2,7 @@
 
 ## Streaming engine policy
 
-PiuLink Host now ships its own Rust streaming engine (`piulink-stream-host.exe`) instead of bundling an external Sunshine MSI.
+VVRemote Host now ships its own Rust streaming engine (`piulink-stream-host.exe`) instead of bundling an external Sunshine MSI.
 
 ## Safety requirements
 
@@ -18,10 +18,10 @@ The Host must download to a private temporary directory, verify hash and Authent
 
 ## Build the internal PiuLink MSI
 
-`PiuLink.Host.Setup` uses WiX Toolset 6 to publish a self-contained Windows x64 Host and package it per-machine.
+`VVRemote.Host.Setup` uses WiX Toolset 6 to publish a self-contained Windows x64 Host and package it per-machine.
 
 ```powershell
-dotnet build .\installers\PiuLink.Host.Setup\PiuLink.Host.Setup.wixproj -c Release
+dotnet build .\installers\VVRemote.Host.Setup\VVRemote.Host.Setup.wixproj -c Release
 ```
 
-The resulting unsigned internal installer is under `installers\PiuLink.Host.Setup\bin\x64\Release`. Public distribution remains blocked until PiuLink's MSI and every PE file meet Microsoft Store signing requirements.
+The resulting unsigned internal installer is under `installers\VVRemote.Host.Setup\bin\x64\Release`. Public distribution remains blocked until PiuLink's MSI and every PE file meet Microsoft Store signing requirements.

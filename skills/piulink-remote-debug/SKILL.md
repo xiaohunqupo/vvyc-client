@@ -1,11 +1,11 @@
 ---
 name: piulink-remote-debug
-description: Remote Windows host debugging playbook using PiuLink-RemoteAssist and assist/mc-shell.js. Trigger when diagnosing or fixing a remote Windows host's PiuLink Host/Client issues, P2P hole-punching, firewall rules, Windows services, or identity/pairing errors with live user consent.
+description: Remote Windows host debugging playbook using PiuLink-RemoteAssist and assist/mc-shell.js. Trigger when diagnosing or fixing a remote Windows host's VVRemote Host/Client issues, P2P hole-punching, firewall rules, Windows services, or identity/pairing errors with live user consent.
 ---
 
 # PiuLink Remote Windows Host Debugging Playbook
 
-Use this skill whenever you need to inspect, diagnose, or apply minimal fixes on a **remote Windows host** (e.g. PiuLink Host/Client connection failures, P2P hole-punching, firewall/port/service issues, or identity/pairing errors) via `PiuLink-RemoteAssist` and `assist/mc-shell.js`.
+Use this skill whenever you need to inspect, diagnose, or apply minimal fixes on a **remote Windows host** (e.g. VVRemote Host/Client connection failures, P2P hole-punching, firewall/port/service issues, or identity/pairing errors) via `PiuLink-RemoteAssist` and `assist/mc-shell.js`.
 
 ## Safety & Privacy Practices
 
@@ -22,17 +22,17 @@ Use this skill whenever you need to inspect, diagnose, or apply minimal fixes on
 
 ## Step 0 — Fast Preflight & Device Discovery (Single Command)
 
-Use the **native + MeshCentral** script in `piulink-support` (`C:\Users\15227\Documents\Codex\piulink-support\assist\mc-shell.js`). It supports both native `rust-*` devices (via `PIULINK_ASSIST_KEY`, decrypted in-memory from `%LOCALAPPDATA%\PiuLinkAssist\operator.dpapi`) and MeshCentral devices (via User env `PIULINK_MC_PASS_FILE`).
+Use the **native + MeshCentral** script in `piulink-support` (`C:\Users\15227\Documents\Codex\piulink-support\assist\mc-shell.js`). It supports both native `rust-*` devices (via `PIULINK_ASSIST_KEY`, decrypted in-memory from `%LOCALAPPDATA%\VVRemoteAssist\operator.dpapi`) and MeshCentral devices (via User env `PIULINK_MC_PASS_FILE`).
 
 Run this **one** command first to list online devices and check port `18923` daemon state:
 
 ```powershell
 $mcScript = "C:\Users\15227\Documents\Codex\piulink-support\assist\mc-shell.js"
-$env:NODE_PATH = "C:\Users\15227\Documents\Codex\PiuLink\assist\node_modules"
+$env:NODE_PATH = "C:\Users\15227\Documents\Codex\VVRemote\\assist\node_modules"
 if (-not $env:PIULINK_MC_PASS_FILE) {
   $env:PIULINK_MC_PASS_FILE = [Environment]::GetEnvironmentVariable("PIULINK_MC_PASS_FILE", "User")
 }
-$dpapiPath = "$env:LOCALAPPDATA\PiuLinkAssist\operator.dpapi"
+$dpapiPath = "$env:LOCALAPPDATA\VVRemoteAssist\operator.dpapi"
 if (Test-Path $dpapiPath) {
   $sec = Get-Content $dpapiPath | ConvertTo-SecureString
   $env:PIULINK_ASSIST_KEY = [Net.NetworkCredential]::new('', $sec).Password
@@ -51,7 +51,7 @@ $portListener = Get-NetTCPConnection -LocalPort 18923 -State Listen -ErrorAction
 
 - **Fail fast if missing credentials**: If `PIULINK_MC_PASS_FILE` is empty or missing, stop immediately and ask the user. **Do NOT** waste turns searching the disk, `cmdkey /list`, `.ssh`, `Keys\PiuLink`, or `piulink-host status`.
 - **Do NOT reuse a stale daemon**: If `port18923Pid` is non-null but `hasDaemonToken` is `False`, that daemon cannot be reused via `mc-shell.js exec`. Start the new daemon on another port (`--port 18924`) or confirm with the user before stopping the old PID.
-- **Note on `PiuLink\assist\mc-shell.js`**: The older copy in `C:\Users\15227\Documents\Codex\PiuLink\assist\mc-shell.js` only supports MeshCentral and will NOT list native `rust-*` devices. Always prefer `piulink-support\assist\mc-shell.js` with `NODE_PATH` pointing to `C:\Users\15227\Documents\Codex\PiuLink\assist\node_modules`.
+- **Note on `PiuLink\assist\mc-shell.js`**: The older copy in `C:\Users\15227\Documents\Codex\VVRemote\\assist\mc-shell.js` only supports MeshCentral and will NOT list native `rust-*` devices. Always prefer `piulink-support\assist\mc-shell.js` with `NODE_PATH` pointing to `C:\Users\15227\Documents\Codex\VVRemote\\assist\node_modules`.
 
 ---
 
@@ -129,11 +129,11 @@ node assist/mc-shell.js exec "Get-NetUDPEndpoint -ErrorAction SilentlyContinue |
 
 ```powershell
 # Host health, status, and P2P tunnel diagnostics
-node assist/mc-shell.js exec "& `"`$env:ProgramFiles\ATIPiu Labs\PiuLink Host\piulink-host.exe`" doctor --json"
-node assist/mc-shell.js exec "& `"`$env:ProgramFiles\ATIPiu Labs\PiuLink Host\piulink-host.exe`" status --json"
+node assist/mc-shell.js exec "& `"`$env:ProgramFiles\VVRemote\VVRemote Host\vvyc-host-cli.exe`" doctor --json"
+node assist/mc-shell.js exec "& `"`$env:ProgramFiles\VVRemote\VVRemote Host\vvyc-host-cli.exe`" status --json"
 
 # Client/tunnel diagnostics (when P2P hole-punching or direct connection fails)
-node assist/mc-shell.js exec "& `"`$env:ProgramFiles\ATIPiu Labs\PiuLink Client\piulink.exe`" tunnel --json"
+node assist/mc-shell.js exec "& `"`$env:ProgramFiles\VVRemote\Client\vvyc-cli.exe`" tunnel --json"
 ```
 
 ### 3.3 Logs & Windows Event Viewer (ERROR / WARN Only)
@@ -154,10 +154,10 @@ Once the root cause is confirmed:
 
 1. **Back up config files before any edit** (especially `device-access.json` and `host-prefs.json`):
    ```powershell
-   node assist/mc-shell.js exec "Copy-Item `"`$env:ProgramData\ATIPiu Labs\PiuLink Host\device-access.json`" `"`$env:ProgramData\ATIPiu Labs\PiuLink Host\device-access.json.bak.`$(Get-Date -Format yyyyMMddHHmmss)`" -ErrorAction SilentlyContinue"
-   node assist/mc-shell.js exec "Copy-Item `"`$env:ProgramData\ATIPiu Labs\PiuLink Host\host-prefs.json`" `"`$env:ProgramData\ATIPiu Labs\PiuLink Host\host-prefs.json.bak.`$(Get-Date -Format yyyyMMddHHmmss)`" -ErrorAction SilentlyContinue"
+   node assist/mc-shell.js exec "Copy-Item `"`$env:ProgramData\VVRemote\VVRemote Host\device-access.json`" `"`$env:ProgramData\VVRemote\VVRemote Host\device-access.json.bak.`$(Get-Date -Format yyyyMMddHHmmss)`" -ErrorAction SilentlyContinue"
+   node assist/mc-shell.js exec "Copy-Item `"`$env:ProgramData\VVRemote\VVRemote Host\host-prefs.json`" `"`$env:ProgramData\VVRemote\VVRemote Host\host-prefs.json.bak.`$(Get-Date -Format yyyyMMddHHmmss)`" -ErrorAction SilentlyContinue"
    ```
-2. **Apply the minimal fix** (e.g. add missing firewall rule, restart `PiuLinkRustStream` / host service, update a single key in JSON while preserving all other entries, or replace a single binary).
+2. **Apply the minimal fix** (e.g. add missing firewall rule, restart `VVRemoteStream` / host service, update a single key in JSON while preserving all other entries, or replace a single binary).
 3. **Verify live immediately**:
    - Re-run `Get-Service *piu*`, `piulink-host status --json`, `piulink-host doctor --json`, or `piulink tunnel --json`.
    - Confirm the target listener/port or P2P state is healthy and no new `ERROR` lines appear in `stream-host.log`.

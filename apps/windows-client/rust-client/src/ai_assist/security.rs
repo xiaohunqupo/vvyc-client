@@ -479,7 +479,7 @@ mod tests {
 
     #[test]
     fn rejects_unsafe_single_line_commands() {
-        assert!(validate_single_line_command("piulink-host.exe status").is_ok());
+        assert!(validate_single_line_command("vvyc-host-cli.exe status").is_ok());
         assert!(validate_single_line_command("Get-Content log.txt -Encoding UTF8").is_ok());
         assert!(validate_single_line_command("").is_err());
         assert!(validate_single_line_command("echo 1\necho 2").is_err());

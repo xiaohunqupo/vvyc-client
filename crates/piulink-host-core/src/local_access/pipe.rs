@@ -592,7 +592,7 @@ impl LocalAccessServer {
     }
 }
 
-/// Synchronous named pipe client for `piulink-host.exe` CLI and `PiuLink.Host.exe --exit`.
+/// Synchronous named pipe client for `vvyc-host-cli.exe` CLI and `vvyc-host.exe --exit`.
 #[cfg(windows)]
 pub struct LocalAccessClient;
 

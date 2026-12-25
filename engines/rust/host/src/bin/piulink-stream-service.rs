@@ -45,6 +45,9 @@ use windows_sys::Win32::{
 };
 
 #[cfg(windows)]
+#[path = "../product.rs"]
+mod product;
+#[cfg(windows)]
 #[path = "../owned_vdd_broker.rs"]
 mod owned_vdd_broker;
 #[cfg(windows)]
@@ -170,7 +173,7 @@ fn init_crash_log() {
     let program_data = std::env::var_os("ProgramData")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"));
-    let dir = program_data.join("PiuLink");
+    let dir = program_data.join("VVRemote");
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
@@ -411,7 +414,7 @@ fn prelogin_profile_record_path() -> std::path::PathBuf {
     let program_data = std::env::var_os("ProgramData")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"));
-    program_data.join("PiuLink").join("prelogin-profile.txt")
+    program_data.join("VVRemote").join("prelogin-profile.txt")
 }
 
 #[cfg(windows)]
@@ -461,7 +464,7 @@ fn load_prelogin_local_app_data() -> Option<(std::path::PathBuf, Option<String>)
         None => (trimmed, None),
     };
     let path = std::path::PathBuf::from(path);
-    (path.is_absolute() && path.join("PiuLink").join("RustHost").is_dir()).then_some((path, owner))
+    (path.is_absolute() && path.join("VVRemote").join("RustHost").is_dir()).then_some((path, owner))
 }
 
 #[cfg(windows)]
@@ -536,8 +539,8 @@ fn open_stream_host_log(local_app_data: &OsStr, token: &OwnedHandle) -> Option<s
     };
     let base = std::path::PathBuf::from(local_app_data);
     let dir = base
-        .join("ATIPiu Labs")
-        .join("PiuLink Host")
+        .join("VVRemote")
+        .join("VVRemote Host")
         .join("logs");
     if any_reparse_point_in_chain(&base, &dir) {
         eprintln!("Service: refusing to use reparse point in stream-host log dir {}", dir.display());
@@ -595,7 +598,7 @@ fn open_prelogin_stream_host_log() -> Option<std::fs::File> {
     let base = std::env::var_os("ProgramData")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"));
-    let dir = base.join("PiuLink").join("logs");
+    let dir = base.join("VVRemote").join("logs");
     if any_reparse_point_in_chain(&base, &dir) {
         eprintln!("Service: refusing to use reparse point in prelogin log dir {}", dir.display());
         return None;
@@ -684,7 +687,7 @@ fn launch_in_session_ex(
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("PIULINK_PROFILE_LOCALAPPDATA"));
         // Never open/rotate logs inside user-writable %LOCALAPPDATA% when running as pre-login SYSTEM;
-        // redirect pre-login worker output to SYSTEM-owned %ProgramData%\PiuLink\logs\prelogin-host.log.
+        // redirect pre-login worker output to SYSTEM-owned %ProgramData%\VVRemote\\logs\prelogin-host.log.
         let log_file = if redirect_stream_host && is_prelogin_override {
             open_prelogin_stream_host_log()
         } else if redirect_stream_host {
@@ -1056,7 +1059,7 @@ fn is_host_tray_running_in_session(session: u32) -> Option<bool> {
                 len += 1;
             }
             let name = String::from_utf16_lossy(std::slice::from_raw_parts(info.pProcessName, len));
-            if name.eq_ignore_ascii_case("PiuLink.Host.exe") {
+            if name.eq_ignore_ascii_case("vvyc-host.exe") {
                 found = true;
                 break;
             }
@@ -1075,7 +1078,7 @@ fn format_worker_exit_log(
 ) -> String {
     if exit_code == Some(EXIT_ALREADY_RUNNING) {
         format!(
-            "Service: worker(session={session}) exited — 检测到旧实例占用单实例锁（exit code 2），请检查残留 PiuLink.Host / piulink-stream-host 进程或执行 --exit (failure={failures}, retrying in {} s)",
+            "Service: worker(session={session}) exited — 检测到旧实例占用单实例锁（exit code 2），请检查残留 vvyc-host / piulink-stream-host 进程或执行 --exit (failure={failures}, retrying in {} s)",
             delay.as_secs()
         )
     } else {
@@ -1560,7 +1563,7 @@ impl Worker {
     ) -> Option<Child> {
         let service = std::env::current_exe().ok()?;
         let install_root = service.parent().and_then(Path::parent)?;
-        let host_ui = install_root.join("PiuLink.Host.exe");
+        let host_ui = install_root.join("vvyc-host.exe");
         if !host_ui.is_file() {
             return None;
         }
@@ -1672,7 +1675,7 @@ impl Worker {
             return false;
         };
         let prefs_path = std::path::PathBuf::from(local_app_data)
-            .join("PiuLink")
+            .join("VVRemote")
             .join("RustHost")
             .join("host-prefs.json");
         let Ok(raw) = std::fs::read_to_string(&prefs_path) else {
@@ -1694,7 +1697,7 @@ impl Worker {
             .and_then(Path::parent)
             .ok_or(io::ErrorKind::NotFound)?;
         // The UI runs with the signed-in user's token and owns its own lifetime.
-        let executable = install_root.join("PiuLink.Host.exe");
+        let executable = install_root.join("vvyc-host.exe");
         launch_in_session(token, &executable, "--sign-in", 0)?;
         Ok(())
     }
@@ -1841,7 +1844,7 @@ impl Worker {
             {
                 if bridge_exit_code == Some(EXIT_ALREADY_RUNNING) {
                     eprintln!(
-                        "PiuLink service: pre-login bridge exited — 检测到旧实例占用单实例锁（exit code 2），请检查残留 PiuLink.Host / piulink-stream-host 进程或执行 --exit (failure {}/{MAX_PRELOGIN_BRIDGE_FAILURES}); scheduling restart in {} s",
+                        "PiuLink service: pre-login bridge exited — 检测到旧实例占用单实例锁（exit code 2），请检查残留 vvyc-host / piulink-stream-host 进程或执行 --exit (failure {}/{MAX_PRELOGIN_BRIDGE_FAILURES}); scheduling restart in {} s",
                         self.prelogin_bridge_state.failures,
                         delay.as_secs()
                     );
@@ -1966,7 +1969,7 @@ unsafe extern "system" fn control(
 }
 #[cfg(windows)]
 unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
-    let name = wide(OsStr::new("PiuLinkRustStream"));
+    let name = wide(OsStr::new("VVRemoteStream"));
     let handle = unsafe { RegisterServiceCtrlHandlerExW(name.as_ptr(), Some(control), null_mut()) };
     if handle.is_null() {
         return;
@@ -2183,7 +2186,7 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
                                 match tray_watchdog.record_failure(now) {
                                     Some(delay) => {
                                         eprintln!(
-                                            "Service: PiuLink.Host.exe not running in session {} — relaunching (attempt={}, next backoff={}s)",
+                                            "Service: vvyc-host.exe not running in session {} — relaunching (attempt={}, next backoff={}s)",
                                             active.session,
                                             tray_watchdog.failures,
                                             delay.as_secs()
@@ -2198,7 +2201,7 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
                                     None => {
                                         tray_circuit_logged = true;
                                         eprintln!(
-                                            "Service: PiuLink.Host.exe watchdog circuit breaker tripped after {} restarts in session {}",
+                                            "Service: vvyc-host.exe watchdog circuit breaker tripped after {} restarts in session {}",
                                             tray_watchdog.failures, active.session
                                         );
                                     }
@@ -2243,7 +2246,7 @@ fn main() -> io::Result<()> {
             .any(|arg| arg == "--allow-single-active-wts"),
         Ordering::Release,
     );
-    let mut name = wide(OsStr::new("PiuLinkRustStream"));
+    let mut name = wide(OsStr::new("VVRemoteStream"));
     let table = [
         SERVICE_TABLE_ENTRYW {
             lpServiceName: name.as_mut_ptr(),
@@ -2373,7 +2376,7 @@ mod tests {
     #[test]
     fn prelogin_profile_write_deduplicates_unchanged_content() {
         let dir = tempfile::tempdir().unwrap();
-        let record = dir.path().join("PiuLink").join("prelogin-profile.txt");
+        let record = dir.path().join("VVRemote").join("prelogin-profile.txt");
         let first = "S-1-5-21-1\nC:\\Users\\Alice\\AppData\\Local";
         let second = "S-1-5-21-2\nC:\\Users\\Bob\\AppData\\Local";
         assert!(write_prelogin_profile_if_changed(&record, first).unwrap());
@@ -2434,7 +2437,7 @@ mod tests {
 
         let msg = format_worker_exit_log(1, Some(EXIT_ALREADY_RUNNING), 1, Duration::from_secs(30));
         assert!(msg.contains("检测到旧实例占用单实例锁（exit code 2）"));
-        assert!(msg.contains("PiuLink.Host / piulink-stream-host"));
+        assert!(msg.contains("vvyc-host / piulink-stream-host"));
         assert!(msg.contains("--exit"));
 
         let other = format_worker_exit_log(1, Some(1), 1, Duration::from_secs(5));

@@ -37,13 +37,13 @@ fn installed_host_dirs() -> Vec<PathBuf> {
     }
     for key in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
         if let Some(base) = std::env::var_os(key) {
-            dirs.push(PathBuf::from(base).join("ATIPiu Labs").join("PiuLink Host"));
+            dirs.push(PathBuf::from(base).join("VVRemote").join("VVRemote Host"));
         }
     }
     dirs
 }
 
-const PIPE: &str = r"\\.\pipe\ATIPiuLabs.PiuLink.Host.LocalAccess.v1";
+const PIPE: &str = r"\\.\pipe\VVRemote.Host.LocalAccess.v1";
 const LIMIT: usize = 16384;
 const DEVICE_LIMIT: usize = 96 * 1024;
 const MAX_DEVICES: usize = 128;
@@ -57,7 +57,7 @@ pub(super) struct Target {
 impl Target {
     fn from_host_dir(host_dir: PathBuf) -> Self {
         Self {
-            host_exe: host_dir.join("PiuLink.Host.exe"),
+            host_exe: host_dir.join("vvyc-host.exe"),
             engine_exe: host_dir.join("engine").join("piulink-stream-host.exe"),
         }
     }
@@ -66,7 +66,7 @@ impl Target {
         let sibling = executable
             .parent()
             .and_then(Path::parent)
-            .map(|root| Self::from_host_dir(root.join("PiuLink Host")));
+            .map(|root| Self::from_host_dir(root.join("VVRemote Host")));
         if sibling.as_ref().is_some_and(Self::is_installed) {
             return sibling;
         }
@@ -902,13 +902,13 @@ mod tests {
     #[test]
     fn beside_prefers_the_sibling_host_install() {
         let root = std::env::temp_dir().join(format!("piulink-host-beside-{}", uuid::Uuid::new_v4()));
-        let client_dir = root.join("PiuLink Client");
-        let host_dir = root.join("PiuLink Host");
+        let client_dir = root.join("VVRemote Client");
+        let host_dir = root.join("VVRemote Host");
         std::fs::create_dir_all(&client_dir).unwrap();
         std::fs::create_dir_all(&host_dir).unwrap();
-        let host = host_dir.join("PiuLink.Host.exe");
+        let host = host_dir.join("vvyc-host.exe");
         std::fs::write(&host, b"host").unwrap();
-        let target = Target::beside(&client_dir.join("PiuLink.Client.Rust.exe")).unwrap();
+        let target = Target::beside(&client_dir.join("vvyc.exe")).unwrap();
         assert!(target.is_installed());
         assert!(same_path(target.host_exe(), &host));
         let _ = std::fs::remove_dir_all(root);

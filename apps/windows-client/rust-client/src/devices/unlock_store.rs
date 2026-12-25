@@ -33,8 +33,8 @@ impl UnlockStore {
             .ok_or("无法找到 Windows 本地应用数据目录。")?;
         Ok(Self {
             directory: PathBuf::from(local)
-                .join("ATIPiu Labs")
-                .join("PiuLink Client")
+                .join("VVRemote")
+                .join("Client")
                 .join("unlock"),
         })
     }

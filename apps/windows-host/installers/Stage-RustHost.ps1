@@ -16,7 +16,7 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\..')).Path
 
 if (-not $OutputDir) {
-    $OutputDir = Join-Path $PSScriptRoot 'staging\PiuLink.Host.Rust'
+    $OutputDir = Join-Path $PSScriptRoot 'staging\VVRemote.Host.Rust'
 }
 $OutputDir = [System.IO.Path]::GetFullPath($OutputDir)
 
@@ -30,9 +30,9 @@ if (-not $TargetDir) {
 $TargetDir = [System.IO.Path]::GetFullPath($TargetDir)
 
 $hostBinaryMap = @(
-    [ordered]@{ Source = 'piulink-host-app.exe';       Staged = 'PiuLink.Host.exe';           Role = 'host-app' }
-    [ordered]@{ Source = 'piulink-host.exe';           Staged = 'piulink-host.exe';           Role = 'host-cli' }
-    [ordered]@{ Source = 'piulink-share-target.exe';   Staged = 'PiuLink.ShareTarget.exe';    Role = 'share-target' }
+    [ordered]@{ Source = 'piulink-host-app.exe';       Staged = 'vvyc-host.exe';           Role = 'host-app' }
+    [ordered]@{ Source = 'piulink-host.exe';           Staged = 'vvyc-host-cli.exe';           Role = 'host-cli' }
+    [ordered]@{ Source = 'piulink-share-target.exe';   Staged = 'vvyc-share-target.exe';    Role = 'share-target' }
     [ordered]@{ Source = 'piulink-restore-bundle.exe'; Staged = 'piulink-restore-bundle.exe'; Role = 'restore-bundle' }
     [ordered]@{ Source = 'piulink-stream-host.exe';    Staged = 'piulink-stream-host.exe';    Role = 'stream-host' }
     [ordered]@{ Source = 'piulink-stream-service.exe'; Staged = 'piulink-stream-service.exe'; Role = 'stream-service' }
@@ -267,7 +267,7 @@ Assert-ZeroDotNetRuntime -RootPath $OutputDir
 $manifestPath = Join-Path $OutputDir 'manifest.json'
 $manifestObj = [ordered]@{
     schemaVersion         = 1
-    product               = 'PiuLink.Host.Rust'
+    product               = 'VVRemote.Host.Rust'
     runtime               = 'pure-rust'
     profile               = $Profile
     dotnetRuntimeDllCount = 0

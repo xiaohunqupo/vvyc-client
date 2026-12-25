@@ -40,11 +40,16 @@ pub(crate) fn edit_key_mappings() -> Result<(), String> {
 impl Player {
     pub fn find() -> Result<Self, String> {
         let executable = env::current_exe().map_err(|_| "无法定位当前客户端。")?;
-        let player = executable.with_file_name("PiuLink-Stream-Rust.exe");
+        let player = executable.with_file_name("vvyc-stream.exe");
         if player.is_file() {
             Ok(Self(player))
         } else {
-            Err("找不到整合端播放器。请修复 PiuLink 安装。".into())
+            let fallback = executable.with_file_name("piulink-stream-rust.exe");
+            if fallback.is_file() {
+                Ok(Self(fallback))
+            } else {
+                Err("找不到整合端播放器。请修复 VV远程 安装。".into())
+            }
         }
     }
 
@@ -150,8 +155,8 @@ pub(super) struct Session {
 fn open_player_stderr_log() -> Option<std::fs::File> {
     let base = env::var_os("LOCALAPPDATA")?;
     let dir = PathBuf::from(base)
-        .join("ATIPiu Labs")
-        .join("PiuLink Client")
+        .join("VVRemote")
+        .join("Client")
         .join("logs");
     let _ = fs::create_dir_all(&dir);
     let path = dir.join("player-stderr.log");

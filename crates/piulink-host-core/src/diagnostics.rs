@@ -177,7 +177,7 @@ impl HostDiagnosticsService {
 
     pub fn format_report(snapshot: &HostSnapshot) -> String {
         let mut out = String::new();
-        out.push_str(&format!("PiuLink Host Diagnostics ({})\n", snapshot.checked_at));
+        out.push_str(&format!("VVRemote Host Diagnostics ({})\n", snapshot.checked_at));
         out.push_str(&format!(
             "Device: {} | OS: {} | Arch: {}\n",
             snapshot.device_name, snapshot.windows_version, snapshot.architecture
@@ -911,8 +911,8 @@ fn find_streaming_engine_binary() -> Option<std::path::PathBuf> {
     if let Ok(program_files) = std::env::var("ProgramFiles") {
         roots.push(
             std::path::PathBuf::from(program_files)
-                .join("ATIPiu Labs")
-                .join("PiuLink Host")
+                .join("VVRemote")
+                .join("VVRemote Host")
                 .join("engine"),
         );
     }
@@ -1051,8 +1051,8 @@ fn evaluate_firewall_health(summary: &FirewallProbeSummary, has_companion_exe: b
         return ComponentHealth::new(
             "Windows Firewall",
             ComponentState::NeedsAttention,
-            "Missing inbound allow rule for PiuLink Host (TCP 48011)",
-            Some("Display discovery / pairing uses TCP 48011; allow PiuLink.Host.exe on active network profile.".to_string()),
+            "Missing inbound allow rule for VVRemote Host (TCP 48011)",
+            Some("Display discovery / pairing uses TCP 48011; allow vvyc-host.exe on active network profile.".to_string()),
         )
         .with_code("FIREWALL_MISSING_48011");
     }
@@ -1072,18 +1072,18 @@ fn find_host_companion_binary() -> Option<std::path::PathBuf> {
         if exe
             .file_name()
             .and_then(|n| n.to_str())
-            .is_some_and(|n| n.eq_ignore_ascii_case("PiuLink.Host.exe"))
+            .is_some_and(|n| n.eq_ignore_ascii_case("vvyc-host.exe"))
         {
             return Some(exe);
         }
         if let Some(dir) = exe.parent() {
-            let sibling = dir.join("PiuLink.Host.exe");
+            let sibling = dir.join("vvyc-host.exe");
             if sibling.is_file() {
                 return Some(sibling);
             }
         }
     }
-    let default = std::path::PathBuf::from(r"C:\Program Files\ATIPiu Labs\PiuLink Host\PiuLink.Host.exe");
+    let default = std::path::PathBuf::from(r"C:\Program Files\VVRemote\VVRemote Host\vvyc-host.exe");
     default.is_file().then_some(default)
 }
 

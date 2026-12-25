@@ -5,11 +5,11 @@ pub fn default_history_directory() -> PathBuf {
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
         if !local.trim().is_empty() {
             return PathBuf::from(local)
-                .join("PiuLink")
+                .join("VVRemote")
                 .join("TerminalHistory");
         }
     }
-    PathBuf::from(".").join("PiuLink").join("TerminalHistory")
+    PathBuf::from(".").join("VVRemote").join("TerminalHistory")
 }
 
 pub fn find_executable_on_path(file_name: &str) -> Option<PathBuf> {

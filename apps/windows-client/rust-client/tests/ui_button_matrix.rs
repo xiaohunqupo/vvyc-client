@@ -122,11 +122,11 @@ fn cli_help_hosts_probe_diagnose_wake_and_invalid_args_matrix() {
         assert_eq!(out.status.code(), Some(0), "args={args:?}");
         assert!(out.stderr.is_empty(), "args={args:?}");
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(stdout.contains("PiuLink Client CLI for Windows"));
-        assert!(stdout.contains("piulink hosts"));
-        assert!(stdout.contains("piulink probe"));
-        assert!(stdout.contains("piulink diagnose"));
-        assert!(stdout.contains("piulink wake"));
+        assert!(stdout.contains("vvyc Client CLI for Windows"));
+        assert!(stdout.contains("vvyc-cli hosts"));
+        assert!(stdout.contains("vvyc-cli probe"));
+        assert!(stdout.contains("vvyc-cli diagnose"));
+        assert!(stdout.contains("vvyc-cli wake"));
     }
 
     // 2. Empty hosts (plain & json)

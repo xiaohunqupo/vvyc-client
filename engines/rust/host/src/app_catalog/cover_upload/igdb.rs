@@ -110,7 +110,7 @@ pub(super) fn fetch(path: ImagePath<'_>) -> Option<Vec<u8>> {
     let path: Vec<_> = path.as_str().encode_utf16().chain(Some(0)).collect();
     unsafe {
         let session = Internet::open(WinHttpOpen(
-            windows_sys::w!("PiuLink Host"),
+            windows_sys::w!("VVRemote Host"),
             WINHTTP_ACCESS_TYPE_NO_PROXY,
             null(),
             null(),

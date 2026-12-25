@@ -232,6 +232,7 @@ mod vigembus_status;
 #[cfg(windows)]
 mod wasapi;
 
+mod product;
 mod app;
 
 #[cfg(not(target_os = "macos"))]

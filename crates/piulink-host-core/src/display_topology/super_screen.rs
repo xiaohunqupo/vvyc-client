@@ -448,7 +448,7 @@ pub fn teardown_virtual_display_with_primary(
                 .filter(|v| !v.is_empty())
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"));
-            let _ = std::fs::remove_file(base.join("PiuLink").join("owned-vdd-lease.marker"));
+            let _ = std::fs::remove_file(base.join("VVRemote").join("owned-vdd-lease.marker"));
         }
         cleared
     }

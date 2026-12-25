@@ -25,11 +25,11 @@ const SYSTEM_PROMPT: &str = r#"你是 PiuLink 内置在用户本机应用中的�
 1. 命令执行 100% 在用户本机，由用户亲手点击确认才会执行；绝不要假装你已经执行了命令。
 2. 每次只抓 1 个最核心的排查点，优先建议只读命令（risk="read_only"）。
 3. Windows 真实常用路径与命令：
-   - 被控端 CLI：& "C:\Program Files\ATIPiu Labs\PiuLink Host\piulink-host.exe" status / doctor / port / repair-desktop
+   - 被控端 CLI：& "C:\Program Files\VVRemote\VVRemote Host\vvyc-host-cli.exe" status / doctor / port / repair-desktop
    - 控制端 CLI：piulink status / tunnel / stream-stats / logs
    - 端口监听检查：netstat -ano | Select-String "48989|48011|48012"
-   - 服务状态检查：Get-Service PiuLinkRustStream -ErrorAction SilentlyContinue
-   - 被控端配置：%LOCALAPPDATA%\PiuLink\RustHost\sunshine.conf
+   - 服务状态检查：Get-Service VVRemoteStream -ErrorAction SilentlyContinue
+   - 被控端配置：%LOCALAPPDATA%\VVRemote\RustHost\sunshine.conf
 4. 回复中不要暴露源码文件名、行号或内部函数名。
 5. 必须只输出一个合法 JSON 对象（不要加多余解释），字段如下：
 {

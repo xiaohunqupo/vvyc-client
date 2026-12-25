@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://piulink.org/schemas/settings-v2.schema.json",
   "title": "PiuLink Unified Settings Schema v2",
-  "description": "Unified cross-platform configuration schema for PiuLink Client, Host, and Suite with strict per-controlled-host isolation (client.hosts[]), inheritable defaults (client.defaults), reusable input/layout presets (client.presets), multi-controller host policy isolation (host.clientPolicies[]), and external vault secret references.",
+  "description": "Unified cross-platform configuration schema for VVRemote Client, Host, and Suite with strict per-controlled-host isolation (client.hosts[]), inheritable defaults (client.defaults), reusable input/layout presets (client.presets), multi-controller host policy isolation (host.clientPolicies[]), and external vault secret references.",
   "type": "object",
   "required": ["schemaVersion", "revision"],
   "additionalProperties": false,
@@ -417,7 +417,7 @@
           "description": "Tier G-Host: Machine-wide Host configuration.",
           "additionalProperties": false,
           "properties": {
-            "hostName": { "type": "string", "default": "PiuLink Host" },
+            "hostName": { "type": "string", "default": "VVRemote Host" },
             "httpPort": { "type": "integer", "minimum": 1024, "maximum": 65514, "default": 48989 },
             "companionPort": { "type": "integer", "default": 48011 },
             "fileTransferPort": { "type": "integer", "default": 48012 },

@@ -1,40 +1,40 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
-  <Bundle Name="PiuLink Windows" Manufacturer="ATIPiu Labs" Version="$(var.SuiteVersion)"
-          UpgradeCode="{F64CE4C2-4931-47CE-91CA-4E3760AA1CA5}"
-          IconSourceFile="../../assets/brand/exports/windows/piulink-host.ico">
+  <Bundle Name="VV远程" Manufacturer="VVRemote" Version="$(var.SuiteVersion)"
+          UpgradeCode="{A7C4E2B1-6D90-4F38-9C15-2E8B7A4D6F01}"
+          IconSourceFile="../../assets/brand/exports/windows/vv-remote.ico">
     <BootstrapperApplication>
       <Payload SourceFile="$(var.ResumeDll)" bal:BAFunctions="yes" />
       <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense"
           LogoFile="../../assets/brand/exports/windows/desktop.png"
           LocalizationFile="$(var.SuiteLocalization)"
           LicenseUrl="https://github.com/ATIpiu/PiuLink-Community/blob/main/LICENSE.md"
-          LaunchTarget="[InstallFolder]\PiuLink Client\PiuLink.Client.Rust.exe" />
+          LaunchTarget="[InstallFolder]\VVRemote Client\vvyc.exe" />
     </BootstrapperApplication>
     <bal:Condition Condition="WixBundleInstalled OR (VersionNT64 AND WindowsBuildNumber &gt;= 17763)"
-                   Message="PiuLink 需要 64 位 Windows 10 版本 1809（内部版本 17763）或更高版本。" />
+                   Message="VV远程需要 64 位 Windows 10 版本 1809（内部版本 17763）或更高版本。" />
     <Variable Name="PiuLinkInstallHost" Type="numeric" Value="0" />
     <Variable Name="PiuLinkSuiteUsesRust" Type="numeric" Value="$(var.RustHost)" />
-    <Variable Name="InstallFolder" Type="formatted" Value="[ProgramFiles64Folder]ATIPiu Labs" bal:Overridable="yes" />
+    <Variable Name="InstallFolder" Type="formatted" Value="[ProgramFiles64Folder]VVRemote" bal:Overridable="yes" />
     <Chain>
       <?ifdef HostCacheId?>
-      <MsiPackage Id="Host" InstallCondition="PiuLinkInstallHost" Name="Host\PiuLink-Host.msi" SourceFile="$(var.HostMsi)" CacheId="$(var.HostCacheId)" Compressed="yes" Vital="yes">
-        <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]\PiuLink Host" />
+      <MsiPackage Id="Host" InstallCondition="PiuLinkInstallHost" Name="Host\VVRemote-Host.msi" SourceFile="$(var.HostMsi)" CacheId="$(var.HostCacheId)" Compressed="yes" Vital="yes">
+        <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]\VVRemote Host" />
         <MsiProperty Name="MSIDISABLERMRESTART" Value="1" />
         <MsiProperty Name="PIULINK_SUITE_INSTALL" Value="1" />
       </MsiPackage>
-      <MsiPackage Id="Client" Name="Client\PiuLink-Client.msi" SourceFile="$(var.ClientMsi)" CacheId="$(var.ClientCacheId)" Compressed="yes" Vital="yes">
-        <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]\PiuLink Client" />
+      <MsiPackage Id="Client" Name="Client\vvyc-client.msi" SourceFile="$(var.ClientMsi)" CacheId="$(var.ClientCacheId)" Compressed="yes" Vital="yes">
+        <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]\VVRemote Client" />
         <MsiProperty Name="MSIDISABLERMRESTART" Value="1" />
       </MsiPackage>
       <?else?>
       <MsiPackage Id="Host" InstallCondition="PiuLinkInstallHost" SourceFile="$(var.HostMsi)" Compressed="yes" Vital="yes">
-        <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]\PiuLink Host" />
+        <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]\VVRemote Host" />
         <MsiProperty Name="MSIDISABLERMRESTART" Value="1" />
         <MsiProperty Name="PIULINK_SUITE_INSTALL" Value="1" />
       </MsiPackage>
       <MsiPackage Id="Client" SourceFile="$(var.ClientMsi)" Compressed="yes" Vital="yes">
-        <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]\PiuLink Client" />
+        <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]\VVRemote Client" />
         <MsiProperty Name="MSIDISABLERMRESTART" Value="1" />
       </MsiPackage>
       <?endif?>

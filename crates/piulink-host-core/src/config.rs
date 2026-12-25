@@ -74,13 +74,13 @@ pub fn default_file_inbox() -> String {
         if !profile.is_empty() {
             return PathBuf::from(profile)
                 .join("Downloads")
-                .join("PiuLink")
+                .join("VVRemote")
                 .to_string_lossy()
                 .to_string();
         }
     }
     local_data_dir()
-        .join("PiuLink")
+        .join("VVRemote")
         .join("Inbox")
         .to_string_lossy()
         .to_string()
@@ -93,7 +93,7 @@ pub struct HostConfig {
 
 impl Default for HostConfig {
     fn default() -> Self {
-        Self::new(local_data_dir().join("PiuLink").join("RustHost"))
+        Self::new(local_data_dir().join("VVRemote").join("RustHost"))
     }
 }
 

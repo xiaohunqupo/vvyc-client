@@ -54,8 +54,8 @@ fn valid_timestamp(time: i64) -> bool {
 
 pub(super) fn directory() -> Result<PathBuf, String> {
     Ok(system::local_app_data()?
-        .join("ATIPiu Labs")
-        .join("PiuLink Client")
+        .join("VVRemote")
+        .join("Client")
         .join("logs"))
 }
 

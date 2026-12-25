@@ -96,7 +96,7 @@ pub(super) fn render_about_modal(mut state: Signal<MatteUiState>) -> Element {
                             PiuLinkMark { size: 22 }
                         }
                         div { class: "p-about-meta",
-                            h3 { "PiuLink Windows 客户端" }
+                            h3 { "VV远程 客户端" }
                             p { "开源跨平台低延迟远程桌面与游戏串流 · GPL-3.0" }
                         }
                     }
@@ -282,7 +282,7 @@ pub(super) fn audio_exclude_paths() -> Vec<std::path::PathBuf> {
     if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
         paths.push(
             std::path::PathBuf::from(dir)
-                .join("PiuLink")
+                .join("VVRemote")
                 .join("Host")
                 .join("audio-exclude-processes.txt"),
         );
@@ -290,7 +290,7 @@ pub(super) fn audio_exclude_paths() -> Vec<std::path::PathBuf> {
     if let Some(dir) = std::env::var_os("PROGRAMDATA") {
         paths.push(
             std::path::PathBuf::from(dir)
-                .join("PiuLink")
+                .join("VVRemote")
                 .join("Host")
                 .join("audio-exclude-processes.txt"),
         );

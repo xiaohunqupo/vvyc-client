@@ -1,17 +1,17 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param([switch]$Inspect, [switch]$Uninstall, [switch]$ClearUserData)
 $ErrorActionPreference = 'Stop'
 $programs = [Environment]::GetFolderPath('ProgramFiles')
 $local = [Environment]::GetFolderPath('LocalApplicationData')
 function Get-RoleRoot($role) {
-    $registered = (Get-ItemProperty -LiteralPath "HKLM:\Software\ATIPiu Labs\PiuLink $role" -ErrorAction SilentlyContinue).InstallLocation
+    $registered = (Get-ItemProperty -LiteralPath "HKLM:\Software\VVRemote\$role" -ErrorAction SilentlyContinue).InstallLocation
     if ($registered) { return $registered.TrimEnd('\') }
-    Join-Path $programs "ATIPiu Labs\PiuLink $role"
+    Join-Path $programs "VVRemote\VVRemote $role"
 }
 $hostRoot = Get-RoleRoot 'Host'
 $clientRoot = Get-RoleRoot 'Client'
 $serviceFiles = @{
-    PiuLinkRustStream = @("$hostRoot\engine\piulink-stream-service.exe")
+    VVRemoteStream = @("$hostRoot\engine\piulink-stream-service.exe")
     SunshineService = @("$hostRoot\engine\tools\PiuLink.Engine.Service.exe","$hostRoot\engine\tools\sunshinesvc.exe")
 }
 $keys = @('HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')
@@ -24,19 +24,19 @@ function Get-OwnedService([string]$Name) {
     }
 }
 function Assert-HostServiceOwnership {
-    $modern = Get-CimInstance Win32_Service -Filter "Name='PiuLinkRustStream'"
-    if ($modern -and !(Get-OwnedService 'PiuLinkRustStream')) {
-        throw 'PiuLinkRustStream 指向其他安装位置，已停止清理。'
+    $modern = Get-CimInstance Win32_Service -Filter "Name='VVRemoteStream'"
+    if ($modern -and !(Get-OwnedService 'VVRemoteStream')) {
+        throw 'VVRemoteStream 指向其他安装位置，已停止清理。'
     }
     $legacy = Get-CimInstance Win32_Service -Filter "Name='SunshineService'"
     if (!$legacy -or (Get-OwnedService 'SunshineService')) { return }
     # Check the registered MSI component, including after the service itself was removed.
     $installer = New-Object -ComObject WindowsInstaller.Installer
     foreach ($item in $installer.ProductsEx('','',4)) {
-        if ($item.InstallProperty('ProductName') -ne 'PiuLink Host' -or
-            $item.InstallProperty('Publisher') -ne 'ATIPiu Labs') { continue }
-        $component = $installer.ComponentPath($item.ProductCode(),'{39360C2C-30A1-4AE7-A9CD-D2EA4C2764B3}')
-        if ($component -ne $serviceFiles.PiuLinkRustStream[0]) {
+        if ($item.InstallProperty('ProductName') -ne 'VVRemote Host' -or
+            $item.InstallProperty('Publisher') -ne 'VVRemote') { continue }
+        $component = $installer.ComponentPath($item.ProductCode(),'{70328456-B18A-437E-F5C7-82406E013D79}')
+        if ($component -ne $serviceFiles.VVRemoteStream[0]) {
             throw '旧版 Host 与其他 SunshineService 共存，请先修复 Host 安装记录。'
         }
     }
@@ -52,24 +52,23 @@ $runKeys = @(
     'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run',
     'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'
 )
-$startupValueNames = @('PiuLinkHost','PiuLink Host','PiuLink','PiuLinkClient','PiuLink Client')
+$startupValueNames = @('VVRemoteHost','VVRemote Host','VVRemote','VVRemote Client')
 function Test-OwnedStartupCommand([string]$cmd) {
     if ([string]::IsNullOrWhiteSpace($cmd)) { return $false }
     $expected = @(
-        """$hostRoot\PiuLink.Host.exe""",
-        """$hostRoot\PiuLink.Host.exe"" --silent",
-        """$hostRoot\PiuLink.Host.exe"" --sign-in",
-        """$clientRoot\PiuLink.Client.Rust.exe""",
-        """$clientRoot\PiuLink.Client.Rust.exe"" --silent"
+        """$hostRoot\vvyc-host.exe""",
+        """$hostRoot\vvyc-host.exe"" --silent",
+        """$hostRoot\vvyc-host.exe"" --sign-in",
+        """$clientRoot\vvyc.exe""",
+        """$clientRoot\vvyc.exe"" --silent"
     )
     if ($cmd -in $expected) { return $true }
     $cmd.IndexOf($hostRoot, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
-        $cmd.IndexOf($clientRoot, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
-        $cmd -match 'PiuLink\.Host\.exe|PiuLink\.Client(\.Rust)?\.exe'
+        $cmd.IndexOf($clientRoot, [StringComparison]::OrdinalIgnoreCase) -ge 0
 }
 function Get-OwnedScheduledTasks {
     try {
-        @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'PiuLink*' })
+        @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'VVRemote*' })
     } catch {
         @()
     }
@@ -104,7 +103,7 @@ function Remove-StartupEntries {
                 Remove-ItemProperty -LiteralPath $rk -Name $n -ErrorAction SilentlyContinue
             }
         }
-        Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'PiuLink*' } | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue
+        Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'VVRemote*' } | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue
     }
     $needsMachine = @(Get-OwnedScheduledTasks).Count -gt 0
     if (!$needsMachine) {
@@ -122,7 +121,7 @@ function Remove-StartupEntries {
             & $machineCleanup $runKeys[1..($runKeys.Length - 1)] $startupValueNames
         } else {
             $shell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
-            $cmd = "foreach(`$rk in 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'){foreach(`$n in 'PiuLinkHost','PiuLink Host','PiuLink','PiuLinkClient','PiuLink Client'){Remove-ItemProperty -LiteralPath `$rk -Name `$n -ErrorAction SilentlyContinue}}; Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { `$_.TaskName -like 'PiuLink*' } | Unregister-ScheduledTask -Confirm:`$false -ErrorAction SilentlyContinue"
+            $cmd = "foreach(`$rk in 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'){foreach(`$n in 'VVRemoteHost','VVRemote Host','VVRemote','VVRemote Client'){Remove-ItemProperty -LiteralPath `$rk -Name `$n -ErrorAction SilentlyContinue}}; Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { `$_.TaskName -like 'VVRemote*' } | Unregister-ScheduledTask -Confirm:`$false -ErrorAction SilentlyContinue"
             $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
             $null = Start-Process -FilePath $shell -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand',$encoded -Verb RunAs -WindowStyle Hidden -Wait -PassThru
         }
@@ -130,8 +129,8 @@ function Remove-StartupEntries {
 }
 function Get-Suite {
     Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object {
-        $_.DisplayName -eq 'PiuLink Windows' -and $_.Publisher -eq 'ATIPiu Labs' -and
-        $_.BundleUpgradeCode -contains '{F64CE4C2-4931-47CE-91CA-4E3760AA1CA5}'
+        $_.DisplayName -eq 'VV远程' -and $_.Publisher -eq 'VVRemote' -and
+        $_.BundleUpgradeCode -contains '{A7C4E2B1-6D90-4F38-9C15-2E8B7A4D6F01}'
     }
 }
 function Assert-PlainPath($path) {
@@ -142,18 +141,18 @@ function Assert-PlainPath($path) {
 }
 function Remove-UserFolders {
     foreach ($relative in @(
-        'ATIPiu Labs\PiuLink Host',
-        'ATIPiu Labs\PiuLink Client',
-        'PiuLink\RustHost',
-        'PiuLink\RustAudioRecovery',
-        'PiuLink\TerminalHistory',
-        'PiuLink\DisplayRecovery',
-        'PiuLink\GameStream',
-        'PiuLink\Invitations',
-        'PiuLink\Installers',
-        'PiuLink\Updates',
-        'PiuLink\send-queue',
-        'PiuLink\default-stream-settings.json'
+        'VVRemote\VVRemote Host',
+        'VVRemote\Client',
+        'VVRemote\RustHost',
+        'VVRemote\RustAudioRecovery',
+        'VVRemote\TerminalHistory',
+        'VVRemote\DisplayRecovery',
+        'VVRemote\GameStream',
+        'VVRemote\Invitations',
+        'VVRemote\Installers',
+        'VVRemote\Updates',
+        'VVRemote\send-queue',
+        'VVRemote\default-stream-settings.json'
     )) {
         $path = [IO.Path]::GetFullPath((Join-Path $local $relative))
         if (!$path.StartsWith($local+'\',[StringComparison]::OrdinalIgnoreCase)) { throw '用户目录无效' }
@@ -174,12 +173,12 @@ function Remove-UserFolders {
             Remove-Item -LiteralPath $path -Force
         }
     }
-    $piulinkRoot = [IO.Path]::GetFullPath((Join-Path $local 'PiuLink'))
-    if ((Test-Path -LiteralPath $piulinkRoot) -and -not (Get-ChildItem -Force -LiteralPath $piulinkRoot -ErrorAction SilentlyContinue)) {
-        Assert-PlainPath $piulinkRoot
-        Remove-Item -LiteralPath $piulinkRoot -Force
+    $vvRemoteRoot = [IO.Path]::GetFullPath((Join-Path $local 'VVRemote'))
+    if ((Test-Path -LiteralPath $vvRemoteRoot) -and -not (Get-ChildItem -Force -LiteralPath $vvRemoteRoot -ErrorAction SilentlyContinue)) {
+        Assert-PlainPath $vvRemoteRoot
+        Remove-Item -LiteralPath $vvRemoteRoot -Force
     }
-    foreach ($key in @('HKCU:\Software\ATIPiu Labs\PiuLink Host','HKCU:\Software\ATIPiu Labs\PiuLink Client')) {
+    foreach ($key in @('HKCU:\Software\VVRemote\Host','HKCU:\Software\VVRemote\Client')) {
         if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse }
     }
 }
@@ -188,10 +187,10 @@ $receiverFirewallRules = {
     param([switch]$Remove, [string]$Root)
     $ErrorActionPreference = 'Stop'
     if (!$Root) {
-        $Root = (Get-ItemProperty -LiteralPath 'HKLM:\Software\ATIPiu Labs\PiuLink Client' -ErrorAction SilentlyContinue).InstallLocation
-        if (!$Root) { $Root = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'ATIPiu Labs\PiuLink Client' }
+        $Root = (Get-ItemProperty -LiteralPath 'HKLM:\Software\VVRemote\Client' -ErrorAction SilentlyContinue).InstallLocation
+        if (!$Root) { $Root = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'VVRemote\VVRemote Client' }
     }
-    $programs = @('PiuLink.Client.Rust.exe','PiuLink-Stream-Rust.exe','moonlight-qt\PiuLink-Stream.exe','moonlight-qt\PiuLink-Moonlight.exe',
+    $programs = @('vvyc.exe','vvyc-stream.exe','moonlight-qt\PiuLink-Stream.exe','moonlight-qt\PiuLink-Moonlight.exe',
                   'third_party\moonlight\PiuLink-Moonlight.exe') | ForEach-Object { Join-Path $root $_ }
     foreach ($rule in Get-NetFirewallRule -PolicyStore PersistentStore) {
         if ($rule.Direction -ne 'Inbound' -or $rule.Action -ne 'Allow' -or
@@ -218,7 +217,7 @@ function Remove-ReceiverFirewallRules {
         $command = '& {' + $receiverFirewallRules.ToString() + '} -Remove'
         $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
         $process = Start-Process -FilePath $shell -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand',$encoded -Verb RunAs -WindowStyle Hidden -Wait -PassThru
-        if ($process.ExitCode) { throw 'Windows 未能清除 PiuLink 的防火墙放行记录。请重试卸载与清理。' }
+        if ($process.ExitCode) { throw 'Windows 未能清除 VV远程 的防火墙放行记录。请重试卸载与清理。' }
     }
 }
 function Get-Inventory {
@@ -226,8 +225,8 @@ function Get-Inventory {
         Service = [bool](Get-OwnedService); Startup = [bool](Get-Startup)
         ReceiverFirewallRules = @(& $receiverFirewallRules -Root $clientRoot).Count
         EngineProgram = [bool]@('piulink-stream-host.exe','PiuLink.Engine.exe' | Where-Object { Test-Path -LiteralPath (Join-Path "$hostRoot\engine" $_) })
-        HostProgram = Test-Path -LiteralPath "$hostRoot\PiuLink.Host.exe"
-        ClientProgram = [bool]@('PiuLink.Client.Rust.exe','PiuLink-Stream-Rust.exe','PiuLink.Client.exe' |
+        HostProgram = Test-Path -LiteralPath "$hostRoot\vvyc-host.exe"
+        ClientProgram = [bool]@('vvyc.exe','vvyc-stream.exe','PiuLink.Client.exe' |
             Where-Object { Test-Path -LiteralPath (Join-Path $clientRoot $_) }) }
 }
 function Remove-RegisteredRoles {
@@ -235,9 +234,9 @@ function Remove-RegisteredRoles {
     $installer = New-Object -ComObject WindowsInstaller.Installer
     foreach ($item in $installer.ProductsEx('','',4)) {
         $name = $item.InstallProperty('ProductName')
-        if ($name -notin 'PiuLink Host','PiuLink Client') { continue }
-        if ($item.InstallProperty('Publisher') -ne 'ATIPiu Labs') { continue }
-        if ($name -eq 'PiuLink Host') { Assert-HostServiceOwnership }
+        if ($name -notin 'VVRemote Host','VVRemote Client') { continue }
+        if ($item.InstallProperty('Publisher') -ne 'VVRemote') { continue }
+        if ($name -eq 'VVRemote Host') { Assert-HostServiceOwnership }
         $id = $item.ProductCode()
         $msi = Join-Path ([Environment]::SystemDirectory) 'msiexec.exe'
         $msiStart = @{ FilePath = $msi; ArgumentList = @('/x',$id,'/quiet','/norestart','MSIDISABLERMRESTART=1'); Wait = $true; PassThru = $true; WindowStyle = 'Hidden' }
@@ -257,9 +256,9 @@ function Remove-Product {
         $id = $bundle.PSChildName
         $version = [version]$bundle.DisplayVersion
         if ($id -notmatch '^\{[\da-f-]{36}\}$') { throw '安装记录无效。' }
-        $expected = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) "Package Cache\$id\PiuLink-Windows-$version-win-x64.exe"
+        $expected = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) "Package Cache\$id\VVRemote-Windows-$version-win-x64.exe"
         Assert-PlainPath $expected
-        if ($bundle.BundleCachePath -ne $expected -or !(Test-Path -LiteralPath $expected -PathType Leaf)) { throw '原卸载程序缺失。请用对应版本的 PiuLink 安装包修复，然后再卸载。' }
+        if ($bundle.BundleCachePath -ne $expected -or !(Test-Path -LiteralPath $expected -PathType Leaf)) { throw '原卸载程序缺失。请用对应版本的 VV远程 安装包修复，然后再卸载。' }
         $bundleStart = @{ FilePath = $expected; ArgumentList = @('/uninstall','/quiet','/norestart'); PassThru = $true; Wait = $true; WindowStyle = 'Hidden' }
         if (!(Is-Elevated)) { $bundleStart.Verb = 'RunAs' }
         $exitCode = (Start-Process @bundleStart).ExitCode
@@ -294,9 +293,9 @@ function Remove-Product {
     }
     Remove-StartupEntries
     $after = Get-Inventory
-    if ($after.ReceiverFirewallRules) { throw '仍有 PiuLink 接收端防火墙放行记录，请重试卸载与清理。' }
+    if ($after.ReceiverFirewallRules) { throw '仍有 VV远程 接收端防火墙放行记录，请重试卸载与清理。' }
     if ($after.Service -or $after.Processes -or $after.Startup -or $after.Suite -or $after.EngineProgram -or $after.HostProgram -or $after.ClientProgram) {
-        throw '仍有 PiuLink 注册项或程序文件。若第三方卸载工具已删除安装记录，请用整合版安装包修复，然后再卸载。'
+        throw '仍有 VV远程 注册项或程序文件。若第三方卸载工具已删除安装记录，请用整合版安装包修复，然后再卸载。'
     }
     if ($ClearUserData) { Remove-UserFolders }
     $after
@@ -304,10 +303,10 @@ function Remove-Product {
 if ($Inspect) { Get-Inventory; return }
 if ($Uninstall) { Remove-Product; return }
 Add-Type -AssemblyName System.Windows.Forms
-$ask = [Windows.Forms.MessageBox]::Show("将卸载 PiuLink 并检查后台服务、进程、开机启动项和防火墙放行记录。正在进行的远控会断开。继续吗？",'卸载与清理','OKCancel','Question','Button2')
+$ask = [Windows.Forms.MessageBox]::Show("将卸载 VV远程 并检查后台服务、进程、开机启动项和防火墙放行记录。正在进行的远控会断开。继续吗？",'卸载与清理','OKCancel','Question','Button2')
 if ($ask -ne 'OK') { return }
-$data = [Windows.Forms.MessageBox]::Show("同时删除当前 Windows 用户的 PiuLink 设置、Host 配对/证书/密钥（RustHost）、历史日志、恢复记录和下载缓存？选择「否」可在重装后继续使用。",'清理个人数据','YesNoCancel','Question','Button2')
+$data = [Windows.Forms.MessageBox]::Show("同时删除当前 Windows 用户的 VV远程 设置、Host 配对/证书/密钥（RustHost）、历史日志、恢复记录和下载缓存？选择「否」可在重装后继续使用。",'清理个人数据','YesNoCancel','Question','Button2')
 if ($data -eq 'Cancel') { return }
 $ClearUserData = $data -eq 'Yes'
-try { $null = Remove-Product; [void][Windows.Forms.MessageBox]::Show('已卸载。已检查 PiuLink 后台进程、服务、当前用户开机启动项及接收端防火墙放行记录。','PiuLink') }
+try { $null = Remove-Product; [void][Windows.Forms.MessageBox]::Show('已卸载。已检查 VV远程 后台进程、服务、当前用户开机启动项及接收端防火墙放行记录。','VV远程') }
 catch { [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'清理未完成','OK','Warning'); exit 1 }

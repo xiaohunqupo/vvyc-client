@@ -282,7 +282,7 @@ impl Dialog {
             UNINSTALL_PACKAGE
                 if confirm(
                     self.hwnd,
-                    "打开 PiuLink Windows 整合版卸载程序？进行中的远控可能断开。",
+                    "打开 VV远程 整合版卸载程序？进行中的远控可能断开。",
                     "卸载整合版",
                 ) =>
             {

@@ -14,7 +14,7 @@ fn default_true() -> bool {
 }
 
 fn default_host_name() -> String {
-    "PiuLink Host".to_string()
+    "VVRemote Host".to_string()
 }
 
 fn default_http_port() -> u16 {

@@ -16,7 +16,7 @@ VERSION = r"(?P<v>\d+\.\d+\.\d+)"
 FORMATS = {
     "win-suite": (
         rf"PiuLink-v{VERSION}-win-x64\.exe",
-        rf"PiuLink-Windows-{VERSION}-win-x64\.exe",
+        rf"VVRemote-Windows-{VERSION}-win-x64\.exe",
     ),
     "android-client": (
         rf"PiuLink-v{VERSION}-android-universal\.apk",
@@ -38,13 +38,13 @@ FORMATS = {
         rf"PiuLink-v{VERSION}-macos-universal-unsigned\.zip",
         rf"PiuLink-Mac-{VERSION}-universal-unsigned\.zip",
     ),
-    "linux-universal": (rf"PiuLink-Client-{VERSION}-linux-universal\.tar\.gz",),
+    "linux-universal": (rf"VVRemote-Client-{VERSION}-linux-universal\.tar\.gz",),
     "linux-suite": (
         rf"PiuLink-v{VERSION}-linux-amd64\.deb",
         rf"piulink-suite_{VERSION}(?:-1)?_amd64\.deb",
     ),
     "linux-host": (rf"piulink-host_{VERSION}-1_amd64\.deb",),
-    "linux-host-portable": (rf"PiuLink-Host-{VERSION}-ubuntu26\.04-x64\.tar\.gz",),
+    "linux-host-portable": (rf"VVRemote-Host-{VERSION}-ubuntu26\.04-x64\.tar\.gz",),
     "win-assist": (
         rf"PiuLink-v{VERSION}-assist-win-x64\.exe",
         rf"PiuLink-RemoteAssist-{VERSION}-win-x64\.exe",
@@ -64,7 +64,7 @@ for arch, deb in [("arm64", "arm64"), ("x64", "amd64")]:
         rf"PiuLink-Mac-{VERSION}-osx-{arch}-unsigned\.zip",
     )
     FORMATS["linux-" + arch] = (rf"piulink-client_{VERSION}-1_{deb}\.deb",)
-    FORMATS["linux-" + arch + "-portable"] = (rf"PiuLink-Client-{VERSION}-linux-{arch}\.tar\.gz",)
+    FORMATS["linux-" + arch + "-portable"] = (rf"VVRemote-Client-{VERSION}-linux-{arch}\.tar\.gz",)
 
 
 def harmony_compatible_map(record, maps):

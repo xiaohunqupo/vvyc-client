@@ -226,8 +226,8 @@ fn trace_playback_record(
             || std::env::var_os("LOCALAPPDATA")
                 .map(|base| {
                     std::path::PathBuf::from(base)
-                        .join("ATIPiu Labs")
-                        .join("PiuLink Client")
+                        .join("VVRemote")
+                        .join("Client")
                         .join("debug-trace.flag")
                         .exists()
                 })
@@ -244,8 +244,8 @@ fn trace_playback_record(
         return;
     };
     let path = std::path::PathBuf::from(base)
-        .join("ATIPiu Labs")
-        .join("PiuLink Client")
+        .join("VVRemote")
+        .join("Client")
         .join("logs")
         .join("stream-trace.jsonl");
     if let Some(parent) = path.parent() {

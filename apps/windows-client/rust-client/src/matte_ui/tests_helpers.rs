@@ -25,7 +25,7 @@ pub(super)     fn sample_device(id: &str, name: &str, addr: &str) -> Device {
 
 pub(super)     fn populated_state() -> (MatteUiState, tokio_mpsc::UnboundedReceiver<UiEvent>) {
         let (tx, rx) = tokio_mpsc::unbounded_channel();
-        let mut s = MatteUiState::new(PathBuf::from("PiuLink.Client.Rust.exe"), tx, false);
+        let mut s = MatteUiState::new(PathBuf::from("vvyc.exe"), tx, false);
         let id1 = Uuid::new_v4().to_string();
         let id2 = Uuid::new_v4().to_string();
         s.devices = vec![

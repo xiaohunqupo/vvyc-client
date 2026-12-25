@@ -351,7 +351,7 @@ impl Dialog {
             .installation
             .as_ref()
             .map(|item| format!("当前 Windows 整合版  {}", item.version))
-            .unwrap_or_else(|| "未在此目录找到已注册的 PiuLink Windows 整合版。".to_owned());
+            .unwrap_or_else(|| "未在此目录找到已注册的 VV远程 整合版。".to_owned());
         set_text(self.version_label, &version);
     }
 
@@ -696,7 +696,7 @@ impl Dialog {
 
     pub(super) unsafe fn update(&mut self) {
         let Some(installed) = self.installation.as_ref() else {
-            self.status("请从已安装的 PiuLink Windows 整合版检查更新。");
+            self.status("请从已安装的 VV远程 整合版检查更新。");
             return;
         };
         let installed = installed.clone();

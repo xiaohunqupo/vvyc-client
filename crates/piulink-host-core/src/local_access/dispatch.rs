@@ -1000,14 +1000,14 @@ impl HostRuntimeState {
                     "openWebAccess" => {
                         let host_ui = std::env::current_exe()
                             .ok()
-                            .and_then(|exe| exe.parent().map(|d| d.join("PiuLink.Host.exe")))
+                            .and_then(|exe| exe.parent().map(|d| d.join("vvyc-host.exe")))
                             .filter(|p| p.is_file())
                             .or_else(|| {
                                 std::env::var_os("ProgramFiles").map(|pf| {
                                     PathBuf::from(pf)
-                                        .join("ATIPiu Labs")
-                                        .join("PiuLink Host")
-                                        .join("PiuLink.Host.exe")
+                                        .join("VVRemote")
+                                        .join("VVRemote Host")
+                                        .join("vvyc-host.exe")
                                 })
                             })
                             .filter(|p| p.is_file());

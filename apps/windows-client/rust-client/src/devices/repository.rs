@@ -255,8 +255,8 @@ impl Repository {
         let local = std::env::var_os("LOCALAPPDATA").filter(|path| !path.is_empty())?;
         Some(
             PathBuf::from(local)
-                .join("ATIPiu Labs")
-                .join("PiuLink Client")
+                .join("VVRemote")
+                .join("Client")
                 .join("hosts.json"),
         )
     }

@@ -1,6 +1,6 @@
-# PiuLink Host for Windows（纯 Rust）
+# VVRemote Host for Windows（纯 Rust）
 
-`apps/windows-host/rust-host` 是 **PiuLink Windows 被控端**的纯 Rust 实现，与核心库 `crates/piulink-host-core` 及统一纯 Rust 串流引擎 `piulink-stream-host`（`engines/rust/host`，Windows 服务名 `PiuLinkRustStream`）直接协作。
+`apps/windows-host/rust-host` 是 **VV远程 被控端**的纯 Rust 实现，与核心库 `crates/piulink-host-core` 及统一纯 Rust 串流引擎 `piulink-stream-host`（`engines/rust/host`，Windows 服务名 `VVRemoteStream`）直接协作。
 
 > **架构说明**：Windows Host 已全面切换为纯 Rust，不再依赖 `.NET 8` 运行时，也不再捆绑、安装或通过 REST API 控制 Sunshine。面向用户的日常安装推荐使用 [Windows 整合版](../windows-suite/README.md)。
 

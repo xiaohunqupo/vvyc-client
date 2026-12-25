@@ -2,10 +2,10 @@
 
 ### 1. PiuLink 用到哪些端口？会和 Sunshine 冲突吗？
 默认基础 HTTP 端口为 **`48989`**（HTTPS `48984`、管理回环 `48990`、Video UDP `48998`、Control UDP `48999`、Audio UDP `49000`、RTSP `49010`），固定伴随通道为 **`48011`**（TCP mTLS，授权与终端）、文件传输 **`48012`**（TCP mTLS）。  
-Windows 纯 Rust 整合版（`0.7.0`）使用独立服务名 `PiuLinkRustStream` 与 `48989` 端口，**默认已与独立 Sunshine（`47989`）共存，不再冲突**。
+Windows 纯 Rust 整合版（`0.7.0`）使用独立服务名 `VVRemoteStream` 与 `48989` 端口，**默认已与独立 Sunshine（`47989`）共存，不再冲突**。
 
 ### 2. 怎么修改默认端口？
-- **Windows**：在 **「本机被控中心 → 网络与传输 → 启用高级自定义被控端口」** 可视化修改（范围 `1024–65514`，自动校验避开 `48011–48013`）；或命令行运行 `piulink-host.exe set-port <新端口>`。
+- **Windows**：在 **「本机被控中心 → 网络与传输 → 启用高级自定义被控端口」** 可视化修改（范围 `1024–65514`，自动校验避开 `48011–48013`）；或命令行运行 `vvyc-host-cli.exe set-port <新端口>`。
 - **macOS**：停止主机后在设置修改「串流端口」（范围 `1029–65514`），或运行 `/Applications/PiuLink.app/Contents/MacOS/piulink-mac --set-port <新端口>`。
 - **Linux**：运行 `piulink-linux-host set-port <新端口>`（范围 `1024–65514`）。
 

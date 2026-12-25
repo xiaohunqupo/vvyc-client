@@ -6,7 +6,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $installer = Get-Item -LiteralPath $Bundle
-if ($installer.Name -notmatch '^PiuLink-Windows-(\d+\.\d+\.\d+(?:\.\d+)?)-win-x64\.exe$') {
+if ($installer.Name -notmatch '^VVRemote-Windows-(\d+\.\d+\.\d+(?:\.\d+)?)-win-x64\.exe$') {
     throw 'Select a Windows x64 suite installer.'
 }
 $version = $Matches[1]
@@ -47,6 +47,6 @@ $configuration = @"
   </LogonCommand>
 </Configuration>
 "@
-$file = Join-Path $work 'PiuLink-Windows-Sandbox.wsb'
+$file = Join-Path $work 'VVRemote-Windows-Sandbox.wsb'
 [IO.File]::WriteAllText($file, $configuration)
 Get-Item -LiteralPath $file

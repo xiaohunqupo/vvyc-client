@@ -77,8 +77,8 @@ pub(crate) unsafe fn open_device_ssh(
 ) -> Result<(), String> {
     let id = Uuid::parse_str(device).map_err(|_| "请先保存这台电脑。")?;
     let directory = system::local_app_data()?
-        .join("ATIPiu Labs")
-        .join("PiuLink Client");
+        .join("VVRemote")
+        .join("Client");
     let store = Arc::new(Store::new(&directory));
     let stored = store.profile(id).map_err(|error| error.to_string())?;
     let panel = Panel {

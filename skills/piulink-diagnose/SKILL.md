@@ -11,7 +11,7 @@ Use this skill whenever the user asks you to diagnose a PiuLink streaming, conne
 
 ## Quick Install / Self-Bootstrap from CLI
 
-`piulink.exe` (Client) embeds this exact `SKILL.md`. You can inspect or install it into common AI agent skill directories directly from the Client CLI:
+`vvyc-cli.exe` (Client) embeds this exact `SKILL.md`. You can inspect or install it into common AI agent skill directories directly from the Client CLI:
 
 ```powershell
 # Print the embedded SKILL.md
@@ -29,9 +29,9 @@ Use this skill whenever the user asks you to diagnose a PiuLink streaming, conne
 1. **Stateless Single-Shot CLI**: Every `piulink` and `piulink-host` diagnostic command runs once, mutates no persistent state, holds no background daemon session, and returns structured JSON (`--json`) with deterministic exit codes:
    - `0`: Command succeeded (note: `piulink-host doctor` and `piulink-host check` return `0` after collecting the diagnostic snapshot — always inspect the JSON fields such as `snapshot`, `localAccessRunning`, and `ready` to judge health)
    - `1`: Operation or execution failure (also returned by `piulink-host probe` when unreachable and `piulink-host repair-desktop` on failure)
-   - `2`: Client (`piulink.exe`) `probe` unreachable, `tunnel` UDP bind failed, or non-interactive `upload-logs`/`diagnose --upload` paused pending explicit `--yes` user confirmation
+   - `2`: Client (`vvyc-cli.exe`) `probe` unreachable, `tunnel` UDP bind failed, or non-interactive `upload-logs`/`diagnose --upload` paused pending explicit `--yes` user confirmation
    - `64`: Invalid arguments
-   - `130`: Cancelled by user (`piulink.exe` Ctrl+C)
+   - `130`: Cancelled by user (`vvyc-cli.exe` Ctrl+C)
 2. **ERROR/WARN First — Keep Outputs Compact**:
    - Focus directly on structured state fields (`status`, `check`, `doctor`, `tunnel`, `stream-stats`) and filter local or uploaded logs to **ERROR / WARN / failure events** (`error`, `warning`, `*_failed`, `connect.*`, `crash.*`) plus key environment/state fields.
    - For mobile/secondary devices or non-CLI platforms, guide the user to click **「上传诊断日志」 (Upload Diagnostic Logs)** in PiuLink settings and share the **20-character `receipt` ID**.
@@ -46,8 +46,8 @@ Use this skill whenever the user asks you to diagnose a PiuLink streaming, conne
 On Windows (installed suite):
 
 ```powershell
-$client  = "$env:ProgramFiles\ATIPiu Labs\PiuLink Client\piulink.exe"
-$hostCli = "$env:ProgramFiles\ATIPiu Labs\PiuLink Host\piulink-host.exe"
+$client  = "$env:ProgramFiles\VVRemote\Client\vvyc-cli.exe"
+$hostCli = "$env:ProgramFiles\VVRemote\VVRemote Host\vvyc-host-cli.exe"
 ```
 
 When running directly from a source checkout:
@@ -72,13 +72,13 @@ Run only the probes relevant to the reported symptom first, without modifying co
   & $client hosts --json
   & $client discover --json
   ```
-- **Host machine** (safe: checks `PiuLinkRustStream`, displays, audio devices, tunnel/UDP, port block listeners, local `/serverinfo`, GPU, firewall, and recent events):
+- **Host machine** (safe: checks `VVRemoteStream`, displays, audio devices, tunnel/UDP, port block listeners, local `/serverinfo`, GPU, firewall, and recent events):
   ```powershell
   & $hostCli check --json
   & $hostCli doctor --json
   & $hostCli status --json
   & $hostCli port --json
-  Get-Service PiuLinkRustStream -ErrorAction SilentlyContinue
+  Get-Service VVRemoteStream -ErrorAction SilentlyContinue
   ```
 - **Targeted reachability & paired-host inspection** (replace `<host>` locally only for diagnosis; never echo private IPs/hostnames into uploaded reports):
   ```powershell
@@ -171,10 +171,10 @@ When troubleshooting connection, pairing, P2P/tunnel, or streaming failures:
 
 | Symptom / Field | Likely Cause | Recommended Action |
 | --- | --- | --- |
-| `Services.PiuLinkRustStream != "Running"` or `Get-Service PiuLinkRustStream` stopped | Pure-Rust streaming service stopped or blocked | Run `Start-Service PiuLinkRustStream` (elevated PowerShell) |
-| `Listeners["TCP/<base>(HTTP)"] == "NotListening"` or `LoopbackOnly` | Port conflict or binding failure on default `48989` (or custom port) | Run `piulink-host port` to check derived ports; change base port via `piulink-host set-port <port>` and restart service via elevated `Restart-Service PiuLinkRustStream` |
+| `Services.VVRemoteStream != "Running"` or `Get-Service VVRemoteStream` stopped | Pure-Rust streaming service stopped or blocked | Run `Start-Service VVRemoteStream` (elevated PowerShell) |
+| `Listeners["TCP/<base>(HTTP)"] == "NotListening"` or `LoopbackOnly` | Port conflict or binding failure on default `48989` (or custom port) | Run `piulink-host port` to check derived ports; change base port via `piulink-host set-port <port>` and restart service via elevated `Restart-Service VVRemoteStream` |
 | `LocalServerInfo != "Ready"` | AV/firewall blocking `piulink-stream-host.exe` or service starting up | Inspect Host firewall rules and check `Suggestions` array in `piulink-host check --json` |
-| `CredentialReady == false` | Secure Host control credential missing for current Windows user | Launch `PiuLink Host` UI once under that Windows user account |
+| `CredentialReady == false` | Secure Host control credential missing for current Windows user | Launch `VVRemote Host` UI once under that Windows user account |
 | `piulink probe <host>` returns exit `2` (`isReachable: false`) | Wrong base port (`48989` vs custom), LAN/Tailscale unreachable, or Host firewall blocking incoming TCP | Compare `piulink-host port` on Host vs Client custom port setting |
 | Recent `connect.*` event `reason` (`tls`, `rejected`, `timeout`, `refused`, `offline`) | `tls`/`rejected`: unverified or revoked pairing -> re-pair in PiuLink UI. `timeout`/`refused`/`offline`: host asleep, wrong port, or firewall | Guide user through exact corrective step; cross-check Host receipt if unclear |
 | Stuck active stream on Host | Previous session did not tear down cleanly | Run `piulink-host end-stream` |
@@ -186,7 +186,7 @@ When troubleshooting connection, pairing, P2P/tunnel, or streaming failures:
 
 ## Step 4 — Privacy-First Two-Phase Upload Protocol
 
-CLI diagnostic log upload (`upload-logs` / `diagnose --upload`) is provided by the Client CLI (`piulink.exe`). For the Host machine (or mobile platforms), guide the user to click **「上传诊断日志」** in the PiuLink Host/App UI and share the resulting 20-character `receipt` ID.
+CLI diagnostic log upload (`upload-logs` / `diagnose --upload`) is provided by the Client CLI (`vvyc-cli.exe`). For the Host machine (or mobile platforms), guide the user to click **「上传诊断日志」** in the VVRemote Host/App UI and share the resulting 20-character `receipt` ID.
 
 Always follow the transparent two-phase stateless protocol for Client CLI uploads:
 

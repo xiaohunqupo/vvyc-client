@@ -1,8 +1,8 @@
 //! Windows Named Pipe LocalAccess server & client.
 //!
 //! Protocol matches pps/windows-client/rust-client/src/settings/access.rs:
-//! - Default pipe name: ATIPiuLabs.PiuLink.Host.LocalAccess.v1
-//!   (\\.\pipe\ATIPiuLabs.PiuLink.Host.LocalAccess.v1)
+//! - Default pipe name: VVRemote.Host.LocalAccess.v1
+//!   (\\.\pipe\VVRemote.Host.LocalAccess.v1)
 //! - Framing: 4-byte little-endian unsigned length prefix + UTF-8 JSON payload.
 //! - Request: WireRequest (ersion: 1, command, optional parameters)
 //! - Reply: WireReply (ersion: 1, state: Option<WireState>, error: Option<String>)

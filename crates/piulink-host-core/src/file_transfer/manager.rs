@@ -87,7 +87,7 @@ pub struct FileTransferManager {
 
 impl Default for FileTransferManager {
     fn default() -> Self {
-        let root = local_data_dir().join("PiuLink").join("RustHost");
+        let root = local_data_dir().join("VVRemote").join("RustHost");
         Self {
             config_path: root.join("file-transfer.json"),
             staging_dir: root.join("staging"),

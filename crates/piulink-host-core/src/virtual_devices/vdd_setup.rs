@@ -15,8 +15,8 @@ use windows_sys::Win32::System::Registry::{
 const PIULINK_VDD_INSTANCE_ID: &str = r"ROOT\DISPLAY\PIULINK";
 const PIULINK_VDD_HARDWARE_ID: &str = r"ROOT\MttVDD";
 const PIULINK_VDD_NAME: &str = "PiuLink Virtual Display";
-const JOURNAL_ROOT: &str = r"SOFTWARE\ATIPiu Labs\PiuLink Host\Installer\VirtualDisplay";
-const JOURNAL_KEY: &str = r"SOFTWARE\ATIPiu Labs\PiuLink Host\Installer\VirtualDisplay\RustMsi";
+const JOURNAL_ROOT: &str = r"SOFTWARE\VVRemote\VVRemote Host\Installer\VirtualDisplay";
+const JOURNAL_KEY: &str = r"SOFTWARE\VVRemote\VVRemote Host\Installer\VirtualDisplay\RustMsi";
 
 const DISPLAY_CLASS_GUID: GUID = GUID::from_u128(0x4d36e968_e325_11ce_bfc1_08002be10318);
 const DIF_REMOVE: u32 = 0x05;

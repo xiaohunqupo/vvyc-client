@@ -999,7 +999,7 @@ fn companion_hot_reloads_stream_host_cert_when_created_after_startup() {
     let (_, fp_before) = ctx.live_tls_and_fingerprint();
     assert_eq!(fp_before, initial.spki_fingerprint_sha256_upper);
 
-    // Simulate piulink-stream-host generating host.pem / host-key.pem 1s after PiuLink.Host started.
+    // Simulate piulink-stream-host generating host.pem / host-key.pem 1s after VVRemote.Host started.
     let stream_cert = HostTlsIdentity::generate().unwrap();
     std::fs::write(dir.join("host.pem"), &stream_cert.cert_pem).unwrap();
     std::fs::write(dir.join("host-key.pem"), &stream_cert.key_pem).unwrap();

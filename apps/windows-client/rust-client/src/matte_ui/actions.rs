@@ -661,9 +661,9 @@ pub(super) fn prompt_status_text(status: &str) -> String {
     }
 }
 
-/// Ensures the local `PiuLink.Host.exe` is ready and has a password before invoking `on_ready`.
+/// Ensures the local `vvyc-host.exe` is ready and has a password before invoking `on_ready`.
 ///
-/// If `!local_host.ready`, auto-spawns `PiuLink.Host.exe --silent` and polls
+/// If `!local_host.ready`, auto-spawns `vvyc-host.exe --silent` and polls
 /// `query_local_access_summary` until ready (up to 5 s) before deciding whether to
 /// prompt for a host password or proceed. Never falsely prompts for a password while
 /// Host is still starting or unreachable.

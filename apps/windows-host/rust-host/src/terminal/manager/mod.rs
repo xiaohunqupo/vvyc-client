@@ -80,14 +80,14 @@ impl RemoteTerminalManager {
         let mut candidates = Vec::new();
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
-                candidates.push(dir.join("piulink-host.exe"));
-                candidates.push(dir.join("PiuLink.Host.Cli.exe"));
+                candidates.push(dir.join("vvyc-host-cli.exe"));
+                candidates.push(dir.join("vvyc-host-cli.exe"));
             }
         }
         if let Ok(pf) = std::env::var("ProgramFiles") {
-            let base = PathBuf::from(pf).join("ATIPiu Labs").join("PiuLink Host");
-            candidates.push(base.join("piulink-host.exe"));
-            candidates.push(base.join("PiuLink.Host.Cli.exe"));
+            let base = PathBuf::from(pf).join("VVRemote").join("VVRemote Host");
+            candidates.push(base.join("vvyc-host-cli.exe"));
+            candidates.push(base.join("vvyc-host-cli.exe"));
         }
         candidates.into_iter().find(|p| p.is_file())
     }
@@ -173,7 +173,7 @@ impl RemoteTerminalManager {
         let (backend, initial_pid) = if mode == "admin" && !is_current_process_elevated() {
             let cli_path = Self::resolve_cli_executable().ok_or_else(|| {
                 CreateSessionError::AdminElevationDenied(
-                    "Could not locate piulink-host.exe to elevate administrator terminal."
+                    "Could not locate vvyc-host-cli.exe to elevate administrator terminal."
                         .to_string(),
                 )
             })?;

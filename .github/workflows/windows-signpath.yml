@@ -32,7 +32,7 @@ jobs:
           cargo build --release --locked -p piulink-windows-client --bin piulink
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path unsigned-artifacts | Out-Null
-          Copy-Item -LiteralPath target/release/piulink.exe -Destination unsigned-artifacts/piulink.exe -Force
+          Copy-Item -LiteralPath target/release/piulink.exe -Destination unsigned-artifacts/vvyc-cli.exe -Force
 
       - name: Upload unsigned artifact
         id: upload-unsigned

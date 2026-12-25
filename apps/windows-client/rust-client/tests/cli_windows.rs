@@ -21,8 +21,8 @@ impl UserData {
 
     fn hosts_file(&self) -> PathBuf {
         self.0
-            .join("ATIPiu Labs")
-            .join("PiuLink Client")
+            .join("VVRemote")
+            .join("Client")
             .join("hosts.json")
     }
 
@@ -175,7 +175,7 @@ fn diagnose_returns_app_only_json_and_upload_requires_confirmation() {
         0,
     );
 
-    let log_dir = local.0.join("ATIPiu Labs").join("PiuLink Client").join("logs");
+    let log_dir = local.0.join("VVRemote").join("Client").join("logs");
     fs::create_dir_all(&log_dir).unwrap();
     fs::write(
         log_dir.join("piulink-client-20261205-rust-00.jsonl"),

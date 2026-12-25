@@ -120,18 +120,18 @@ foreach ($pkg in $chain) {
     $original = Get-AdminFiles $inputs[$role] "reference-$role"
     $restored = Get-AdminFiles $msi "bundle-$role"
     Assert-EqualFiles $original $restored "$role installation files"
-    $app = Join-Path $work "bundle-$role/PFiles64/ATIPiu Labs/PiuLink $role/PiuLink.$role"
+    $app = Join-Path $work ("bundle-$role/PFiles64/VVRemote/VVRemote $role/" + $(if ($role -eq 'Host') { 'vvyc-host.exe' } else { 'vvyc.exe' }))
     $appRoot = Split-Path -Parent $app
     $isPureRustHost = ($role -eq 'Host') -and
-        (Test-Path -LiteralPath (Join-Path $appRoot 'PiuLink.Host.exe') -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $appRoot 'vvyc-host.exe') -PathType Leaf) -and
         !(Test-Path -LiteralPath (Join-Path $appRoot 'coreclr.dll') -PathType Leaf) -and
-        !(Test-Path -LiteralPath (Join-Path $appRoot 'PiuLink.Host.dll') -PathType Leaf)
+        !(Test-Path -LiteralPath (Join-Path $appRoot 'vvyc-host.dll') -PathType Leaf)
     if ($role -eq 'Host' -and !$isPureRustHost -and [version]$pkg.Version -ge [version]'0.2.239' -and
         !(Test-Path -LiteralPath (Join-Path $appRoot 'piulink_file_transfer.dll') -PathType Leaf)) {
         throw 'Missing the native Host directory-transfer component.'
     }
-    if ($role -eq 'Client' -and (Test-Path -LiteralPath (Join-Path $appRoot 'PiuLink-Stream-Rust.exe'))) {
-        foreach ($file in 'PiuLink.Client.Rust.exe', 'PiuLink-Stream-Rust.exe', 'piulink.exe', 'PiuLink.ico') {
+    if ($role -eq 'Client' -and (Test-Path -LiteralPath (Join-Path $appRoot 'vvyc-stream.exe'))) {
+        foreach ($file in 'vvyc.exe', 'vvyc-stream.exe', 'vvyc-cli.exe', 'vv-remote.ico') {
             if (!(Test-Path -LiteralPath (Join-Path $appRoot $file) -PathType Leaf)) {
                 throw "Missing native Windows client component: $file"
             }
@@ -140,12 +140,12 @@ foreach ($pkg in $chain) {
             if (Test-Path -LiteralPath (Join-Path $appRoot $file)) { throw "Unexpected legacy client payload: $file" }
         }
     } elseif ($isPureRustHost) {
-        foreach ($file in 'PiuLink.Host.exe', 'piulink-host.exe', 'PiuLink.ShareTarget.exe') {
+        foreach ($file in 'vvyc-host.exe', 'vvyc-host-cli.exe', 'vvyc-share-target.exe') {
             if (!(Test-Path -LiteralPath (Join-Path $appRoot $file) -PathType Leaf)) {
                 throw "Missing native Windows host component: $file"
             }
         }
-        foreach ($file in 'PiuLink.Host.dll', 'PiuLink.Host.runtimeconfig.json', 'PiuLink.Host.deps.json', 'coreclr.dll') {
+        foreach ($file in 'vvyc-host.dll', 'vvyc-host.runtimeconfig.json', 'vvyc-host.deps.json', 'coreclr.dll') {
             if (Test-Path -LiteralPath (Join-Path $appRoot $file)) { throw "Unexpected legacy host payload: $file" }
         }
     } else {

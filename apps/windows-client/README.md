@@ -1,8 +1,8 @@
-# PiuLink Windows Client（纯 Rust）
+# VV远程 Client（纯 Rust）
 
-PiuLink Client 是原生纯 Rust 的 Windows 控制端，支持已保存与发现的 Host、设备授权与配对、应用启动、嵌入式交互串流、音频播放、显示器切换、编码与码率控制、文件互传、SSH 终端、剪贴板同步以及异常会话恢复。
+VVRemote Client 是原生纯 Rust 的 Windows 控制端，支持已保存与发现的 Host、设备授权与配对、应用启动、嵌入式交互串流、音频播放、显示器切换、编码与码率控制、文件互传、SSH 终端、剪贴板同步以及异常会话恢复。
 
-安装包同时提供命令行工具 `piulink.exe`，用法参见 [CLI 文档](../../docs/CLI.md)。
+安装包同时提供命令行工具 `vvyc-cli.exe`，用法参见 [CLI 文档](../../docs/CLI.md)。
 
 ## 使用概要
 
@@ -19,7 +19,7 @@ PiuLink Client 是原生纯 Rust 的 Windows 控制端，支持已保存与发�
 
 Windows 控制端已全面切换为纯 Rust（不再使用 WPF 或 Qt 接收器）：
 
-- `apps/windows-client/rust-client`：构建控制端桌面应用（Dioxus + `crates/piulink-matte-ui`）与 `piulink.exe` CLI，负责设备存储、配对/授权、应用启动、文件传输、SSH 终端以及 ICE/QUIC 直连邀请路由。
+- `apps/windows-client/rust-client`：构建控制端桌面应用（Dioxus + `crates/piulink-matte-ui`）与 `vvyc-cli.exe` CLI，负责设备存储、配对/授权、应用启动、文件传输、SSH 终端以及 ICE/QUIC 直连邀请路由。
 - `engines/rust/client-core`、`engines/rust/tunnel`、`engines/rust/integration/windows-player`：提供纯 Rust RTSP/ENet/RTP/FEC 协议栈、P2P 直连打洞、Opus 音频解码与 Windows 视频渲染播放。
 - `apps/windows-client/file-transfer`：独立文件传输协议 crate。
 

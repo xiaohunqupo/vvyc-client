@@ -54,7 +54,7 @@
 ## 四、一次性网页端（`/piulink/web`）
 
 - **发起入口**：仅限 **Windows Host** 交互式桌面发起（路径：**「本机被控中心 → 网络与传输 → OpenSSH 远程终端与密钥管理 → 网页免安装访问…」**）。macOS / Linux Host **暂不支持**网页端。
-  - *(注：当前纯 Rust Windows Host 的按钮入口在过渡阶段仍可能回退拉起 `PiuLink.Host.exe` 或打开 `https://blog.atipiu.org/piulink/web`，以实际客户端弹窗提示为准。)*
+  - *(注：当前纯 Rust Windows Host 的按钮入口在过渡阶段仍可能回退拉起 `vvyc-host.exe` 或打开 `https://blog.atipiu.org/piulink/web`，以实际客户端弹窗提示为准。)*
 - **两种链接模式**：
   - **普通控制链接**（`#<room64>.<key64>`）：临时远程控制桌面。
   - **远程演示链接**（`.present`）：默认**仅观看 + 聊天 + WebRTC 双向语音**，控制方需申请 32 位 hex `grant` 令牌并经被控端同意后才可键鼠操作。

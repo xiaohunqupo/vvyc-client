@@ -41,7 +41,7 @@ const SHORTCUT_KEY_OPTIONS: &[(u8, &str)] = &[
 fn custom_shortcuts_path() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|base| {
         PathBuf::from(base)
-            .join("PiuLink")
+            .join("VVRemote")
             .join("Client")
             .join("custom_shortcuts.json")
     })

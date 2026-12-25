@@ -108,7 +108,7 @@ impl FileSession {
         cancelled: &AtomicBool,
     ) -> Result<Authorization, String> {
         check_cancelled(cancelled)?;
-        let machine_name = env::var("COMPUTERNAME").unwrap_or_else(|_| "PiuLink Windows".into());
+        let machine_name = env::var("COMPUTERNAME").unwrap_or_else(|_| "VV远程".into());
         let payload = serde_json::to_vec(&BindRequest {
             device_id: &self.device_id,
             device_name: &machine_name,
@@ -318,7 +318,7 @@ impl FileSession {
         let peer = self.bind(companion_port, Some(port), cancelled)?;
         if self.tunnel.is_none() && peer.receiver_port.unwrap_or(STANDARD_PORT) != port {
             return Err(
-                "标准接收端口正在使用，请更新对方的 PiuLink Host 以启用 Windows 文件接收。".into(),
+                "标准接收端口正在使用，请更新对方的 VVRemote Host 以启用 Windows 文件接收。".into(),
             );
         }
         Ok(peer.token)
@@ -379,7 +379,7 @@ pub(crate) fn send_dropped_files_on(
     for byte in fingerprint {
         write!(device_id, "{byte:02X}").expect("writing to String cannot fail");
     }
-    let machine_name = env::var("COMPUTERNAME").unwrap_or_else(|_| "PiuLink Windows".into());
+    let machine_name = env::var("COMPUTERNAME").unwrap_or_else(|_| "VV远程".into());
     let payload = serde_json::to_vec(&BindRequest {
         device_id: &device_id,
         device_name: &machine_name,

@@ -27,7 +27,7 @@ pub(crate) fn load_matte_theme() -> MatteTheme {
     // Keep system::load_matte_theme referenced to avoid dead_code warnings in system.rs.
     let _legacy_loader: fn() -> MatteTheme = system::load_matte_theme;
 
-    let path = wide(r"Software\ATIPiu Labs\PiuLink Windows\Appearance");
+    let path = wide(r"Software\VVRemote\Windows\Appearance");
     let field = wide("MatteTheme");
     let mut key: HKEY = null_mut();
     let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_READ, &mut key) };
@@ -74,7 +74,7 @@ pub(crate) fn load_matte_theme() -> MatteTheme {
     parsed
 }
 
-const APPEARANCE_KEY: &str = r"Software\ATIPiu Labs\PiuLink Windows\Appearance";
+const APPEARANCE_KEY: &str = r"Software\VVRemote\Windows\Appearance";
 
 fn load_appearance_bool(name: &str, default: bool) -> bool {
     use std::ffi::OsString;

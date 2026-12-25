@@ -30,9 +30,9 @@ pub(super) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-pub const AUTOSTART_VALUE_NAME: &str = "PiuLinkHost";
-pub const CLIENT_AUTOSTART_VALUE_NAME: &str = "PiuLink";
-pub const LEGACY_HOST_AUTOSTART_VALUE_NAME: &str = "PiuLink Host";
+pub const AUTOSTART_VALUE_NAME: &str = crate::product::HOST_AUTOSTART;
+pub const CLIENT_AUTOSTART_VALUE_NAME: &str = crate::product::CLIENT_AUTOSTART;
+pub const LEGACY_HOST_AUTOSTART_VALUE_NAME: &str = "VVRemote Host";
 
 #[cfg(windows)]
 const AUTOSTART_RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -50,7 +50,7 @@ pub fn is_startup_approved_disabled(data: &[u8]) -> bool {
 pub fn autostart_command_line() -> String {
     match std::env::current_exe() {
         Ok(exe) => format!("\"{}\" --silent", exe.display()),
-        Err(_) => "PiuLink.Host.exe --silent".to_string(),
+        Err(_) => format!("{} --silent", crate::product::HOST_EXE),
     }
 }
 
@@ -450,7 +450,7 @@ pub fn set_windows_autostart(value_name: &str, enabled: bool, command_line: &str
     }
 }
 
-/// Removes the legacy spaced `PiuLink Host` Run entry and its StartupApproved override.
+/// Removes the legacy spaced `VVRemote Host` Run entry and its StartupApproved override.
 pub fn clear_legacy_windows_autostart() {
     let _ = set_windows_autostart(LEGACY_HOST_AUTOSTART_VALUE_NAME, false, "");
 }

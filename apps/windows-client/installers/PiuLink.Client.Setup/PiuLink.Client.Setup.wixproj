@@ -6,7 +6,7 @@
     <Cultures>zh-CN</Cultures>
     <ClientVersionFile>$(MSBuildThisFileDirectory)..\..\rust-client\installer-version.txt</ClientVersionFile>
     <ClientVersion>$([System.IO.File]::ReadAllText('$(ClientVersionFile)').Trim())</ClientVersion>
-    <OutputName>PiuLink-Client-$(ClientVersion)-win-x64</OutputName>
+    <OutputName>vvyc-client-$(ClientVersion)-win-x64</OutputName>
     <BindTrackingFilePrefix>$(OutputName)</BindTrackingFilePrefix>
     <PublishDirectory>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\..\..\artifacts\windows-client-msi\payload'))</PublishDirectory>
     <DefineConstants>PublishDir=$(PublishDirectory);ClientVersion=$(ClientVersion);LicenseRtf=$(MSBuildThisFileDirectory)..\..\..\windows-suite\PiuLink-License.zh-CN.rtf</DefineConstants>

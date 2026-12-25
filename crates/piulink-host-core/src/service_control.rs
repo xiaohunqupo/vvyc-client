@@ -6,7 +6,7 @@
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 
-pub const RUST_STREAM_SERVICE_NAME: &str = "PiuLinkRustStream";
+pub const RUST_STREAM_SERVICE_NAME: &str = crate::product::STREAM_SERVICE;
 pub const LEGACY_SUNSHINE_SERVICE_NAME: &str = "SunshineService";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,7 +170,7 @@ pub fn set_service_start_type_with_fallback(service_name: &str, auto: bool) -> R
     }
 }
 
-/// Evaluates whether the PiuLink streaming service (`PiuLinkRustStream`) is installed and running.
+/// Evaluates whether the PiuLink streaming service (`VVRemoteStream`) is installed and running.
 /// Never falls back to `SunshineService` so standalone Sunshine installations cannot mask a missing
 /// or stopped PiuLink service.
 pub fn guardian_check() -> ServiceStatusSnapshot {
@@ -178,7 +178,7 @@ pub fn guardian_check() -> ServiceStatusSnapshot {
 }
 
 /// Returns `true` when a standalone third-party `SunshineService` (whose `ImagePath` does not point
-/// into `PiuLink Host`) is registered in the Windows Service Control Manager.
+/// into `VVRemote Host`) is registered in the Windows Service Control Manager.
 pub fn is_external_sunshine_service_installed() -> bool {
     #[cfg(windows)]
     {
@@ -1338,7 +1338,7 @@ mod tests {
             r#""C:\Program Files\Sunshine\tools\sunshinesvc.exe""#
         ));
         assert!(!is_external_sunshine_image_path(
-            r#""C:\Program Files\ATIPiu Labs\PiuLink Host\engine\tools\sunshinesvc.exe""#
+            r#""C:\Program Files\VVRemote\VVRemote Host\engine\tools\sunshinesvc.exe""#
         ));
         assert!(!is_external_sunshine_image_path(""));
     }

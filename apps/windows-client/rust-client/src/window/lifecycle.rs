@@ -25,7 +25,7 @@ pub fn run() {
             return;
         }
         let _mutex = InstanceMutex(mutex);
-        let icon_path = executable.with_file_name("PiuLink.ico");
+        let icon_path = executable.with_file_name("vv-remote.ico");
         use std::os::windows::ffi::OsStrExt;
         let icon_path: Vec<_> = icon_path.as_os_str().encode_wide().chain([0]).collect();
         let icon = LoadImageW(

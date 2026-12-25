@@ -16,6 +16,7 @@ pub mod local_access;
 pub mod microphone;
 pub mod models;
 pub mod official_links;
+pub mod product;
 pub mod recovery;
 pub mod service_control;
 pub mod shared_text;
@@ -230,7 +231,7 @@ mod tests {
     #[test]
     fn windows_named_pipe_local_access_roundtrip() {
         let dir = temp_dir("pipe");
-        let pipe_name = format!("ATIPiuLabs.PiuLink.Host.UnitTest.{}", Uuid::new_v4().simple());
+        let pipe_name = format!("ATIPiuLabs.VVRemote.Host.UnitTest.{}", Uuid::new_v4().simple());
         let stop = Arc::new(AtomicBool::new(false));
         let state = Arc::new(Mutex::new(local_access::HostRuntimeState::new(
             config::HostConfig::new(dir.clone()),

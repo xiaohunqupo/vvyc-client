@@ -62,14 +62,14 @@ static CUSTOM_PORT_CACHE: AtomicU16 = AtomicU16::new(0);
 fn custom_port_file() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .map(|base| base.join("PiuLink").join("Client").join("custom-port.txt"))
+        .map(|base| base.join("VVRemote").join("Client").join("custom-port.txt"))
 }
 
 fn default_stream_settings_file() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .map(|base| {
-            base.join("PiuLink")
+            base.join("VVRemote")
                 .join("Client")
                 .join("default-stream-settings.json")
         })
@@ -79,7 +79,7 @@ fn player_display_modes_file() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .map(|base| {
-            base.join("PiuLink")
+            base.join("VVRemote")
                 .join("Client")
                 .join("player-display-modes.json")
         })
@@ -89,7 +89,7 @@ fn player_hud_modes_file() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .map(|base| {
-            base.join("PiuLink")
+            base.join("VVRemote")
                 .join("Client")
                 .join("player-hud-modes.json")
         })
@@ -409,7 +409,7 @@ fn rendezvous_servers_file() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .map(|base| {
-            base.join("PiuLink")
+            base.join("VVRemote")
                 .join("Client")
                 .join("rendezvous-servers.json")
         })

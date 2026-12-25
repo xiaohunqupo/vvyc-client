@@ -6,6 +6,7 @@ pub mod error;
 pub mod merge;
 pub mod migrate;
 pub mod paths;
+pub mod product;
 pub mod schema;
 pub mod store;
 

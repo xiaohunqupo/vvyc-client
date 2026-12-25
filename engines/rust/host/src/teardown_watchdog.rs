@@ -32,7 +32,7 @@ pub(crate) fn session_guardian_enabled() -> bool {
         return true;
     };
     let path = std::path::PathBuf::from(base)
-        .join("PiuLink")
+        .join("VVRemote")
         .join("RustHost")
         .join("host-prefs.json");
     std::fs::read_to_string(path)

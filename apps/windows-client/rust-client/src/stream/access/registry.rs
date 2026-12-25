@@ -20,7 +20,7 @@ use windows_sys::{
     },
 };
 
-const KNOWN: &str = r"Software\ATIPiu Labs\PiuLink Client\AccessHosts";
+const KNOWN: &str = r"Software\VVRemote\Client\AccessHosts";
 
 pub(super) fn read(id: &Uuid) -> Result<Option<String>, String> {
     match Key::open(HKEY_CURRENT_USER, KNOWN, KEY_READ)? {

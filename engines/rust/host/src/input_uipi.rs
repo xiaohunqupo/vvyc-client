@@ -129,7 +129,7 @@ impl UipiBlockInfo {
             )
         } else {
             format!(
-                "Input: UIPI blocked input to elevated {} window (pid={}, integrity={}); run PiuLink Host as a Windows service (SYSTEM) or elevated process to control elevated windows (uipi_blocked_count={})",
+                "Input: UIPI blocked input to elevated {} window (pid={}, integrity={}); run VVRemote Host as a Windows service (SYSTEM) or elevated process to control elevated windows (uipi_blocked_count={})",
                 self.source.as_str(),
                 self.target_pid,
                 target_desc,

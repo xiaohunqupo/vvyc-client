@@ -461,7 +461,7 @@ impl Sessions {
                             let _ = thread::Builder::new()
                                 .name("piulink-post-session-recovery".into())
                                 .spawn(move || {
-                                    // 7s grace delay so a live PiuLink.Host.exe watcher runs first.
+                                    // 7s grace delay so a live vvyc-host.exe watcher runs first.
                                     const GRACE_STEPS: usize = 14;
                                     for _ in 0..GRACE_STEPS {
                                         thread::sleep(Duration::from_millis(500));

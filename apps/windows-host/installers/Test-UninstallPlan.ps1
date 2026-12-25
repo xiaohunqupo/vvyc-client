@@ -13,7 +13,7 @@ if (@(Get-SunshineUninstallPlan @() -HasMarker:$true).Count -ne 0) { throw 'Abse
 $rejected=$false
 try { Get-SunshineUninstallPlan @([pscustomobject]@{DisplayName='Sunshine';PSChildName='bad';WindowsInstaller=0;UninstallString='cmd.exe /c arbitrary'}) -HasMarker:$true } catch {$rejected=$true}
 if (!$rejected) { throw 'Untrusted uninstall command accepted' }
-[xml]$xml=Get-Content (Join-Path $PSScriptRoot 'PiuLink.Host.Setup\Package.wxs') -Raw
+[xml]$xml=Get-Content (Join-Path $PSScriptRoot 'VVRemote.Host.Setup\Package.wxs') -Raw
 $ns=[Xml.XmlNamespaceManager]::new($xml.NameTable);$ns.AddNamespace('w','http://wixtoolset.org/schemas/v4/wxs')
 if ($xml.SelectSingleNode('//w:CustomAction[@Id="RemoveStandaloneSunshineOnUninstall"]',$ns)) { throw 'PiuLink must never uninstall a separate Sunshine installation' }
 'PASS legacy cleanup plan and separation from PiuLink MSI uninstall'

@@ -1,4 +1,4 @@
-//! Pure-Rust `PiuLink.Host.exe` daemon & MSI/CLI action handler.
+//! Pure-Rust `vvyc-host.exe` daemon & MSI/CLI action handler.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 #[cfg(windows)]
@@ -196,17 +196,17 @@ fn parse_args(args: &[String]) -> Result<HostArgs> {
 
 fn print_help() {
     println!(
-        "PiuLink.Host (Pure Rust)\n\
+        "vvyc-host (Pure Rust)\n
          \n\
          Usage:\n\
-           PiuLink.Host.exe [--silent] [--pipe-name <name>] [--companion-port <port>]\n\
-           PiuLink.Host.exe --exit [--pipe-name <name>]\n\
-           PiuLink.Host.exe --status [--pipe-name <name>]\n\
-           PiuLink.Host.exe --repair-desktop\n\
-           PiuLink.Host.exe --msi-{{install|rollback|commit}}-{{display|microphone|speaker}}\n\
-           PiuLink.Host.exe --{{save|restore}}-setup-audio\n\
-           PiuLink.Host.exe --send <file...>\n\
-           PiuLink.Host.exe --send-shared-text <uuid>"
+           vvyc-host.exe [--silent] [--pipe-name <name>] [--companion-port <port>]\n\
+           vvyc-host.exe --exit [--pipe-name <name>]\n\
+           vvyc-host.exe --status [--pipe-name <name>]\n\
+           vvyc-host.exe --repair-desktop\n\
+           vvyc-host.exe --msi-{{install|rollback|commit}}-{{display|microphone|speaker}}\n\
+           vvyc-host.exe --{{save|restore}}-setup-audio\n\
+           vvyc-host.exe --send <file...>\n\
+           vvyc-host.exe --send-shared-text <uuid>"
     );
 }
 
@@ -238,7 +238,7 @@ impl SingleInstanceGuard {
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '_' })
             .collect();
-        let mutex_name = format!("Local\\PiuLink.Host.Instance.{sanitized}");
+        let mutex_name = format!("Local\\vvyc-host.Instance.{sanitized}");
         let wide: Vec<u16> = mutex_name.encode_utf16().chain(std::iter::once(0)).collect();
         let handle = unsafe { CreateMutexW(std::ptr::null(), 1, wide.as_ptr()) };
         if handle.is_null() {
@@ -247,7 +247,7 @@ impl SingleInstanceGuard {
         if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
             unsafe { CloseHandle(handle) };
             let msg = format!(
-                "Another PiuLink.Host instance is already running for pipe '{pipe_name}' (mutex='{mutex_name}', current_pid={}). If this happened after an upgrade, check for a leftover PiuLink.Host.exe process holding the lock or run 'PiuLink.Host.exe --exit'.",
+                "Another vvyc-host instance is already running for pipe '{pipe_name}' (mutex='{mutex_name}', current_pid={}). If this happened after an upgrade, check for a leftover vvyc-host.exe process holding the lock or run 'vvyc-host.exe --exit'.",
                 std::process::id()
             );
             return Err(anyhow::Error::new(AlreadyRunningError(msg)));
@@ -302,7 +302,7 @@ fn run() -> Result<()> {
             if let Some(err) = reply.error {
                 bail!("Host rejected --exit: {err}");
             }
-            println!("PiuLink.Host shutdown acknowledged ({pipe_name}).");
+            println!("vvyc-host shutdown acknowledged ({pipe_name}).");
             return Ok(());
         }
         #[cfg(not(windows))]
@@ -668,14 +668,14 @@ fn run() -> Result<()> {
         };
         if needs_register {
             if let Err(err) = set_windows_autostart(AUTOSTART_VALUE_NAME, true, &startup_cmd) {
-                eprintln!("PiuLink Host: failed to ensure Windows startup entry: {err}");
+                eprintln!("VVRemote Host: failed to ensure Windows startup entry: {err}");
             }
         }
         clear_legacy_windows_autostart();
         let _ = set_service_start_type(RUST_STREAM_SERVICE_NAME, true);
         let _ = ensure_failure_recovery(RUST_STREAM_SERVICE_NAME);
         if let Err(err) = start_service(RUST_STREAM_SERVICE_NAME) {
-            eprintln!("PiuLink Host: failed to auto-start streaming service: {err}");
+            eprintln!("VVRemote Host: failed to auto-start streaming service: {err}");
         }
     }
     let admin_port_for_bg = runtime.config.derived_ports().admin;
@@ -865,7 +865,7 @@ fn run() -> Result<()> {
     }
 
     if !args.silent {
-        println!("PiuLink.Host (pure Rust) listening on pipe: {pipe_name}");
+        println!("vvyc-host (pure Rust) listening on pipe: {pipe_name}");
         if let Some(comp) = &companion {
             println!("DisplayCompanionServer listening on {}", comp.local_addr());
         }
@@ -1064,7 +1064,7 @@ fn run_prelogin_bridge(config: &HostConfig, args: &HostArgs) -> Result<()> {
         Some(server) => server,
         None if saw_addr_in_use => {
             return Err(anyhow::Error::new(AlreadyRunningError(format!(
-                "prelogin companion listener port {bind_addr} is already in use by another PiuLink.Host instance"
+                "prelogin companion listener port {bind_addr} is already in use by another vvyc-host instance"
             ))));
         }
         None => {
@@ -1098,7 +1098,7 @@ fn run_prelogin_bridge(config: &HostConfig, args: &HostArgs) -> Result<()> {
     );
     recovery_exit.append_diag_line("PRELOGIN_BRIDGE_HANDOFF_EXIT reason=handoff_event_signaled");
 
-    // Release TCP 48011 immediately on handoff so the signed-in user's PiuLink.Host can bind it.
+    // Release TCP 48011 immediately on handoff so the signed-in user's VVRemote.Host can bind it.
     drop(companion);
     drop(direct_invite_runner);
 
@@ -1224,7 +1224,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("PiuLink.Host error: {err}");
+            eprintln!("vvyc-host error: {err}");
             if err.downcast_ref::<AlreadyRunningError>().is_some() {
                 ExitCode::from(EXIT_ALREADY_RUNNING)
             } else {
@@ -1243,13 +1243,13 @@ mod tests {
         let args: Vec<String> = vec![
             "--silent".into(),
             "--pipe-name".into(),
-            "ATIPiuLabs.PiuLink.Host.Test.123".into(),
+            "ATIPiuLabs.VVRemote.Host.Test.123".into(),
         ];
         let parsed = parse_args(&args).unwrap();
         assert!(parsed.silent);
         assert_eq!(
             parsed.pipe_name.as_deref(),
-            Some("ATIPiuLabs.PiuLink.Host.Test.123")
+            Some("ATIPiuLabs.VVRemote.Host.Test.123")
         );
 
         let msi = parse_args(&["--msi-install-display".into()]).unwrap();

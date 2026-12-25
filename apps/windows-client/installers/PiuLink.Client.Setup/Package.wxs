@@ -1,16 +1,16 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:firewall="http://wixtoolset.org/schemas/v4/wxs/firewall"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
-  <Package Id="ATIPiuLabs.PiuLink.Client" Name="PiuLink Client" Manufacturer="ATIPiu Labs"
+  <Package Id="VVRemote.Client" Name="VVRemote Client" Manufacturer="VVRemote"
            Version="$(var.ClientVersion)" Scope="perMachine" Language="2052" Codepage="936">
-    <MajorUpgrade IgnoreLanguage="yes" AllowSameVersionUpgrades="yes" DowngradeErrorMessage="已安装较新版本的 PiuLink 控制端。" />
+    <MajorUpgrade IgnoreLanguage="yes" AllowSameVersionUpgrades="yes" DowngradeErrorMessage="已安装较新版本的 VV远程。" />
     <ui:WixUI Id="WixUI_Minimal" />
     <UIRef Id="WixUI_ErrorProgressText" />
     <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
-    <Icon Id="PiuLinkIcon" SourceFile="$(var.PublishDir)\PiuLink.ico" />
+    <Icon Id="PiuLinkIcon" SourceFile="$(var.PublishDir)\vv-remote.ico" />
     <Property Id="INSTALLFOLDER" Secure="yes">
-      <RegistrySearch Id="PreviousClientInstallFolder" Root="HKLM" Key="Software\ATIPiu Labs\PiuLink Client"
+      <RegistrySearch Id="PreviousClientInstallFolder" Root="HKLM" Key="Software\VVRemote\Client"
                       Name="InstallLocation" Type="raw" Bitness="always64" />
     </Property>
     <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" Sequence="execute" />
@@ -18,22 +18,22 @@
                   ExeCommand="&quot;[System64Folder]icacls.exe&quot; &quot;[INSTALLFOLDER].&quot; /inheritance:r /grant:r &quot;*S-1-5-18:(OI)(CI)F&quot; /grant:r &quot;*S-1-5-32-544:(OI)(CI)F&quot; /grant:r &quot;*S-1-5-32-545:(OI)(CI)RX&quot;"
                   Execute="deferred" Impersonate="no" Return="check" />
     <CustomAction Id="StopPiuLinkClientBeforeInstall" Directory="System64Folder"
-                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;$raw='[INSTALLFOLDER]'; if($raw){ $dir=[IO.Path]::GetFullPath($raw).TrimEnd('\')+'\'; $names=@('PiuLink.Client.Rust','PiuLink.Client','PiuLink-Stream-Rust','piulink-direct','piulink'); Get-Process -Name $names -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir,[StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue; for($i=0; $i -lt 15; $i++){ if(-not (Get-Process -Name $names -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir,[StringComparison]::OrdinalIgnoreCase) })){ break }; Start-Sleep -Milliseconds 200 } }&quot;"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;$raw='[INSTALLFOLDER]'; if($raw){ $dir=[IO.Path]::GetFullPath($raw).TrimEnd('\')+'\'; $names=@('vvyc','vvyc-cli','PiuLink.Client','vvyc-stream','piulink-direct','piulink'); Get-Process -Name $names -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir,[StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue; for($i=0; $i -lt 15; $i++){ if(-not (Get-Process -Name $names -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir,[StringComparison]::OrdinalIgnoreCase) })){ break }; Start-Sleep -Milliseconds 200 } }&quot;"
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="StopPiuLinkClientOnUninstall" Directory="System64Folder"
-                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;$raw='[INSTALLFOLDER]'; if($raw){ $dir=[IO.Path]::GetFullPath($raw).TrimEnd('\')+'\'; $names=@('PiuLink.Client.Rust','PiuLink.Client','PiuLink-Stream-Rust','piulink-direct','piulink'); Get-Process -Name $names -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir,[StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue; for($i=0; $i -lt 15; $i++){ if(-not (Get-Process -Name $names -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir,[StringComparison]::OrdinalIgnoreCase) })){ break }; Start-Sleep -Milliseconds 200 } }&quot;"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;$raw='[INSTALLFOLDER]'; if($raw){ $dir=[IO.Path]::GetFullPath($raw).TrimEnd('\')+'\'; $names=@('vvyc','vvyc-cli','PiuLink.Client','vvyc-stream','piulink-direct','piulink'); Get-Process -Name $names -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir,[StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue; for($i=0; $i -lt 15; $i++){ if(-not (Get-Process -Name $names -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir,[StringComparison]::OrdinalIgnoreCase) })){ break }; Start-Sleep -Milliseconds 200 } }&quot;"
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="CleanupPiuLinkClientMachineStartupOnUninstall" Directory="System64Folder"
-                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;foreach($rk in 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'){ foreach($n in 'PiuLink','PiuLinkClient','PiuLink Client'){ Remove-ItemProperty -LiteralPath $rk -Name $n -ErrorAction SilentlyContinue } }&quot;"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;foreach($rk in 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'){ foreach($n in 'VVRemote','VVRemote Client'){ Remove-ItemProperty -LiteralPath $rk -Name $n -ErrorAction SilentlyContinue } }&quot;"
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="CleanupPiuLinkClientStartupOnUninstall" Directory="System64Folder"
-                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;foreach($n in 'PiuLink','PiuLinkClient','PiuLink Client'){ Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name $n -ErrorAction SilentlyContinue }; Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'PiuLink*' } | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue&quot;"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;foreach($n in 'VVRemote','VVRemote Client'){ Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name $n -ErrorAction SilentlyContinue }; Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'VVRemote*' } | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue&quot;"
                   Execute="deferred" Impersonate="yes" Return="ignore" />
     <CustomAction Id="CleanupPiuLinkClientCacheOnUninstall" Directory="System64Folder"
-                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoP -W Hidden -C &quot;$r=Join-Path $env:LOCALAPPDATA 'PiuLink'; foreach($d in 'Updates','Installers','send-queue'){ri (Join-Path $r $d) -Rec -Fo -EA 0}; if((Test-Path -LiteralPath $r) -and -not (gci -LiteralPath $r -Force -EA 0)){ri -LiteralPath $r -Fo -EA 0}&quot;"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoP -W Hidden -C &quot;$r=Join-Path $env:LOCALAPPDATA 'VVRemote'; foreach($d in 'Updates','Installers','send-queue'){ri (Join-Path $r $d) -Rec -Fo -EA 0}; if((Test-Path -LiteralPath $r) -and -not (gci -LiteralPath $r -Force -EA 0)){ri -LiteralPath $r -Fo -EA 0}&quot;"
                   Execute="deferred" Impersonate="yes" Return="ignore" />
     <CustomAction Id="CleanupPiuLinkClientUserDataOnUninstall" Directory="System64Folder"
-                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoP -W Hidden -C &quot;$r=Join-Path $env:LOCALAPPDATA 'PiuLink'; ri (Join-Path $r 'default-stream-settings.json') -Fo -EA 0; ri (Join-Path $r 'GameStream') -Rec -Fo -EA 0; ri (Join-Path $r 'Invitations') -Rec -Fo -EA 0; ri (Join-Path $env:LOCALAPPDATA 'ATIPiu Labs\PiuLink Client') -Rec -Fo -EA 0; if((Test-Path -LiteralPath $r) -and -not (gci -LiteralPath $r -Force -EA 0)){ri -LiteralPath $r -Fo -EA 0}&quot;"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoP -W Hidden -C &quot;$r=Join-Path $env:LOCALAPPDATA 'VVRemote'; ri (Join-Path $r 'default-stream-settings.json') -Fo -EA 0; ri (Join-Path $r 'GameStream') -Rec -Fo -EA 0; ri (Join-Path $r 'Invitations') -Rec -Fo -EA 0; ri (Join-Path $env:LOCALAPPDATA 'VVRemote\Client') -Rec -Fo -EA 0; if((Test-Path -LiteralPath $r) -and -not (gci -LiteralPath $r -Force -EA 0)){ri -LiteralPath $r -Fo -EA 0}&quot;"
                   Execute="deferred" Impersonate="yes" Return="ignore" />
     <InstallExecuteSequence>
       <Custom Action="StopPiuLinkClientBeforeInstall" Before="InstallFiles" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
@@ -45,16 +45,16 @@
       <Custom Action="CleanupPiuLinkClientUserDataOnUninstall" Before="InstallFinalize" Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND PIULINK_REMOVE_USER_DATA=&quot;1&quot;" />
     </InstallExecuteSequence>
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="CompanyFolder" Name="ATIPiu Labs">
-        <Directory Id="INSTALLFOLDER" Name="PiuLink Client">
-          <Component Id="ClientInstallLocation" Guid="8D8401F8-FC14-4E5E-B21D-49203CEF425A">
-            <RegistryValue Root="HKLM" Key="Software\ATIPiu Labs\PiuLink Client" Name="InstallLocation"
+      <Directory Id="CompanyFolder" Name="VVRemote">
+        <Directory Id="INSTALLFOLDER" Name="VVRemote Client">
+          <Component Id="ClientInstallLocation" Guid="1A7C3E90-5B24-4D18-9F61-2C8A0E4B7D13">
+            <RegistryValue Root="HKLM" Key="Software\VVRemote\Client" Name="InstallLocation"
                            Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
           </Component>
-          <Component Id="NativeClientFileTransferFirewall" Guid="1C2A05F7-D16E-4E15-B749-EA00D24291FE">
-            <firewall:FirewallException Id="NativeClientFileTransferTcp" Name="PiuLink native file transfer"
-                Program="[INSTALLFOLDER]PiuLink.Client.Rust.exe" Port="48012-48013" Protocol="tcp" Profile="all" Scope="any" IgnoreFailure="yes" />
-            <RegistryValue Root="HKLM" Key="Software\ATIPiu Labs\PiuLink Client"
+          <Component Id="NativeClientFileTransferFirewall" Guid="2B8D4F01-6C35-4E29-A072-3D9B1F5C8E24">
+            <firewall:FirewallException Id="NativeClientFileTransferTcp" Name="VV远程 native file transfer"
+                Program="[INSTALLFOLDER]vvyc.exe" Port="48012-48013" Protocol="tcp" Profile="all" Scope="any" IgnoreFailure="yes" />
+            <RegistryValue Root="HKLM" Key="Software\VVRemote\Client"
                            Name="NativeFileTransferFirewall" Type="integer" Value="1" KeyPath="yes" />
           </Component>
           <Files Include="$(var.PublishDir)\**" />
@@ -63,12 +63,12 @@
     </StandardDirectory>
     <StandardDirectory Id="DesktopFolder" />
     <StandardDirectory Id="ProgramMenuFolder">
-      <Directory Id="ClientMenuFolder" Name="PiuLink">
-        <Component Id="ClientMenuShortcut" Guid="78609B5B-39AD-4913-B20D-13DC53B00D66">
-          <Shortcut Id="ClientShortcut" Name="PiuLink" Target="[INSTALLFOLDER]PiuLink.Client.Rust.exe" WorkingDirectory="INSTALLFOLDER" Icon="PiuLinkIcon" />
-          <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="PiuLink" Target="[INSTALLFOLDER]PiuLink.Client.Rust.exe" WorkingDirectory="INSTALLFOLDER" Icon="PiuLinkIcon" />
+      <Directory Id="ClientMenuFolder" Name="VV远程">
+        <Component Id="ClientMenuShortcut" Guid="3C9E5012-7D46-4F3A-B183-4E0C2A6D9F35">
+          <Shortcut Id="ClientShortcut" Name="VV远程" Target="[INSTALLFOLDER]vvyc.exe" WorkingDirectory="INSTALLFOLDER" Icon="PiuLinkIcon" />
+          <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="VV远程" Target="[INSTALLFOLDER]vvyc.exe" WorkingDirectory="INSTALLFOLDER" Icon="PiuLinkIcon" />
           <RemoveFolder Id="RemoveClientMenu" On="uninstall" />
-          <RegistryValue Root="HKCU" Key="Software\ATIPiu Labs\PiuLink Client" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+          <RegistryValue Root="HKCU" Key="Software\VVRemote\Client" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
         </Component>
       </Directory>
     </StandardDirectory>
