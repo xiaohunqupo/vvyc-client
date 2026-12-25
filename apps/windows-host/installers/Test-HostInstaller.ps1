@@ -331,17 +331,40 @@ if ($rust) {
     if (-not $fwTable) {
         throw 'Host MSI is missing WixFirewallException table for inbound UDP firewall rules.'
     }
-    $fwView = $database.OpenView(('SELECT `Name`, `Program` FROM `{0}`' -f $fwTable))
+    $fwView = $database.OpenView(('SELECT `Name`, `Program`, `Port`, `Protocol` FROM `{0}`' -f $fwTable))
     $fwView.Execute()
-    $hasDirectFirewall = $false
+    $rules = @()
     while ($row = $fwView.Fetch()) {
-        if ($row.StringData(1) -eq 'PiuLink direct P2P tunnel' -and $row.StringData(2) -like '*vvyc-direct.exe*') {
-            $hasDirectFirewall = $true
+        $rules += [pscustomobject]@{
+            Name = $row.StringData(1)
+            Program = $row.StringData(2)
+            Port = $row.StringData(3)
+            Protocol = $row.StringData(4)
         }
     }
     $fwView.Close()
-    if (!$hasDirectFirewall) {
-        throw "Host MSI is missing required inbound UDP firewall rule 'PiuLink direct P2P tunnel' for vvyc-direct.exe."
+    $requiredRules = @(
+        @{ Name = 'VV远程 stream pairing TLS'; Program = 'vvyc-stream-host.exe'; Port = '58984'; Protocol = '6' }
+        @{ Name = 'VV远程 stream discovery'; Program = 'vvyc-stream-host.exe'; Port = '58989'; Protocol = '6' }
+        @{ Name = 'VV远程 stream session'; Program = 'vvyc-stream-host.exe'; Port = '59010'; Protocol = '6' }
+        @{ Name = 'VV远程 video'; Program = 'vvyc-stream-host.exe'; Port = '58998'; Protocol = '17' }
+        @{ Name = 'VV远程 stream control'; Program = 'vvyc-stream-host.exe'; Port = '58999'; Protocol = '17' }
+        @{ Name = 'VV远程 audio'; Program = 'vvyc-stream-host.exe'; Port = '59000'; Protocol = '17' }
+        @{ Name = 'VV远程 browser direct access'; Program = 'vvyc-web-host.exe'; Port = '62620-62635'; Protocol = '17' }
+        @{ Name = 'VV远程 display discovery'; Program = 'vvyc-host.exe'; Port = '58011'; Protocol = '6' }
+        @{ Name = 'VV远程 file transfer'; Program = 'vvyc-host.exe'; Port = '58012'; Protocol = '6' }
+        @{ Name = 'VV远程 direct P2P tunnel'; Program = 'vvyc-direct.exe'; Port = ''; Protocol = '17' }
+    )
+    foreach ($required in $requiredRules) {
+        $matched = @($rules | Where-Object {
+            $_.Name -eq $required.Name -and
+            $_.Program -like ('*' + $required.Program) -and
+            $_.Port -eq $required.Port -and
+            $_.Protocol -eq $required.Protocol
+        })
+        if ($matched.Count -ne 1) {
+            throw "Host MSI is missing inbound firewall rule '$($required.Name)' for $($required.Program) port '$($required.Port)'."
+        }
     }
 }
 Write-Output 'PASS embedded engine, share target, service registration, migration guard, persistent identity, no nested installer or runtime config'

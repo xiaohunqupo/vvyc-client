@@ -10,6 +10,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $Bundle = (Resolve-Path -LiteralPath $Bundle).Path
 $inputs = @{ Host=(Resolve-Path -LiteralPath $HostMsi).Path; Client=(Resolve-Path -LiteralPath $ClientMsi).Path }
+& "$PSScriptRoot/../windows-client/installers/Test-ClientInstaller.ps1" -InstallerPath $inputs.Client
+if ($LASTEXITCODE) { throw "Test-ClientInstaller.ps1 failed with exit code $LASTEXITCODE." }
 # A fresh directory prevents an earlier extraction from masking missing media.
 $work = (New-Item -ItemType Directory -Path $WorkDirectory).FullName
 $targets = & dotnet msbuild "$PSScriptRoot/PiuLink.Windows.wixproj" -nologo -getProperty:WixTargetsPath
