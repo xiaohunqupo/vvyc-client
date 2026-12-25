@@ -356,7 +356,17 @@ pub(super) fn start_stream(
     app_id: Option<u32>,
     route_id: Option<Uuid>,
 ) {
-    start_stream_inner(state, target, app, app_id, route_id, None, None, None, None);
+    start_stream_inner(state, target, app, app_id, route_id, None, None, None, None, false);
+}
+
+pub(super) fn start_stream_view(
+    state: Signal<MatteUiState>,
+    target: String,
+    app: String,
+    app_id: Option<u32>,
+    route_id: Option<Uuid>,
+) {
+    start_stream_inner(state, target, app, app_id, route_id, None, None, None, None, true);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -370,6 +380,7 @@ pub(super) fn start_stream_inner(
     settings_override: Option<StreamSettings>,
     display_override: Option<Option<String>>,
     reconfigure_from: Option<RecoveryPeer>,
+    view_only: bool,
 ) {
     let mut s = state.write();
     s.live_streams.retain(|entry| entry.running.load(Ordering::Acquire));
@@ -493,8 +504,9 @@ pub(super) fn start_stream_inner(
             }
         }
     }
-    let privacy = privacy_override
-        .unwrap_or_else(|| s.privacy_target.as_deref() == Some(target.as_str()));
+    let privacy = !view_only
+        && privacy_override
+            .unwrap_or_else(|| s.privacy_target.as_deref() == Some(target.as_str()));
     let cancel = Arc::new(AtomicBool::new(false));
     let reconfigure = Arc::new(ReconfigureControl::default());
     let stream_running = Arc::new(AtomicBool::new(true));
@@ -506,6 +518,7 @@ pub(super) fn start_stream_inner(
             name: app.clone(),
         },
         privacy,
+        view_only,
         route_id,
     };
     s.active_cancel = Some(cancel.clone());
@@ -523,6 +536,7 @@ pub(super) fn start_stream_inner(
         running: stream_running.clone(),
         cancel: cancel.clone(),
         reconfigure: reconfigure.clone(),
+        started_at: std::time::Instant::now(),
     });
     s.progress = 0.16;
     s.connection_text = if is_reconfigure {
@@ -556,6 +570,7 @@ pub(super) fn start_stream_inner(
                 display,
                 settings,
                 privacy,
+                view_only,
                 reconfigure_from,
                 reconfigure,
             },

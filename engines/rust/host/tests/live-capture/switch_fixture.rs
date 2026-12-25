@@ -97,6 +97,7 @@ fn original_session_delivers_a_b_a_when_capture_outputs_change() -> Result<()> {
             stop: stop.clone(),
             done: done.clone(),
             desktop: None,
+            view_only: false,
         }],
         ..Registry::default()
     }));

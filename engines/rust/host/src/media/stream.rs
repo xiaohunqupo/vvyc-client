@@ -266,6 +266,7 @@ pub fn stream(
     capture_method: Option<&str>,
     capture_adapter: Option<&str>,
     input_settings: crate::input::Settings,
+    view_only: bool,
     prepared_display: bool,
     desktop: Option<&crate::session::DesktopLease>,
     live: Arc<LiveCapture>,
@@ -277,6 +278,7 @@ pub fn stream(
     // Keep the system and display awake on this streaming thread for the whole
     // session (including gamepad-only sessions); Drop releases ES_CONTINUOUS.
     let _display_awake = crate::display_power::DisplayAwake::acquire();
+    let _session_presence = crate::display_power::SessionPresence::begin(view_only);
     let video_socket = video.socket();
     let mut capture = None;
     let mut capture_generation = 0;
@@ -290,6 +292,7 @@ pub fn stream(
     let mut sound: Option<crate::audio::RecoverableWorker> = None;
     let mut connected = false;
     let mut input = crate::input::SessionInput::new(input_settings);
+    input.set_view_only(view_only);
     let mut display_switch: Option<thread::JoinHandle<()>> = None;
     let mut capture_recovery = CaptureRecovery::default();
     let mut secure_switch = SecureDesktopSwitch::default();

@@ -81,6 +81,22 @@ pub(super) fn App() -> Element {
                 was_minimized = minimized;
             }
         });
+        spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let needs_tick = {
+                    let s = state.read();
+                    s.live_streams
+                        .iter()
+                        .any(|entry| entry.running.load(Ordering::Acquire))
+                        || s.local_host.active_stream_count > 0
+                };
+                if needs_tick {
+                    let mut s = state.write();
+                    s.vv.session_tick = s.vv.session_tick.wrapping_add(1);
+                }
+            }
+        });
         if open_host_on_start {
             spawn_load_authorized_devices(state);
             spawn_load_host_languages(state);

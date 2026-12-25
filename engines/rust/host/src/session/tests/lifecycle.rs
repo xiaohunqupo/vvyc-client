@@ -321,6 +321,7 @@ fn launch_early_returns_do_not_deadlock_and_clear_reservation() {
             stop: Arc::new(SessionStop::new(None)),
             done: Arc::new(AtomicBool::new(false)),
             desktop: None,
+            view_only: false,
         });
     }
 

@@ -175,6 +175,7 @@ impl Window {
             display,
             settings,
             privacy: destination.privacy,
+            view_only: false,
             route_id: destination.route_id,
             reconfigure_from: previous,
             reconfigure: control.clone(),

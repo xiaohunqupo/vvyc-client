@@ -229,7 +229,7 @@ impl PlaybackHooks for Hooks {
                 .unwrap_or_default();
             let allow_file_ops = !self.controls.view_only.load(Ordering::Relaxed);
             let mut pipe_failed = false;
-            if microphone != 0 {
+            if microphone != 0 && !self.controls.view_only_locked {
                 if let Err(err) = pipe.request_microphone(
                     microphone > 0,
                     self.controls.microphone_port.load(Ordering::Acquire),

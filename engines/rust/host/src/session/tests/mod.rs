@@ -40,6 +40,7 @@ pub(super) fn active_session(owner: Vec<u8>, done: Arc<AtomicBool>) -> Active {
         stop: Arc::new(SessionStop::default()),
         done,
         desktop: None,
+        view_only: false,
     }
 }
 

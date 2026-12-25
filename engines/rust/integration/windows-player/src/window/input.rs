@@ -208,6 +208,9 @@ impl State {
     }
 
     pub(super) unsafe fn toggle_view_only(&self, window: HWND) {
+        if self.controls.view_only_locked {
+            return;
+        }
         let now_view_only = !self.controls.view_only.fetch_xor(true, Ordering::Relaxed);
         if now_view_only {
             self.release(window);

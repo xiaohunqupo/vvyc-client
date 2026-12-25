@@ -64,6 +64,7 @@ struct Active {
     stop: Arc<SessionStop>,
     done: Arc<AtomicBool>,
     desktop: Option<Weak<SharedDesktop>>,
+    view_only: bool,
 }
 
 pub struct Sessions {
@@ -205,6 +206,23 @@ impl Sessions {
         drop(registry);
         drop(retired);
         (app_id, playing)
+    }
+
+    pub fn view_only_active(&self) -> bool {
+        let mut registry = self.registry.lock().unwrap();
+        let retired = registry.prune_finished_active();
+        let playing = registry
+            .active()
+            .filter(|s| s.playing.load(Ordering::Acquire))
+            .count();
+        let view_only = playing > 0
+            && registry
+                .active()
+                .filter(|s| s.playing.load(Ordering::Acquire))
+                .all(|s| s.view_only);
+        drop(registry);
+        drop(retired);
+        view_only
     }
     pub fn active_encoder(&self) -> Option<Selection> {
         self.registry.lock().unwrap().active().next().map(|s| s.encoder)

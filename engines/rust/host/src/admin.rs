@@ -697,6 +697,7 @@ fn handle<R: BufRead>(
             }
             Some("/api/piulink/state") => {
                 let (current_app, playing) = host.sessions.status();
+                let view_only = host.sessions.view_only_active();
                 let (launch_pending, display_prepared) = host
                     .gate
                     .as_ref()
@@ -707,6 +708,7 @@ fn handle<R: BufRead>(
                     200,
                     json!({
                         "activeStreams": playing,
+                        "viewOnly": view_only,
                         "currentApplicationId": current_app.unwrap_or(0),
                         "launchPending": launch_pending,
                         "displayPrepared": display_prepared,

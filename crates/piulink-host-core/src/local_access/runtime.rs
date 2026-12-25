@@ -31,6 +31,7 @@ pub struct HostRuntimeState {
     pub companion_listening: bool,
     pub file_transfer_listening: bool,
     pub active_stream_count: u32,
+    pub incoming_view_only: bool,
     pub active_stream_fingerprints: Vec<String>,
     pub headless: bool,
     pub shutdown_requested: Arc<AtomicBool>,
@@ -109,6 +110,7 @@ impl HostRuntimeState {
             companion_listening: false,
             file_transfer_listening: false,
             active_stream_count: 0,
+            incoming_view_only: false,
             active_stream_fingerprints: Vec::new(),
             headless: true,
             shutdown_requested,
@@ -139,8 +141,14 @@ impl HostRuntimeState {
         let admin_port = self.config.derived_ports().admin;
         let host_fp = self.lock_authority().host_fingerprint().to_string();
         match crate::stream_admin::get_stream_state_on_port(admin_port, Some(host_fp.as_str())) {
-            Ok(st) => self.active_stream_count = st.active_streams,
-            Err(_) => self.active_stream_count = 0,
+            Ok(st) => {
+                self.active_stream_count = st.active_streams;
+                self.incoming_view_only = st.active_streams > 0 && st.view_only;
+            }
+            Err(_) => {
+                self.active_stream_count = 0;
+                self.incoming_view_only = false;
+            }
         }
     }
 
@@ -372,6 +380,7 @@ impl HostRuntimeState {
             stream_engine_issue,
             service_stopped,
             active_stream_count: self.active_stream_count,
+            incoming_view_only: self.incoming_view_only,
             active_stream_fingerprints: self.active_stream_fingerprints.clone(),
             companion_listening: self.companion_listening,
             file_transfer_listening: self.file_transfer_listening,

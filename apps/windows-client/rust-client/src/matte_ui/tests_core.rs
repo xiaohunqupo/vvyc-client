@@ -315,11 +315,13 @@ use super::tests_helpers::*;
                 target: host_a.clone(),
                 app: Application { id: Some(1), name: "Desktop".to_string() },
                 privacy: false,
+                view_only: false,
                 route_id: None,
             },
             running: run_a.clone(),
             cancel: cancel_a,
             reconfigure: ctrl_a.clone(),
+            started_at: std::time::Instant::now(),
         });
 
         let ctrl_b = Arc::new(ReconfigureControl::default());
@@ -332,11 +334,13 @@ use super::tests_helpers::*;
                 target: host_b.clone(),
                 app: Application { id: Some(1), name: "Desktop".to_string() },
                 privacy: false,
+                view_only: false,
                 route_id: None,
             },
             running: run_b.clone(),
             cancel: cancel_b,
             reconfigure: ctrl_b.clone(),
+            started_at: std::time::Instant::now(),
         });
 
         assert!(s.is_target_streaming(&host_a));
@@ -368,6 +372,7 @@ use super::tests_helpers::*;
                 name: "Desktop".to_string(),
             },
             privacy: false,
+            view_only: false,
             route_id: None,
         };
         s.active_cancel = Some(cancel.clone());
@@ -469,6 +474,7 @@ use super::tests_helpers::*;
                 name: "Desktop".to_string(),
             },
             privacy: false,
+            view_only: false,
             route_id: None,
         });
         render_state.busy = true;
@@ -635,6 +641,7 @@ use super::tests_helpers::*;
                 name: "Desktop".to_string(),
             },
             privacy: true,
+            view_only: false,
             route_id: None,
         });
 
@@ -667,6 +674,7 @@ use super::tests_helpers::*;
                 name: "Desktop".to_string(),
             },
             privacy: false,
+            view_only: false,
             route_id: None,
         });
         state.privacy_target = Some(dev_id.clone());
@@ -712,6 +720,153 @@ use super::tests_helpers::*;
         );
         assert!(!state.host_port_dirty);
         assert_eq!(state.host_port_toggle_rev, rev_before + 2);
+    }
+
+    fn sample_cloud_host(id: &str, name: &str, address: &str, online: bool) -> crate::vvyc::CloudHost {
+        crate::vvyc::CloudHost {
+            id: id.to_string(),
+            name: name.to_string(),
+            host_port: 48989,
+            lan_addresses: vec![address.to_string()],
+            invite_url: None,
+            invite_urls: Vec::new(),
+            online,
+            relay_ready: online,
+            device_code: String::new(),
+        }
+    }
+
+    fn push_ready_stream(state: &mut MatteUiState, target: String) {
+        let control = Arc::new(ReconfigureControl::default());
+        control.set_ready(true);
+        state.live_streams.push(ConcurrentStream {
+            serial: 1,
+            dest: ActiveStreamTarget {
+                target,
+                app: Application { id: Some(1), name: "Desktop".to_string() },
+                privacy: false,
+                view_only: false,
+                route_id: None,
+            },
+            running: Arc::new(AtomicBool::new(true)),
+            cancel: Arc::new(AtomicBool::new(false)),
+            reconfigure: control,
+            started_at: std::time::Instant::now(),
+        });
+    }
+
+    #[test]
+    fn vv_remote_live_session_shows_marks_disconnect_and_window_switch() {
+        let (mut state, _rx) = populated_state();
+        state.vv.product_mode = super::vv_remote::ProductMode::VvRemote;
+        state.vv.logged_in = true;
+        state.vv.login_skipped = false;
+        state.vv.login_gate = false;
+        state.vv.devices_open = true;
+        state.vv.pane = super::vv_remote::VvPane::Device;
+        state.local_host.active_stream_count = 0;
+        state.local_host.active_stream_fingerprints.clear();
+
+        let target = state.devices[0].target().to_owned();
+        state.vv.cloud_hosts = vec![
+            sample_cloud_host("host-online", "公司电脑", "192.168.1.10", true),
+            sample_cloud_host("host-offline", "家里电脑", "192.168.1.20", false),
+        ];
+        state.vv.selected_id = "host-online".into();
+        state.vv.remember_host_target("host-online", &target);
+        push_ready_stream(&mut state, target);
+
+        let live = render_vv_remote_home(state);
+        assert!(live.has_text("公司电脑"));
+        assert!(live.has_text("家里电脑"));
+        assert!(live.classes.iter().any(|class| class.split_whitespace().any(|token| token == "is-on")));
+        assert!(live.has_class("vv-ctrl-mark"), "controlled machine should show the control mark");
+        assert!(live.has_text("被控中"));
+        assert!(live.has_text("本机正在控制此电脑"));
+        assert!(live.has_text("断开所有远控"));
+        assert!(live.has_text("断开远控"));
+        assert!(live.has_text("已建立远程连接"));
+        assert!(live.has_text("显示远控窗口"));
+        assert!(live.has_text("连接时长"));
+        assert!(!live.has_text("点击开始远程控制"));
+
+        let (mut idle, _rx) = populated_state();
+        idle.vv.product_mode = super::vv_remote::ProductMode::VvRemote;
+        idle.vv.logged_in = true;
+        idle.vv.login_skipped = false;
+        idle.vv.login_gate = false;
+        idle.vv.devices_open = true;
+        idle.vv.pane = super::vv_remote::VvPane::Device;
+        idle.local_host.active_stream_count = 0;
+        idle.vv.cloud_hosts = vec![
+            sample_cloud_host("host-online", "公司电脑", "192.168.1.10", true),
+            sample_cloud_host("host-offline", "家里电脑", "192.168.1.20", false),
+        ];
+        idle.vv.selected_id = "host-offline".into();
+        let offline = render_vv_remote_home(idle);
+        assert!(offline.has_text("家里电脑"));
+        assert!(offline.has_text("离线"));
+        assert!(offline.has_text("设备当前离线"));
+        assert!(!offline.has_text("断开所有远控"));
+        assert!(!offline.has_class("vv-ctrl-mark"));
+
+        let (mut incoming, _rx) = populated_state();
+        incoming.vv.product_mode = super::vv_remote::ProductMode::VvRemote;
+        incoming.vv.logged_in = true;
+        incoming.vv.login_skipped = false;
+        incoming.vv.login_gate = false;
+        incoming.vv.devices_open = true;
+        incoming.vv.pane = super::vv_remote::VvPane::Device;
+        incoming.vv.selected_id = "local".into();
+        incoming.local_host.active_stream_count = 1;
+        incoming.local_host.active_stream_fingerprints.clear();
+        incoming.vv.note_incoming_streams(1);
+        let controlled = render_vv_remote_home(incoming);
+        assert!(controlled.has_class("vv-ctrl-mark"), "local machine under control should show the mark");
+        assert!(controlled.has_text("被控中"));
+        assert!(controlled.has_text("其他设备正在控制本机"));
+        assert!(controlled.has_text("断开远控"));
+        assert!(controlled.has_text("远端设备 1"));
+
+        let (mut watching, _rx) = populated_state();
+        watching.vv.product_mode = super::vv_remote::ProductMode::VvRemote;
+        watching.vv.logged_in = true;
+        watching.vv.login_skipped = false;
+        watching.vv.login_gate = false;
+        watching.vv.devices_open = true;
+        watching.vv.pane = super::vv_remote::VvPane::Device;
+        watching.vv.selected_id = "local".into();
+        watching.local_host.active_stream_count = 1;
+        watching.local_host.incoming_view_only = true;
+        watching.local_host.active_stream_fingerprints.clear();
+        watching.vv.note_incoming_streams(1);
+        let watched = render_vv_remote_home(watching);
+        assert!(watched.has_text("正在观看"));
+        assert!(watched.has_text("其他设备正在观看本机"));
+        assert!(watched.has_text("断开观看"));
+        assert!(!watched.has_text("其他设备正在控制本机"));
+
+        let (mut viewing, _rx) = populated_state();
+        viewing.vv.product_mode = super::vv_remote::ProductMode::VvRemote;
+        viewing.vv.logged_in = true;
+        viewing.vv.login_skipped = false;
+        viewing.vv.login_gate = false;
+        viewing.vv.devices_open = true;
+        viewing.vv.pane = super::vv_remote::VvPane::Device;
+        viewing.local_host.active_stream_count = 0;
+        viewing.local_host.active_stream_fingerprints.clear();
+        let view_target = viewing.devices[0].target().to_owned();
+        viewing.vv.cloud_hosts = vec![sample_cloud_host("host-online", "公司电脑", "192.168.1.10", true)];
+        viewing.vv.selected_id = "host-online".into();
+        viewing.vv.remember_host_target("host-online", &view_target);
+        push_ready_stream(&mut viewing, view_target);
+        viewing.live_streams[0].dest.view_only = true;
+        let viewing_home = render_vv_remote_home(viewing);
+        assert!(viewing_home.has_text("正在观看"));
+        assert!(viewing_home.has_text("本机正在观看此电脑"));
+        assert!(viewing_home.has_text("已建立观看连接"));
+        assert!(viewing_home.has_text("显示观看窗口"));
+        assert!(!viewing_home.has_text("本机正在控制此电脑"));
     }
 
     #[test]

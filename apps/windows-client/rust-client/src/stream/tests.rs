@@ -13,6 +13,13 @@ const DISPLAY_ID: &str = "dbff70b4-7c55-4310-b81c-74257b1352c2";
 const RTSP: &str = "rtspenc://advertised.invalid:48010";
 
 #[test]
+fn view_mode_does_not_enable_privacy_screen() {
+    assert!(!session_uses_privacy(true, true));
+    assert!(session_uses_privacy(true, false));
+    assert!(!session_uses_privacy(false, false));
+}
+
+#[test]
 fn display_reconfiguration_can_stop_only_a_ready_stream_and_only_once() {
     let control = ReconfigureControl::default();
     assert!(!control.request_stop());
@@ -138,7 +145,7 @@ fn paired_foundation_host_negotiates_its_privacy_mode_without_companion_lease() 
     settings.extras.host_gamepad = "ds5".into();
     let prompts = PromptBridge { send: &|_, _| panic!("unexpected prompt"), sequence: AtomicU64::new(1) };
     let launch = launch::negotiate(&lease, "localhost", "Desktop", &settings, Mode::parse(&settings).unwrap(),
-        "Desktop", &prompts, &cancel, None, None).unwrap();
+        "Desktop", &prompts, &cancel, None, None, false).unwrap();
     assert_eq!(launch.rtsp_url, RTSP);
     drop(launch);
     lease.finish().unwrap();
@@ -294,6 +301,7 @@ fn private_display_lease_and_native_game_stream_launch_use_one_pinned_session() 
         &cancel,
         None,
         None,
+        false,
     )
     .unwrap();
     assert_eq!(launched.rtsp_url, RTSP);

@@ -397,6 +397,7 @@ pub(super) fn handle_ui_event(
                                     Some(settings),
                                     Some(display),
                                     Some(peer),
+                                    dest.view_only,
                                 );
                                 return;
                             }
@@ -641,6 +642,8 @@ pub(super) fn handle_ui_event(
                                         || summary.authorized_device_count.is_some_and(|n| n as usize != s.auth_devices.len())
                                         || approval_cleared);
                                 s.local_host = summary;
+                                let incoming = s.local_host.active_stream_count;
+                                s.vv.note_incoming_streams(incoming);
                                 if new_approval {
                                     #[cfg(windows)]
                                     crate::tray::show_main_window(false);
@@ -670,6 +673,8 @@ pub(super) fn handle_ui_event(
                                             || summary.authorized_device_count.is_some_and(|n| n as usize != s.auth_devices.len())
                                             || approval_cleared);
                                     s.local_host = summary;
+                                    let incoming = s.local_host.active_stream_count;
+                                    s.vv.note_incoming_streams(incoming);
                                     s.local_host_prev_enabled = None;
                                     if new_approval {
                                         #[cfg(windows)]
@@ -726,6 +731,8 @@ pub(super) fn handle_ui_event(
                                             || summary.authorized_device_count.is_some_and(|n| n as usize != s.auth_devices.len())
                                             || approval_cleared);
                                     s.local_host = summary;
+                                    let incoming = s.local_host.active_stream_count;
+                                    s.vv.note_incoming_streams(incoming);
                                     s.local_host_prev_enabled = None;
                                     if new_approval {
                                         #[cfg(windows)]

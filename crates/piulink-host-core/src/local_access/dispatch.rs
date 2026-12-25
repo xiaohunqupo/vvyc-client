@@ -25,6 +25,7 @@ impl HostRuntimeState {
             let _ = crate::stream_admin::close_active_app(Some(admin_port), None);
         }
         self.active_stream_count = 0;
+        self.incoming_view_only = false;
         if let Some(cb) = self.on_session_revoked.as_ref() {
             cb(peer_fingerprint);
         }
@@ -625,6 +626,7 @@ impl HostRuntimeState {
                                 ));
                             }
                             self.active_stream_count = 0;
+                            self.incoming_view_only = false;
                         }
                         WireReply::ok_with_message(
                             self.snapshot_state(false, false, None, false),
@@ -686,15 +688,20 @@ impl HostRuntimeState {
                             match crate::stream_admin::close_active_app(Some(admin_port), None) {
                                 Ok(_) => {
                                     self.active_stream_count = 0;
+                                    self.incoming_view_only = false;
                                     "Streaming session disconnected.".to_string()
                                 }
                                 Err(err) => {
-                                    self.active_stream_count =
-                                        crate::stream_admin::get_stream_state_on_port(
-                                            admin_port, None,
-                                        )
+                                    let refreshed = crate::stream_admin::get_stream_state_on_port(
+                                        admin_port, None,
+                                    );
+                                    self.active_stream_count = refreshed
+                                        .as_ref()
                                         .map(|s| s.active_streams)
                                         .unwrap_or(0);
+                                    self.incoming_view_only = refreshed
+                                        .as_ref()
+                                        .is_ok_and(|s| s.active_streams > 0 && s.view_only);
                                     if self.active_stream_count == 0 {
                                         "No active streaming session to disconnect.".to_string()
                                     } else {
@@ -706,6 +713,7 @@ impl HostRuntimeState {
                             }
                         } else {
                             self.active_stream_count = 0;
+                            self.incoming_view_only = false;
                             "Streaming session disconnected.".to_string()
                         };
                         WireReply::ok_with_message(

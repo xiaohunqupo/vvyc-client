@@ -488,6 +488,7 @@ fn play(
             display: display.as_deref(),
             settings: &settings,
             privacy,
+            view_only: false,
             label: label.as_deref(),
             unlock_profile: profile,
             invite: route.tunnel.as_ref().map(stream::InviteAccess::from_route),

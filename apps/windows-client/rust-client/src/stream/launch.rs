@@ -77,6 +77,7 @@ pub(super) fn negotiate<'a>(
     cancel: &AtomicBool,
     expected_app: Option<u32>,
     selected_app: Option<u32>,
+    view_only: bool,
 ) -> Result<NegotiatedLaunch<'a>, String> {
     let host = lease.host;
     let application = published_application(host, app, selected_app.or(expected_app), cancel)?;
@@ -159,8 +160,9 @@ pub(super) fn negotiate<'a>(
     } else {
         String::new()
     };
+    let view_query = if view_only { "&viewOnly=1" } else { "" };
     let request = Zeroizing::new(format!(
-        "{verb}?appid={app_id}&mode={}x{}x{}&additionalStates=1&sops=1&rikey={}&rikeyid={}{}&localAudioPlayMode={audio_mode}&continuousAudio=1&surroundAudioInfo={surround}&remoteControllersBitmap=1&gcmap=1&gcpersist=1{gamepad_query}{display_query}&corever=1",
+        "{verb}?appid={app_id}&mode={}x{}x{}&additionalStates=1&sops=1&rikey={}&rikeyid={}{}&localAudioPlayMode={audio_mode}&continuousAudio=1&surroundAudioInfo={surround}&remoteControllersBitmap=1&gcmap=1&gcpersist=1{gamepad_query}{display_query}{view_query}&corever=1",
         mode.width, mode.height, mode.fps, *key_hex, *key_id, hdr,
     ));
     let mut response = host.game_request_cancellable(

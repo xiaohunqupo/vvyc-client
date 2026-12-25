@@ -58,6 +58,10 @@ pub(super) fn continuous_audio(request: Option<&str>) -> Result<bool> {
         .map(|value| value.is_some_and(|value| value != 0))
 }
 
+pub(super) fn view_only(request: Option<&str>) -> bool {
+    matches!(request, Some("1" | "true"))
+}
+
 pub(super) fn should_block_prepared_share(
     prepared_display: bool,
     allow_prepared_share: bool,
@@ -373,6 +377,7 @@ impl Sessions {
         transport.capture_adapter = video.adapter.clone();
         transport.encoder_options = video.encoder_options;
         transport.input = self.input.with_client_gamepad(q.get("gamepad").map(String::as_str));
+        transport.view_only = view_only(q.get("viewonly").map(String::as_str));
         transport.audio_route = self.audio_sinks.clone().map(|sinks| Route {
             sinks,
             local_playback,
@@ -424,6 +429,7 @@ impl Sessions {
             stop: stop.clone(),
             done: done.clone(),
             desktop: transport.desktop.as_ref().map(|lease| Arc::downgrade(&lease.0)),
+            view_only: transport.view_only,
         });
         let worker_on_session_ended = registry.on_session_ended.clone();
         let worker_post_session_gen = registry.post_session_gen.clone();

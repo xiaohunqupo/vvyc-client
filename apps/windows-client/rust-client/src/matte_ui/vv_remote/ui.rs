@@ -13,11 +13,12 @@ use super::actions::{
     spawn_rotate_piu_invite, spawn_save_client_port, spawn_save_engine_network,
     spawn_save_host_port, spawn_save_rendezvous, spawn_set_assist_access, spawn_set_lan_stealth,
     spawn_set_host_password, spawn_set_public_access, spawn_shared_autostart,
-    set_shared_theme, spawn_vv_action, switch_product_mode,
+    set_shared_theme, spawn_vv_action, switch_product_mode, device_address_matches,
+    disconnect_all_vv_streams, disconnect_vv_target, show_vv_remote_window, vv_id_stream_target,
 };
 use super::state::{
     piu_device_id, piu_target, AssistShareMode, ProductMode, VvIntent, VvMorePage, VvPane,
-    VvSettingsTab,
+    VvSettingsTab, format_session_duration,
 };
 use super::super::state::MatteUiState;
 
@@ -164,6 +165,52 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
     let connecting = s.connecting;
     let connection_text = s.connection_text.clone();
     let error = s.error.clone();
+    let _session_tick = s.vv.session_tick;
+    let incoming_count = s.local_host.active_stream_count;
+    let incoming_view_only = incoming_count > 0 && s.local_host.incoming_view_only;
+    let incoming_secs = s
+        .vv
+        .incoming_since
+        .map(|started| started.elapsed().as_secs())
+        .unwrap_or(0);
+    let incoming_names = incoming_controller_names(&s);
+    let live_sessions = s
+        .live_streams
+        .iter()
+        .filter(|entry| entry.running.load(std::sync::atomic::Ordering::Acquire))
+        .map(|entry| LiveSessionSnap {
+            target: entry.dest.target.clone(),
+            ready: entry.reconfigure.is_ready(),
+            elapsed_secs: entry.started_at.elapsed().as_secs(),
+            view_only: entry.dest.view_only,
+        })
+        .collect::<Vec<_>>();
+    let selected_stream_target = vv_id_stream_target(&s, &selected_id);
+    let selected_live = selected_stream_target.as_ref().and_then(|target| {
+        live_sessions
+            .iter()
+            .find(|session| session.target == *target)
+            .cloned()
+    });
+    let controlling_ids = hosts
+        .iter()
+        .filter(|host| {
+            vv_id_stream_target(&s, &host.id).is_some_and(|target| {
+                live_sessions.iter().any(|session| session.target == target)
+            })
+        })
+        .map(|host| host.id.clone())
+        .collect::<Vec<_>>();
+    let controlling_piu = piu_devices
+        .iter()
+        .chain(discovered.iter())
+        .filter(|device| {
+            live_sessions.iter().any(|session| {
+                session.target == device.target() || session.target == device.address
+            })
+        })
+        .map(|device| device.target().to_string())
+        .collect::<Vec<_>>();
     drop(s);
 
     rsx! {
@@ -197,28 +244,43 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                     Icon { kind: IconKind::RefreshCw, size: 14 }
                                 }
                             }
-                            if devices_open && logged_in {
+                            if devices_open && entered {
                                 button {
                                     r#type: "button",
                                     class: if pane == VvPane::Device && selected_id == "local" { "vv-side-item is-child is-active" } else { "vv-side-item is-child" },
                                     onclick: move |_| state.write().vv.select_device("local"),
+                                    i { class: "vv-dot is-on" }
                                     Icon { kind: IconKind::Monitor, size: 16 }
                                     span { "{local_name}" }
+                                    if incoming_count > 0 {
+                                        span { class: "vv-ctrl-mark", title: if incoming_view_only { "正在观看" } else { "本机正在被控制" },
+                                            Icon { kind: IconKind::Monitor, size: 12 }
+                                        }
+                                    }
                                 }
                                 for host in hosts.clone() {
                                     {
                                         let host_id_click = host.id.clone();
                                         let name = host.name.clone();
                                         let active = pane == VvPane::Device && selected_id == host.id;
+                                        let controlling = controlling_ids.iter().any(|id| id == &host.id);
+                                        let online = host.online || controlling;
                                         rsx! {
                                             button {
                                                 r#type: "button",
                                                 class: if active { "vv-side-item is-child is-active" } else { "vv-side-item is-child" },
                                                 onclick: move |_| state.write().vv.select_device(host_id_click.clone()),
+                                                if online {
+                                                    i { class: "vv-dot is-on" }
+                                                } else {
+                                                    i { class: "vv-dot" }
+                                                }
                                                 Icon { kind: IconKind::Monitor, size: 16 }
                                                 span { "{name}" }
-                                                if host.online {
-                                                    i { class: "vv-dot is-on" }
+                                                if controlling {
+                                                    span { class: "vv-ctrl-mark", title: "正在远控",
+                                                        Icon { kind: IconKind::Monitor, size: 12 }
+                                                    }
                                                 }
                                             }
                                         }
@@ -259,13 +321,29 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                         let name = device.name.clone();
                                         let active = pane == VvPane::Device && selected_id == id;
                                         let click_target = target.clone();
+                                        let controlling = controlling_piu.iter().any(|item| item == &target);
+                                        let online = controlling
+                                            || discovered.iter().any(|item| {
+                                                item.target() == device.target()
+                                                    || device_address_matches(&device.address, &item.address)
+                                            });
                                         rsx! {
                                             button {
                                                 r#type: "button",
                                                 class: if active { "vv-side-item is-child is-active" } else { "vv-side-item is-child" },
                                                 onclick: move |_| select_piu_device(state, click_target.clone()),
+                                                if online {
+                                                    i { class: "vv-dot is-on" }
+                                                } else {
+                                                    i { class: "vv-dot" }
+                                                }
                                                 Icon { kind: IconKind::Link2, size: 16 }
                                                 span { "{name}" }
+                                                if controlling {
+                                                    span { class: "vv-ctrl-mark", title: "正在远控",
+                                                        Icon { kind: IconKind::Monitor, size: 12 }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -273,7 +351,8 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                 for device in discovered.clone() {
                                     {
                                         let already = piu_devices.iter().any(|saved| {
-                                            saved.address == device.address || saved.target() == device.target()
+                                            saved.target() == device.target()
+                                                || device_address_matches(&saved.address, &device.address)
                                         });
                                         let target = device.address.clone();
                                         let name = if device.name.trim().is_empty() {
@@ -289,6 +368,7 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                                     r#type: "button",
                                                     class: if active { "vv-side-item is-child is-active" } else { "vv-side-item is-child" },
                                                     onclick: move |_| spawn_piu_save(state, name.clone(), target.clone(), false),
+                                                    i { class: "vv-dot is-on" }
                                                     Icon { kind: IconKind::Radar, size: 16 }
                                                     span { "{name}" }
                                                 }
@@ -1069,8 +1149,62 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                         } else if selected_id == "local" {
                             div { class: "vv-stage",
                                 div { class: "vv-stage-head",
-                                    span { class: "vv-pill", "本机" }
+                                    span { class: "vv-pill is-on",
+                                        i { class: "vv-dot is-on" }
+                                        "在线"
+                                    }
                                     h1 { "{local_name}" }
+                                }
+                                if incoming_count > 0 {
+                                    div { class: "vv-live-banner",
+                                        div { class: "vv-live-banner-copy",
+                                            strong { if incoming_view_only { "正在观看" } else { "被控中" } }
+                                            span { if incoming_view_only { "其他设备正在观看本机" } else { "其他设备正在控制本机" } }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "vv-live-ghost",
+                                            onclick: move |_| {
+                                                super::super::settings_host::spawn_host_action(
+                                                    state,
+                                                    "disconnectStream",
+                                                    "已断开当前远端连接",
+                                                );
+                                            },
+                                            if incoming_view_only { "断开观看" } else { "断开远控" }
+                                        }
+                                    }
+                                    div { class: "vv-live-card",
+                                        p { class: "vv-live-kicker", "正在连接的设备" }
+                                        for name in incoming_names.clone() {
+                                            {
+                                                let duration = format_session_duration(incoming_secs);
+                                                rsx! {
+                                                    div { class: "vv-live-row",
+                                                        div { class: "vv-live-avatar",
+                                                            Icon { kind: IconKind::Monitor, size: 18 }
+                                                        }
+                                                        div { class: "vv-live-meta",
+                                                            strong { "{name}" }
+                                                            small { if incoming_view_only { "观看模式　连接时长 {duration}" } else { "远程控制　连接时长 {duration}" } }
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "vv-live-ghost",
+                                                            onclick: move |_| {
+                                                                super::super::settings_host::spawn_host_action(
+                                                                    state,
+                                                                    "disconnectStream",
+                                                                    "已断开当前远端连接",
+                                                                );
+                                                            },
+                                                            if incoming_view_only { "断开观看" } else { "断开远控" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                                 div { class: "vv-preview is-local",
                                     div { class: "vv-preview-copy",
@@ -1082,7 +1216,6 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                             }
                         } else if let Some(host) = selected_host {
                             {
-                                let online = host.online;
                                 let name = host.name.clone();
                                 let detail = host_detail(&host);
                                 let host_control = host.clone();
@@ -1090,10 +1223,23 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                 let host_files = host.clone();
                                 let host_term = host.clone();
                                 let host_quick = host.clone();
+                                let live = selected_live.clone();
+                                let live_target = selected_stream_target.clone().unwrap_or_default();
+                                let live_ready = live.as_ref().is_some_and(|session| session.ready);
+                                let online = host.online || live.is_some();
+                                let duration = live
+                                    .as_ref()
+                                    .map(|session| format_session_duration(session.elapsed_secs))
+                                    .unwrap_or_else(|| "00:00:00".into());
+                                let any_live = !live_sessions.is_empty();
+                                let live_view = live.as_ref().is_some_and(|session| session.view_only);
                                 rsx! {
                                     div { class: "vv-stage",
                                         div { class: "vv-stage-head",
                                             span { class: if online { "vv-pill is-on" } else { "vv-pill" },
+                                                if online {
+                                                    i { class: "vv-dot is-on" }
+                                                }
                                                 if online { "在线" } else { "离线" }
                                             }
                                             h1 { "{name}" }
@@ -1108,18 +1254,31 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                                 Icon { kind: IconKind::Star, size: 16, filled: selected_favorite }
                                             }
                                         }
-                                        button {
-                                            r#type: "button",
-                                            class: if online { "vv-preview" } else { "vv-preview is-offline" },
-                                            disabled: busy || !online,
-                                            onclick: move |_| spawn_vv_action(state, host_control.clone(), VvIntent::Control),
-                                            div { class: "vv-preview-copy",
-                                                strong { if online { "点击开始远程控制" } else { "设备当前离线" } }
-                                                p {
-                                                    if online {
-                                                        "{detail}"
-                                                    } else {
-                                                        "确认被控端已运行 vvyc-agent 后再刷新。"
+                                        if live_ready {
+                                            VvOutgoingLive {
+                                                state,
+                                                local_name: local_name.clone(),
+                                                duration: duration.clone(),
+                                                target: live_target.clone(),
+                                                any_live,
+                                                view_only: live_view,
+                                            }
+                                        } else {
+                                            button {
+                                                r#type: "button",
+                                                class: if online { "vv-preview" } else { "vv-preview is-offline" },
+                                                disabled: busy || !online,
+                                                onclick: move |_| spawn_vv_action(state, host_control.clone(), VvIntent::Control),
+                                                div { class: "vv-preview-copy",
+                                                    strong { if live.is_some() { "正在建立远程连接" } else if online { "点击开始远程控制" } else { "设备当前离线" } }
+                                                    p {
+                                                        if live.is_some() {
+                                                            "连接完成后可在此断开，或切换到远控窗口。"
+                                                        } else if online {
+                                                            "{detail}"
+                                                        } else {
+                                                            "确认被控端已运行 vvyc-agent 后再刷新。"
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1155,10 +1314,19 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                             button {
                                                 r#type: "button",
                                                 class: "vv-quick-card",
-                                                disabled: busy || !online,
-                                                onclick: move |_| spawn_vv_action(state, host_quick.clone(), VvIntent::Control),
+                                                disabled: if live_ready { false } else { busy || !online },
+                                                onclick: {
+                                                    let target = live_target.clone();
+                                                    move |_| {
+                                                        if live_ready {
+                                                            show_vv_remote_window(state, target.clone());
+                                                        } else {
+                                                            spawn_vv_action(state, host_quick.clone(), VvIntent::Control);
+                                                        }
+                                                    }
+                                                },
                                                 Icon { kind: IconKind::ArrowRight, size: 22 }
-                                                span { "远程控制" }
+                                                span { if live_ready { "显示远控窗口" } else { "远程控制" } }
                                             }
                                         }
                                     }
@@ -1175,10 +1343,27 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                 let term_target = target.clone();
                                 let save_name = name.clone();
                                 let save_address = address.clone();
+                                let live = live_sessions.iter().find(|session| {
+                                    session.target == target || session.target == address
+                                }).cloned();
+                                let live_ready = live.as_ref().is_some_and(|session| session.ready);
+                                let duration = live
+                                    .as_ref()
+                                    .map(|session| format_session_duration(session.elapsed_secs))
+                                    .unwrap_or_else(|| "00:00:00".into());
+                                let live_target = live
+                                    .as_ref()
+                                    .map(|session| session.target.clone())
+                                    .unwrap_or_else(|| target.clone());
+                                let any_live = !live_sessions.is_empty();
+                                let live_view = live.as_ref().is_some_and(|session| session.view_only);
                                 rsx! {
                                     div { class: "vv-stage",
                                         div { class: "vv-stage-head",
-                                            span { class: "vv-pill", "PiuLink" }
+                                            span { class: "vv-pill is-on",
+                                                i { class: "vv-dot is-on" }
+                                                "PiuLink"
+                                            }
                                             h1 { "{name}" }
                                             button {
                                                 r#type: "button",
@@ -1191,20 +1376,31 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                                 Icon { kind: IconKind::Star, size: 16, filled: selected_favorite }
                                             }
                                         }
-                                        button {
-                                            r#type: "button",
-                                            class: "vv-preview",
-                                            disabled: busy,
-                                            onclick: move |_| {
-                                                if saved {
-                                                    super::super::actions::start_stream(state, control_target.clone(), "Desktop".to_string(), None, None);
-                                                } else {
-                                                    spawn_piu_save(state, save_name.clone(), save_address.clone(), true);
+                                        if live_ready {
+                                            VvOutgoingLive {
+                                                state,
+                                                local_name: local_name.clone(),
+                                                duration: duration.clone(),
+                                                target: live_target.clone(),
+                                                any_live,
+                                                view_only: live_view,
+                                            }
+                                        } else {
+                                            button {
+                                                r#type: "button",
+                                                class: "vv-preview",
+                                                disabled: busy,
+                                                onclick: move |_| {
+                                                    if saved {
+                                                        super::super::actions::start_stream(state, control_target.clone(), "Desktop".to_string(), None, None);
+                                                    } else {
+                                                        spawn_piu_save(state, save_name.clone(), save_address.clone(), true);
+                                                    }
+                                                },
+                                                div { class: "vv-preview-copy",
+                                                    strong { if live.is_some() { "正在建立远程连接" } else { "点击开始远程控制" } }
+                                                    p { "{address}" }
                                                 }
-                                            },
-                                            div { class: "vv-preview-copy",
-                                                strong { "点击开始远程控制" }
-                                                p { "{address}" }
                                             }
                                         }
                                         div { class: "vv-actions",
@@ -1230,15 +1426,22 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                             button {
                                                 r#type: "button",
                                                 class: "vv-quick-card",
-                                                disabled: busy,
-                                                onclick: move |_| {
-                                                    let target = state.read().vv.selected_id.clone();
-                                                    if let Some(piu) = piu_target(&target) {
-                                                        super::super::actions::start_stream(state, piu.to_string(), "Desktop".to_string(), None, None);
+                                                disabled: if live_ready { false } else { busy },
+                                                onclick: {
+                                                    let target = live_target.clone();
+                                                    move |_| {
+                                                        if live_ready {
+                                                            show_vv_remote_window(state, target.clone());
+                                                        } else {
+                                                            let selected = state.read().vv.selected_id.clone();
+                                                            if let Some(piu) = piu_target(&selected) {
+                                                                super::super::actions::start_stream(state, piu.to_string(), "Desktop".to_string(), None, None);
+                                                            }
+                                                        }
                                                     }
                                                 },
                                                 Icon { kind: IconKind::ArrowRight, size: 22 }
-                                                span { "远程控制" }
+                                                span { if live_ready { "显示远控窗口" } else { "远程控制" } }
                                             }
                                         }
                                     }
@@ -3278,6 +3481,103 @@ fn open_favorite(mut state: Signal<MatteUiState>, id: String) {
     }
 }
 
+#[derive(Clone)]
+struct LiveSessionSnap {
+    target: String,
+    ready: bool,
+    elapsed_secs: u64,
+    view_only: bool,
+}
+
+#[component]
+fn VvOutgoingLive(
+    state: Signal<MatteUiState>,
+    local_name: String,
+    duration: String,
+    target: String,
+    any_live: bool,
+    view_only: bool,
+) -> Element {
+    rsx! {
+        div { class: "vv-live-banner",
+            div { class: "vv-live-banner-copy",
+                strong { if view_only { "正在观看" } else { "被控中" } }
+                span { if view_only { "本机正在观看此电脑" } else { "本机正在控制此电脑" } }
+            }
+            button {
+                r#type: "button",
+                class: "vv-live-ghost",
+                onclick: move |_| {
+                    if any_live {
+                        disconnect_all_vv_streams(state);
+                    }
+                },
+                if view_only { "断开观看" } else { "断开所有远控" }
+            }
+        }
+        div { class: "vv-live-card",
+            p { class: "vv-live-kicker", "本账号设备" }
+            div { class: "vv-live-row",
+                div { class: "vv-live-avatar",
+                    Icon { kind: IconKind::Monitor, size: 18 }
+                }
+                div { class: "vv-live-meta",
+                    strong {
+                        "{local_name}"
+                        em { "本机" }
+                    }
+                    small { if view_only { "观看模式　连接时长 {duration}" } else { "远程控制　连接时长 {duration}" } }
+                }
+                button {
+                    r#type: "button",
+                    class: "vv-live-ghost",
+                    onclick: {
+                        let target = target.clone();
+                        move |_| disconnect_vv_target(state, target.clone())
+                    },
+                    if view_only { "断开观看" } else { "断开远控" }
+                }
+            }
+        }
+        div { class: "vv-preview is-live",
+            div { class: "vv-live-preview",
+                Icon { kind: IconKind::Monitor, size: 42 }
+                p { if view_only { "已建立观看连接" } else { "已建立远程连接" } }
+                button {
+                    r#type: "button",
+                    class: "vv-live-show",
+                    onclick: move |_| show_vv_remote_window(state, target.clone()),
+                    if view_only { "显示观看窗口" } else { "显示远控窗口" }
+                }
+            }
+        }
+    }
+}
+
+fn incoming_controller_names(state: &MatteUiState) -> Vec<String> {
+    let fingerprints = &state.local_host.active_stream_fingerprints;
+    if fingerprints.is_empty() {
+        if state.local_host.active_stream_count == 0 {
+            return Vec::new();
+        }
+        return (0..state.local_host.active_stream_count)
+            .map(|index| format!("远端设备 {}", index + 1))
+            .collect();
+    }
+    fingerprints
+        .iter()
+        .map(|fingerprint| {
+            state
+                .auth_devices
+                .iter()
+                .find(|device| device.fingerprint == *fingerprint)
+                .map(|device| device.name.clone())
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| "远端设备".into())
+        })
+        .collect()
+}
+
 fn host_detail(host: &crate::vvyc::CloudHost) -> String {
     if host.online {
         if host.relay_ready {
@@ -4012,10 +4312,151 @@ pub(crate) const VV_REMOTE_CSS: &str = r#"
 #piulink-demo .vv-dot {
     width: 7px;
     height: 7px;
+    flex: none;
     border-radius: 50%;
     background: #cbd5e1;
 }
 #piulink-demo .vv-dot.is-on { background: #22c55e; }
+#piulink-demo .vv-ctrl-mark {
+    width: 22px;
+    height: 18px;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid #bfd3f8;
+    border-radius: 5px;
+    background: #f4f8ff;
+    color: #2f6fed;
+}
+#piulink-demo .vv-pill .vv-dot {
+    margin-right: 5px;
+}
+#piulink-demo .vv-live-banner {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 0 0 12px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: #eaf2ff;
+    color: #1d4ed8;
+}
+#piulink-demo .vv-live-banner-copy {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+}
+#piulink-demo .vv-live-banner-copy strong {
+    font-size: 14px;
+}
+#piulink-demo .vv-live-banner-copy span {
+    color: #3b82f6;
+    font-size: 13px;
+}
+#piulink-demo .vv-live-card {
+    margin: 0 0 12px;
+    padding: 12px;
+    border: 1px solid #e6edf4;
+    border-radius: 14px;
+    background: #fff;
+}
+#piulink-demo .vv-live-kicker {
+    margin: 0 0 10px;
+    color: #94a3b8;
+    font-size: 12px;
+}
+#piulink-demo .vv-live-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+#piulink-demo .vv-live-row + .vv-live-row {
+    margin-top: 10px;
+}
+#piulink-demo .vv-live-avatar {
+    width: 36px;
+    height: 36px;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 10px;
+    background: #2f6fed;
+    color: #fff;
+}
+#piulink-demo .vv-live-meta {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+#piulink-demo .vv-live-meta strong {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: #1f2a37;
+    font-size: 14px;
+}
+#piulink-demo .vv-live-meta em {
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: #eaf2ff;
+    color: #2f6fed;
+    font-size: 11px;
+    font-style: normal;
+    font-weight: 650;
+}
+#piulink-demo .vv-live-meta small {
+    color: #64748b;
+    font-size: 12px;
+}
+#piulink-demo .vv-live-ghost {
+    flex: none;
+    min-height: 30px;
+    padding: 0 10px;
+    border: 1px solid #d5dee8;
+    border-radius: 8px;
+    background: #fff;
+    color: #334155;
+    cursor: pointer;
+}
+#piulink-demo .vv-preview.is-live {
+    align-items: center;
+    justify-content: center;
+    background:
+        radial-gradient(circle at 70% 20%, rgba(47, 111, 237, 0.35), transparent 42%),
+        linear-gradient(180deg, #0b1220, #111827 58%, #0f172a);
+    cursor: default;
+}
+#piulink-demo .vv-live-preview {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    width: 100%;
+    padding: 28px 20px;
+    color: #e2e8f0;
+    text-align: center;
+}
+#piulink-demo .vv-live-preview p {
+    margin: 0;
+    color: rgba(226, 232, 240, 0.88);
+    font-size: 13px;
+}
+#piulink-demo .vv-live-show {
+    min-height: 34px;
+    padding: 0 16px;
+    border: 0;
+    border-radius: 8px;
+    background: #2f6fed;
+    color: #fff;
+    cursor: pointer;
+}
 #piulink-demo .vv-main {
     flex: 1;
     min-width: 0;
@@ -4911,4 +5352,25 @@ pub(crate) const VV_REMOTE_CSS: &str = r#"
 #piulink-demo[data-piu-theme="dark"] .vv-lock-field input { color: #e6edf5; }
 #piulink-demo[data-piu-theme="dark"] .vv-lock-alt { color: #8cb4ff; }
 #piulink-demo[data-piu-theme="dark"] .vv-switch { background: #3b4756; }
+#piulink-demo[data-piu-theme="dark"] .vv-ctrl-mark {
+    background: #1d334d;
+    border-color: #34527a;
+    color: #93c5fd;
+}
+#piulink-demo[data-piu-theme="dark"] .vv-live-banner {
+    background: #1d334d;
+    color: #93c5fd;
+}
+#piulink-demo[data-piu-theme="dark"] .vv-live-banner-copy span { color: #8cb4ff; }
+#piulink-demo[data-piu-theme="dark"] .vv-live-card,
+#piulink-demo[data-piu-theme="dark"] .vv-live-ghost {
+    background: #1b232d;
+    border-color: #334155;
+    color: #e6edf5;
+}
+#piulink-demo[data-piu-theme="dark"] .vv-live-meta strong { color: #e6edf5; }
+#piulink-demo[data-piu-theme="dark"] .vv-live-meta em {
+    background: #1d334d;
+    color: #93c5fd;
+}
 "#;

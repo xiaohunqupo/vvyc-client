@@ -1,5 +1,7 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProductMode {
@@ -136,6 +138,9 @@ pub(crate) struct VvRemoteState {
     pub(crate) lock_account_draft: String,
     pub(crate) lock_account_visible: bool,
     pub(crate) lock_account_busy: bool,
+    pub(crate) host_targets: HashMap<String, String>,
+    pub(crate) incoming_since: Option<Instant>,
+    pub(crate) session_tick: u64,
 }
 
 impl VvRemoteState {
@@ -212,6 +217,9 @@ impl VvRemoteState {
             lock_account_draft: String::new(),
             lock_account_visible: false,
             lock_account_busy: false,
+            host_targets: HashMap::new(),
+            incoming_since: None,
+            session_tick: 0,
         }
     }
 
@@ -260,6 +268,42 @@ impl VvRemoteState {
 
     pub(crate) fn is_vv_remote(&self) -> bool {
         self.product_mode == ProductMode::VvRemote
+    }
+
+    pub(crate) fn remember_host_target(&mut self, host_id: &str, target: &str) {
+        if host_id.is_empty() || target.is_empty() {
+            return;
+        }
+        self.host_targets.insert(host_id.to_string(), target.to_string());
+    }
+
+    pub(crate) fn note_incoming_streams(&mut self, count: u32) {
+        if count > 0 {
+            if self.incoming_since.is_none() {
+                self.incoming_since = Some(Instant::now());
+            }
+        } else {
+            self.incoming_since = None;
+        }
+    }
+}
+
+pub(crate) fn format_session_duration(secs: u64) -> String {
+    let hours = secs / 3600;
+    let minutes = (secs % 3600) / 60;
+    let seconds = secs % 60;
+    format!("{hours:02}:{minutes:02}:{seconds:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_session_duration;
+
+    #[test]
+    fn session_duration_uses_clock_format() {
+        assert_eq!(format_session_duration(0), "00:00:00");
+        assert_eq!(format_session_duration(241), "00:04:01");
+        assert_eq!(format_session_duration(3661), "01:01:01");
     }
 }
 

@@ -70,6 +70,7 @@ impl Player {
         auto_reconnect: bool,
         virtual_file_drag: bool,
         profile_id: Option<uuid::Uuid>,
+        view_only: bool,
     ) -> Result<Session, String> {
         let payload = Zeroizing::new(
             serde_json::to_vec(parameters).map_err(|_| "无法编码串流会话画面参数。")?,
@@ -84,7 +85,14 @@ impl Player {
                 "PIULINK_SESSION_RECONNECT",
                 if auto_reconnect { "1" } else { "0" },
             )
-            .env("PIULINK_SESSION_MICROPHONE", "1")
+            .env(
+                "PIULINK_SESSION_MICROPHONE",
+                if view_only { "0" } else { "1" },
+            )
+            .env(
+                "PIULINK_SESSION_VIEW_ONLY",
+                if view_only { "1" } else { "0" },
+            )
             .env(
                 "PIULINK_SESSION_DISPLAY_CONTROL",
                 if live { "1" } else { "0" },
@@ -405,6 +413,10 @@ impl Session {
         self.child
             .try_wait()
             .map_err(|_| "无法读取播放器的退出状态。".into())
+    }
+
+    pub(super) fn pid(&self) -> u32 {
+        self.child.id()
     }
 
     pub fn stop(&mut self) -> Result<(), String> {

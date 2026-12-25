@@ -1,6 +1,6 @@
 use super::{exchange, exchange_raw, exchange_request, exchange_to, loopback, rejected_record, test_transport};
 use super::super::{
-    launch::{continuous_audio, playback_mode},
+    launch::{continuous_audio, playback_mode, view_only},
     rtsp::{read_request, read_request_with_timeout, send_bad_request},
 };
 use crate::rtsp_request::MAX_PAYLOAD_SIZE as MAX_RTSP_PAYLOAD_SIZE;
@@ -326,6 +326,15 @@ fn continuous_audio_defaults_to_off_and_accepts_signed_numeric_flags() {
     for input in ["", "on", "0x1", "9223372036854775808"] {
         assert!(continuous_audio(Some(input)).is_err(), "{input}");
     }
+}
+
+#[test]
+fn view_only_query_accepts_only_explicit_flags() {
+    assert!(!view_only(None));
+    assert!(!view_only(Some("0")));
+    assert!(!view_only(Some("false")));
+    assert!(view_only(Some("1")));
+    assert!(view_only(Some("true")));
 }
 
 #[test]

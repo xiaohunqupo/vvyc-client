@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::commands::{Action, Backend, Reply};
 
 use super::state::{save_product_mode, ProductMode};
-use super::super::actions::{announce, spawn_load_devices, start_stream};
+use super::super::actions::{announce, spawn_load_devices, start_stream, start_stream_view};
 use super::super::state::MatteUiState;
 use super::super::types::UiEvent;
 
@@ -21,6 +21,8 @@ pub(crate) enum VvRemoteEvent {
         reload_devices: bool,
     },
     ConnectPrepared {
+        host_id: String,
+        host: Option<crate::vvyc::CloudHost>,
         target: String,
         error: Option<String>,
         intent: super::state::VvIntent,
@@ -262,15 +264,24 @@ pub(crate) fn spawn_account_sync(mut state: Signal<MatteUiState>) {
     });
 }
 
-pub(crate) fn spawn_vv_connect(state: Signal<MatteUiState>, host: crate::vvyc::CloudHost) {
-    spawn_vv_action(state, host, super::state::VvIntent::Control);
-}
-
 pub(crate) fn spawn_vv_action(
     mut state: Signal<MatteUiState>,
     host: crate::vvyc::CloudHost,
     intent: super::state::VvIntent,
 ) {
+    if intent == super::state::VvIntent::Control {
+        let live_target = {
+            let st = state.read();
+            vv_id_stream_target(&st, &host.id).filter(|target| {
+                st.live_stream_for_target(target)
+                    .is_some_and(|entry| entry.reconfigure.is_ready())
+            })
+        };
+        if let Some(target) = live_target {
+            show_vv_remote_window(state, target);
+            return;
+        }
+    }
     let tx = {
         let mut st = state.write();
         if st.vv.busy || st.busy || st.connecting {
@@ -285,6 +296,7 @@ pub(crate) fn spawn_vv_action(
         };
         st.tx.clone()
     };
+    let host_id = host.id.clone();
     std::thread::spawn(move || {
         let result = crate::vvyc::load_session()
             .ok_or_else(|| "请先登录。".to_string())
@@ -292,11 +304,15 @@ pub(crate) fn spawn_vv_action(
             .and_then(|input| find_saved_target(&host.name, &input));
         let event = match result {
             Ok(target) => VvRemoteEvent::ConnectPrepared {
+                host_id,
+                host: Some(host),
                 target,
                 error: None,
                 intent,
             },
             Err(err) => VvRemoteEvent::ConnectPrepared {
+                host_id,
+                host: Some(host),
                 target: String::new(),
                 error: Some(err),
                 intent,
@@ -803,16 +819,21 @@ pub(crate) fn spawn_assist_connect(mut state: Signal<MatteUiState>) {
             .ok_or_else(|| "请先登录。".to_string())
             .and_then(|session| {
                 let host = crate::vvyc::lookup_assist(&session, &device_code, &assist_code)?;
-                crate::vvyc::prepare_assist_host(&session, &host, &device_code, &assist_code)
-                    .and_then(|input| find_saved_target(&host.name, &input))
+                let target = crate::vvyc::prepare_assist_host(&session, &host, &device_code, &assist_code)
+                    .and_then(|input| find_saved_target(&host.name, &input))?;
+                Ok((host, target))
             });
         let event = match result {
-            Ok(target) => VvRemoteEvent::ConnectPrepared {
+            Ok((host, target)) => VvRemoteEvent::ConnectPrepared {
+                host_id: host.id.clone(),
+                host: Some(host),
                 target,
                 error: None,
                 intent: super::state::VvIntent::Control,
             },
             Err(err) => VvRemoteEvent::ConnectPrepared {
+                host_id: String::new(),
+                host: None,
                 target: String::new(),
                 error: Some(err),
                 intent: super::state::VvIntent::Control,
@@ -1358,10 +1379,24 @@ pub(crate) fn handle_event(mut state: Signal<MatteUiState>, event: VvRemoteEvent
                 }
                 if !hosts.is_empty() || logged_in {
                     let local_id = crate::vvyc::local_registered_host_id();
+                    let kept_live = s
+                        .vv
+                        .cloud_hosts
+                        .iter()
+                        .filter(|host| host_has_live_stream(&s, &host.id))
+                        .cloned()
+                        .collect::<Vec<_>>();
                     s.vv.cloud_hosts = hosts
                         .into_iter()
                         .filter(|host| local_id.as_deref() != Some(host.id.as_str()))
                         .collect();
+                    for host in kept_live {
+                        if local_id.as_deref() != Some(host.id.as_str())
+                            && !s.vv.cloud_hosts.iter().any(|item| item.id == host.id)
+                        {
+                            s.vv.cloud_hosts.push(host);
+                        }
+                    }
                     s.vv.sync_selection();
                 }
                 s.vv.status = status.clone();
@@ -1379,6 +1414,8 @@ pub(crate) fn handle_event(mut state: Signal<MatteUiState>, event: VvRemoteEvent
             }
         }
         VvRemoteEvent::ConnectPrepared {
+            host_id,
+            host,
             target,
             error,
             intent,
@@ -1389,6 +1426,27 @@ pub(crate) fn handle_event(mut state: Signal<MatteUiState>, event: VvRemoteEvent
                 if error.is_none() && !target.is_empty() {
                     st.vv.partner_code_prompt = false;
                     st.vv.partner_code.clear();
+                    st.vv.remember_host_target(&host_id, &target);
+                    if let Some(host) = host {
+                        let local_id = crate::vvyc::local_registered_host_id();
+                        if local_id.as_deref() != Some(host.id.as_str()) {
+                            if let Some(existing) =
+                                st.vv.cloud_hosts.iter_mut().find(|item| item.id == host.id)
+                            {
+                                *existing = host;
+                            } else {
+                                st.vv.cloud_hosts.push(host);
+                            }
+                        }
+                    }
+                    if !host_id.is_empty()
+                        && matches!(
+                            intent,
+                            super::state::VvIntent::Control | super::state::VvIntent::View
+                        )
+                    {
+                        st.vv.select_device(host_id.clone());
+                    }
                 }
             }
             if let Some(err) = error {
@@ -1397,8 +1455,11 @@ pub(crate) fn handle_event(mut state: Signal<MatteUiState>, event: VvRemoteEvent
             } else if !target.is_empty() {
                 spawn_load_devices(state);
                 match intent {
-                    super::state::VvIntent::Control | super::state::VvIntent::View => {
+                    super::state::VvIntent::Control => {
                         start_stream(state, target, "Desktop".to_string(), None, None);
+                    }
+                    super::state::VvIntent::View => {
+                        start_stream_view(state, target, "Desktop".to_string(), None, None);
                     }
                     super::state::VvIntent::Files => {
                         let mut st = state.write();
@@ -1798,6 +1859,23 @@ pub(crate) fn valid_host_port(port: u16) -> bool {
     !derived.iter().any(|&d| (48011..=48013).contains(&d))
 }
 
+pub(crate) fn device_address_matches(device_address: &str, needle: &str) -> bool {
+    let device_address = device_address.trim();
+    let needle = needle.trim();
+    if device_address.is_empty() || needle.is_empty() {
+        return false;
+    }
+    if device_address.eq_ignore_ascii_case(needle) {
+        return true;
+    }
+    device_address
+        .strip_prefix(needle)
+        .is_some_and(|rest| rest.starts_with(':'))
+        || needle
+            .strip_prefix(device_address)
+            .is_some_and(|rest| rest.starts_with(':'))
+}
+
 fn find_saved_target(name: &str, input: &str) -> Result<String, String> {
     let cancel = AtomicBool::new(false);
     let devices = Backend::call(Action::LoadDevices, &cancel, |_, _| {})?;
@@ -1805,8 +1883,182 @@ fn find_saved_target(name: &str, input: &str) -> Result<String, String> {
         return Err("无法读取已保存的设备。".into());
     };
     devices
-        .into_iter()
-        .find(|device| device.name == name || device.address == input || input.contains(&device.address))
+        .iter()
+        .find(|device| device_address_matches(&device.address, input))
+        .or_else(|| devices.iter().find(|device| device.name == name))
         .map(|device| device.target().to_string())
         .ok_or_else(|| "设备已准备，但还没有出现在本机列表中。".to_string())
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::device_address_matches;
+
+    #[test]
+    fn address_match_requires_the_same_host() {
+        assert!(device_address_matches("192.168.1.10:48989", "192.168.1.10"));
+        assert!(device_address_matches("192.168.1.10", "192.168.1.10:48989"));
+        assert!(!device_address_matches("110.0.0.1", "10.0.0.1"));
+        assert!(!device_address_matches("", "10.0.0.1"));
+    }
+}
+
+fn host_has_live_stream(state: &MatteUiState, host_id: &str) -> bool {
+    let Some(target) = state.vv.host_targets.get(host_id) else {
+        return false;
+    };
+    state.live_streams.iter().any(|entry| {
+        entry.dest.target == *target && entry.running.load(Ordering::Acquire)
+    })
+}
+
+pub(crate) fn vv_id_stream_target(st: &MatteUiState, id: &str) -> Option<String> {
+    if id == "local" {
+        return None;
+    }
+    if let Some(target) = super::state::piu_target(id) {
+        return Some(target.to_string());
+    }
+    if let Some(mapped) = st.vv.host_targets.get(id) {
+        return Some(mapped.clone());
+    }
+    let host = st.vv.cloud_hosts.iter().find(|host| host.id == id)?;
+    for addr in &host.lan_addresses {
+        let needle = addr.trim();
+        if needle.is_empty() {
+            continue;
+        }
+        if let Some(device) = st
+            .devices
+            .iter()
+            .find(|device| device_address_matches(&device.address, needle))
+        {
+            return Some(device.target().to_string());
+        }
+    }
+    if let Some(device) = st.devices.iter().find(|device| device.name == host.name) {
+        return Some(device.target().to_string());
+    }
+    st.live_streams.iter().find_map(|entry| {
+        st.devices.iter().find(|device| {
+            device.target() == entry.dest.target && device.name == host.name
+        })?;
+        Some(entry.dest.target.clone())
+    })
+}
+
+pub(crate) fn disconnect_vv_target(mut state: Signal<MatteUiState>, target: String) {
+    let stopped = {
+        let mut st = state.write();
+        if st.stop_stream_for_target(&target) {
+            st.vv.status = "正在断开远控…".into();
+            true
+        } else {
+            false
+        }
+    };
+    if stopped {
+        announce(state, "正在断开远控");
+    }
+}
+
+pub(crate) fn disconnect_all_vv_streams(mut state: Signal<MatteUiState>) {
+    let stopped = {
+        let mut st = state.write();
+        let mut any = false;
+        for entry in &st.live_streams {
+            if entry.running.load(Ordering::Acquire) {
+                entry.cancel.store(true, Ordering::Release);
+                any = true;
+            }
+        }
+        if any {
+            st.vv.status = "正在断开所有远控…".into();
+        }
+        any
+    };
+    if stopped {
+        announce(state, "正在断开所有远控");
+    }
+}
+
+pub(crate) fn show_vv_remote_window(mut state: Signal<MatteUiState>, target: String) {
+    let pid = state
+        .read()
+        .live_stream_for_target(&target)
+        .map(|entry| entry.reconfigure.player_pid())
+        .unwrap_or(0);
+    if focus_player_window(pid) {
+        state.write().vv.status = "已切换到远控窗口。".into();
+        announce(state, "已切换到远控窗口");
+    } else {
+        state.write().vv.status = "没有找到远控窗口，请从任务栏打开。".into();
+        announce(state, "没有找到远控窗口，请从任务栏打开。");
+    }
+}
+
+fn focus_player_window(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{HWND, LPARAM};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+            SetForegroundWindow, ShowWindow, GW_OWNER, SW_RESTORE, SW_SHOW,
+        };
+        if pid == 0 {
+            return false;
+        }
+        struct Find {
+            pid: u32,
+            hwnd: HWND,
+        }
+        unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> i32 {
+            let find = unsafe { &mut *(lparam as *mut Find) };
+            let mut owner = 0u32;
+            unsafe {
+                GetWindowThreadProcessId(hwnd, &mut owner);
+            }
+            if owner != find.pid {
+                return 1;
+            }
+            let visible = unsafe { IsWindowVisible(hwnd) != 0 };
+            let iconic = unsafe { IsIconic(hwnd) != 0 };
+            if !visible && !iconic {
+                return 1;
+            }
+            let parent = unsafe { GetWindow(hwnd, GW_OWNER) };
+            if parent.is_null() {
+                find.hwnd = hwnd;
+                return 0;
+            }
+            if find.hwnd.is_null() {
+                find.hwnd = hwnd;
+            }
+            1
+        }
+        let mut find = Find {
+            pid,
+            hwnd: std::ptr::null_mut(),
+        };
+        unsafe {
+            EnumWindows(Some(visit), &mut find as *mut Find as LPARAM);
+        }
+        if find.hwnd.is_null() {
+            return false;
+        }
+        unsafe {
+            if IsIconic(find.hwnd) != 0 {
+                ShowWindow(find.hwnd, SW_RESTORE);
+            } else {
+                ShowWindow(find.hwnd, SW_SHOW);
+            }
+            SetForegroundWindow(find.hwnd);
+        }
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        false
+    }
 }

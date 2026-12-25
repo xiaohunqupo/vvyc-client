@@ -404,6 +404,7 @@ pub(super) struct ActiveStreamTarget {
     pub(super) target: String,
     pub(super) app: Application,
     pub(super) privacy: bool,
+    pub(super) view_only: bool,
     pub(super) route_id: Option<Uuid>,
 }
 
@@ -414,6 +415,7 @@ pub(super) struct ConcurrentStream {
     pub(super) running: Arc<AtomicBool>,
     pub(super) cancel: Arc<AtomicBool>,
     pub(super) reconfigure: Arc<ReconfigureControl>,
+    pub(super) started_at: std::time::Instant,
 }
 
 pub(super) enum PendingReconfigure {

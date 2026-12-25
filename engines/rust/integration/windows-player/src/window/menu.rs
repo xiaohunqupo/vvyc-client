@@ -283,7 +283,7 @@ impl State {
                 }
             }
             stream_bar::TOGGLE_COMPACT => self.toggle_compact(window),
-            stream_bar::TOGGLE_VIEW_ONLY => {
+            stream_bar::TOGGLE_VIEW_ONLY if !self.controls.view_only_locked => {
                 self.toggle_view_only(window);
                 stream_bar::push_hot_apply_toast(if self.view_only() {
                     "只看模式 · 已开启（键鼠已暂停转发）"

@@ -48,6 +48,7 @@ pub(crate) struct LocalHostSummary {
     pub ssh_username: String,
     pub ssh_port: u16,
     pub active_stream_count: u32,
+    pub incoming_view_only: bool,
     pub active_stream_fingerprints: Vec<String>,
     pub vigembus_installed: Option<bool>,
     pub companion_listening: bool,
@@ -110,6 +111,7 @@ impl LocalHostSummary {
             ssh_username: state.ssh_username,
             ssh_port: if state.ssh_port == 0 { 22 } else { state.ssh_port },
             active_stream_count: state.active_stream_count,
+            incoming_view_only: state.incoming_view_only,
             active_stream_fingerprints: state.active_stream_fingerprints,
             vigembus_installed: state.vigembus_installed.or_else(|| {
                 #[cfg(windows)]

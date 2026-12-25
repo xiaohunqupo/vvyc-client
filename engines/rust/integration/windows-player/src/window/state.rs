@@ -628,6 +628,7 @@ pub(super) struct Controls {
     pub(super) performance: Mutex<Performance>,
     pub(super) muted: AtomicBool,
     pub(super) view_only: AtomicBool,
+    pub(super) view_only_locked: bool,
     pub(super) hud_mode: AtomicU8,
     pub(super) last_active_hud_mode: AtomicU8,
     pub(super) persist_hud_mode: AtomicBool,
@@ -801,7 +802,11 @@ pub(super) fn new_state(
         render_measurement: Mutex::default(),
         performance: Mutex::default(),
         muted: AtomicBool::new(false),
-        view_only: AtomicBool::new(false),
+        view_only: AtomicBool::new(
+            std::env::var_os("PIULINK_SESSION_VIEW_ONLY").is_some_and(|value| value == "1"),
+        ),
+        view_only_locked: std::env::var_os("PIULINK_SESSION_VIEW_ONLY")
+            .is_some_and(|value| value == "1"),
         hud_mode: AtomicU8::new(initial_hud_code),
         last_active_hud_mode: AtomicU8::new(initial_last_active_hud_code),
         persist_hud_mode: AtomicBool::new(true),

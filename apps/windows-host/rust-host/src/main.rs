@@ -1273,6 +1273,7 @@ mod tests {
 
         let mk = |active: u32, launch_pending: bool, display_prepared: bool| StreamHostState {
             active_streams: active,
+            view_only: false,
             current_application_id: 0,
             launch_pending,
             display_prepared,

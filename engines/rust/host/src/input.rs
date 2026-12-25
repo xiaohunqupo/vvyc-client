@@ -158,6 +158,7 @@ pub struct SessionInput {
     #[cfg(test)]
     test_inject: Option<fn(&[INPUT]) -> Result<usize>>,
     pub gamepads: crate::gamepad::Gamepads,
+    view_only: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1164,6 +1165,9 @@ impl SessionInput {
         input.desktop.follow_input();
         input
     }
+    pub fn set_view_only(&mut self, view_only: bool) {
+        self.view_only = view_only;
+    }
     fn injector(&self) -> fn(&[INPUT]) -> Result<usize> {
         #[cfg(test)]
         if let Some(f) = self.test_inject {
@@ -1267,6 +1271,9 @@ impl SessionInput {
         }
         let kind = u16::from_le_bytes(record[24..26].try_into()?);
         let body = &record[28..];
+        if self.view_only && kind == 0x0206 {
+            return Ok(None);
+        }
         if kind != 0x0206 {
             let request = crate::video_control::VideoRequest::decode(kind, body);
             if request.is_some() {

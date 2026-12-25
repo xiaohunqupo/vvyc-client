@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::{
     sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering},
         mpsc, Arc, Mutex,
     },
     thread,
@@ -69,6 +69,7 @@ pub(crate) struct StreamRequest<'a> {
     pub display: Option<&'a str>,
     pub settings: &'a StreamSettings,
     pub privacy: bool,
+    pub view_only: bool,
     pub label: Option<&'a str>,
     pub unlock_profile: Option<Uuid>,
     pub invite: Option<InviteAccess<'a>>,
@@ -95,6 +96,7 @@ enum PlaybackEnd {
 pub struct ReconfigureControl {
     state: AtomicU8,
     displays: Mutex<Option<Vec<Display>>>,
+    player_pid: AtomicU32,
 }
 
 impl ReconfigureControl {
@@ -139,6 +141,14 @@ impl ReconfigureControl {
             if ready { Self::READY } else { Self::IDLE },
             Ordering::Release,
         );
+    }
+
+    pub fn player_pid(&self) -> u32 {
+        self.player_pid.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_player_pid(&self, pid: u32) {
+        self.player_pid.store(pid, Ordering::Release);
     }
 }
 
@@ -248,6 +258,10 @@ impl PromptBridge<'_> {
             }
         }
     }
+}
+
+pub(crate) fn session_uses_privacy(privacy: bool, view_only: bool) -> bool {
+    privacy && !view_only
 }
 
 pub(crate) fn run(
@@ -383,10 +397,11 @@ fn run_stream(
             if request.display.is_some() || request.settings.extras.gather_windows || request.settings.extras.display_scale_percent != 0 {
                 return Err("该主机使用 Sunshine 显示策略。请在本机选择自动显示器并关闭 PiuLink 的窗口集中和缩放。".into());
             }
-            if request.privacy && !has_vdd {
+            let privacy = session_uses_privacy(request.privacy, request.view_only);
+            if privacy && !has_vdd {
                 return Err("Sunshine 主机没有公布虚拟显示驱动支持，无法启动隐私屏。".into());
             }
-            let lease = Lease::foundation(host, port, request.privacy);
+            let lease = Lease::foundation(host, port, privacy);
             return playback(&player, &lease, &address, app, &request, mode, label, false, prompts, cancel, &session_id, started);
         }
     }
@@ -436,7 +451,7 @@ fn run_stream(
             }
         }
     }
-    if !request.privacy {
+    if !session_uses_privacy(request.privacy, request.view_only) {
         if let Some(requested_id) = request.display.filter(|value| !value.is_empty()) {
             let exists = inventory
                 .displays
@@ -466,7 +481,7 @@ fn run_stream(
             request.display,
             mode,
             request.settings,
-            request.privacy,
+            session_uses_privacy(request.privacy, request.view_only),
             permit,
             cancel,
         )
@@ -551,6 +566,7 @@ fn playback(
         cancel,
         request.reconfigure_app_id,
         request.app_id,
+        request.view_only,
     )
     .inspect_err(|err| log_session_failure(cancel, &session_id, started, "connect.rtsp", format!("rtsp_negotiate: {err}")))?;
     let application = parameters.application.clone();
@@ -566,10 +582,14 @@ fn playback(
         &pipe,
         live,
         request.auto_reconnect,
-        settings.extras.virtual_file_drag,
+        settings.extras.virtual_file_drag && !request.view_only,
         request.unlock_profile,
+        request.view_only,
     )?;
-    let foundation = (lease.id.is_empty() && lease.port == 0)
+    if let Some(control) = reconfigure {
+        control.set_player_pid(session.pid());
+    }
+    let foundation = (!request.view_only && lease.id.is_empty() && lease.port == 0)
         .then(|| microphone::foundation::Session::new(parameters.ri_key, parameters.ri_key_id as u32));
     drop(parameters);
     let startup = match session.startup(&mut pipe, cancel, request.on_progress) {
@@ -596,7 +616,8 @@ fn playback(
                 app_id: request.app_id,
                 display: request.display,
                 settings: &h264_settings,
-                privacy: request.privacy,
+                privacy: session_uses_privacy(request.privacy, request.view_only),
+                view_only: request.view_only,
                 label: request.label,
                 unlock_profile: request.unlock_profile,
                 invite: request.invite,
@@ -656,11 +677,12 @@ fn playback(
     (request.on_progress)("串流已连接。");
 
     let stopped = AtomicBool::new(false);
+    let view_only = request.view_only;
     thread::scope(|scope| {
         let stop = &stopped;
         let clipboard_privacy_filter = settings.extras.clipboard_privacy_filter;
         let virtual_file_drag = settings.extras.virtual_file_drag;
-        let clipboard_thread = (settings.share_clipboard && !lease.id.is_empty()).then(|| {
+        let clipboard_thread = (!view_only && settings.share_clipboard && !lease.id.is_empty()).then(|| {
             scope.spawn(move || {
                 clipboard::sync(
                     lease,
@@ -682,6 +704,7 @@ fn playback(
                 foundation.as_ref(),
                 prompts,
                 stop,
+                view_only,
             )
         });
         if let Ok(host_id) = Uuid::parse_str(lease.host.host_id()) {
@@ -731,6 +754,7 @@ fn playback(
         };
         if let Some(control) = reconfigure {
             control.set_ready(false);
+            control.set_player_pid(0);
         }
         stopped.store(true, Ordering::Release);
         match control_thread.join() {
@@ -760,6 +784,7 @@ fn control(
     foundation: Option<&microphone::foundation::Session>,
     prompts: &PromptBridge<'_>,
     cancel: &AtomicBool,
+    view_only: bool,
 ) -> Result<(), String> {
     pipe.send(
         &json!({ "protocolVersion": 1, "command": "setContentAdaptive", "value": u8::from(settings.extras.content_adaptive) }),
@@ -774,7 +799,7 @@ fn control(
         let confirmed = &demand_confirmed;
         // The USB recording endpoint appears only after a manual share attaches it.
         // Until then Windows can only report demand for the existing WASAPI endpoint.
-        if settings.extras.auto_microphone_on_demand && settings.extras.microphone_backend != "usbip" && !lease.id.is_empty() {
+        if !view_only && settings.extras.auto_microphone_on_demand && settings.extras.microphone_backend != "usbip" && !lease.id.is_empty() {
             let stop = &stop_probing;
             scope.spawn(move || microphone::demand::poll(lease, demand_events, confirmed, stop));
         }
@@ -877,7 +902,7 @@ fn control(
                     if message.protocol_version != 1 {
                         return Err("播放器的串流控制协议版本不受支持。".into());
                     }
-                    match message.microphone_requested {
+                    match message.microphone_requested.filter(|_| !view_only) {
                         Some(true)
                             if active
                                 .as_ref()

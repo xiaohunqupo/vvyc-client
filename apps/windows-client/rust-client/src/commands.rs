@@ -156,6 +156,7 @@ pub enum Action {
         display: Option<String>,
         settings: StreamSettings,
         privacy: bool,
+        view_only: bool,
         reconfigure_from: Option<crate::stream::RecoveryPeer>,
         reconfigure: Arc<crate::stream::ReconfigureControl>,
     },
@@ -335,6 +336,7 @@ impl Backend {
                 display,
                 settings,
                 privacy,
+                view_only,
                 reconfigure_from,
                 reconfigure,
             } => {
@@ -368,7 +370,8 @@ impl Backend {
                                     .or(*app_id),
                                 display: display.as_deref(),
                                 settings,
-                                privacy: *privacy,
+                                privacy: *privacy && !*view_only,
+                                view_only: *view_only,
                                 label: None,
                                 unlock_profile: profile_id,
                                 invite: route

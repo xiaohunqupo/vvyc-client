@@ -110,12 +110,14 @@ pub(super)     fn populated_state() -> (MatteUiState, tokio_mpsc::UnboundedRecei
             ssh_username: "atipiu".to_string(),
             ssh_port: 22,
             active_stream_count: 1,
+            incoming_view_only: false,
             active_stream_fingerprints: Vec::new(),
             vigembus_installed: None,
             companion_listening: true,
             file_transfer_listening: true,
             file_inbox: r"C:\Users\Public\Downloads".to_string(),
             rendezvous_servers: piulink_host_core::access_authority::default_rendezvous_servers(),
+            registered_rendezvous: Vec::new(),
         };
         s.auth_devices = vec![
             AuthorizedDeviceSummary {
@@ -326,6 +328,33 @@ pub(super)     fn render_harness(state: MatteUiState, render_menu: bool, render_
         pub(super) fn has_data_act(&self, needle: &str) -> bool {
             self.data_acts.iter().any(|a| a == needle)
         }
+    }
+
+pub(super) fn render_vv_remote_home(state: MatteUiState) -> MutationAttrCollector {
+        #[component]
+        fn VvHarness(props: HarnessProps) -> Element {
+            let state = use_signal(move || {
+                props
+                    .init
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("vv harness state initialized once")
+            });
+            rsx! {
+                super::vv_remote::VvRemoteHome { state }
+            }
+        }
+
+        let props = HarnessProps {
+            init: Arc::new(Mutex::new(Some(state))),
+            render_menu: false,
+            render_modal: false,
+        };
+        let mut dom = VirtualDom::new_with_props(VvHarness, props);
+        let mut collector = MutationAttrCollector::default();
+        dom.rebuild(&mut collector);
+        collector
     }
 
 pub(super)     fn render_and_collect_classes(

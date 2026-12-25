@@ -599,6 +599,7 @@ pub struct StreamAdminDisplay {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamHostState {
     pub active_streams: u32,
+    pub view_only: bool,
     pub current_application_id: u32,
     pub launch_pending: bool,
     pub display_prepared: bool,
@@ -664,6 +665,10 @@ fn parse_stream_host_state(val: &serde_json::Value) -> StreamHostState {
         .get("activeStreams")
         .and_then(|v| v.as_u64())
         .unwrap_or(0) as u32;
+    let view_only = val
+        .get("viewOnly")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let launch_pending = val
         .get("launchPending")
         .and_then(|v| v.as_bool())
@@ -679,6 +684,7 @@ fn parse_stream_host_state(val: &serde_json::Value) -> StreamHostState {
 
     StreamHostState {
         active_streams,
+        view_only,
         current_application_id: val
             .get("currentApplicationId")
             .and_then(|v| v.as_u64())

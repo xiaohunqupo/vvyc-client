@@ -189,6 +189,41 @@ impl Drop for DisplayAwake {
     }
 }
 
+static VIEW_ONLY_SESSIONS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static CONTROL_SESSIONS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub(crate) struct SessionPresence {
+    view_only: bool,
+}
+
+impl SessionPresence {
+    pub(crate) fn begin(view_only: bool) -> Self {
+        let counter = if view_only {
+            &VIEW_ONLY_SESSIONS
+        } else {
+            &CONTROL_SESSIONS
+        };
+        counter.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Self { view_only }
+    }
+}
+
+impl Drop for SessionPresence {
+    fn drop(&mut self) {
+        let counter = if self.view_only {
+            &VIEW_ONLY_SESSIONS
+        } else {
+            &CONTROL_SESSIONS
+        };
+        counter.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+fn privacy_viewing() -> bool {
+    CONTROL_SESSIONS.load(std::sync::atomic::Ordering::Acquire) == 0
+        && VIEW_ONLY_SESSIONS.load(std::sync::atomic::Ordering::Acquire) > 0
+}
+
 const BLANKER_CLASS: &[u16] = &[
     b'P' as u16, b'i' as u16, b'u' as u16, b'L' as u16, b'i' as u16, b'n' as u16, b'k' as u16,
     b'S' as u16, b'c' as u16, b'r' as u16, b'e' as u16, b'e' as u16, b'n' as u16, b'B' as u16,
@@ -340,7 +375,10 @@ unsafe fn draw_privacy_card(hdc: HDC, area: RECT) {
         right: card.right - pad_x,
         bottom: card.top + (134.0 * scale).round() as i32,
     };
-    let mut title_w: Vec<u16> = "正在被远控中".encode_utf16().collect();
+    let viewing = privacy_viewing();
+    let mut title_w: Vec<u16> = if viewing { "正在观看" } else { "正在被远控中" }
+        .encode_utf16()
+        .collect();
     let _ = DrawTextW(
         hdc,
         title_w.as_mut_ptr(),
@@ -360,9 +398,13 @@ unsafe fn draw_privacy_card(hdc: HDC, area: RECT) {
         right: card.right - pad_x,
         bottom: card.top + (200.0 * scale).round() as i32,
     };
-    let mut sub_w: Vec<u16> = "PiuLink 隐私屏已开启，画面已隐藏，远程操作正常进行中"
-        .encode_utf16()
-        .collect();
+    let mut sub_w: Vec<u16> = if viewing {
+        "PiuLink 隐私屏已开启，画面已隐藏，对方正在观看"
+    } else {
+        "PiuLink 隐私屏已开启，画面已隐藏，远程操作正常进行中"
+    }
+    .encode_utf16()
+    .collect();
     let _ = DrawTextW(
         hdc,
         sub_w.as_mut_ptr(),
