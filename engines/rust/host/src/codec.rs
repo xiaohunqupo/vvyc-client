@@ -643,7 +643,7 @@ fn probe_backend(
     let native = |args: &[&str]| {
         matches!(backend, Backend::Nvenc | Backend::AmdVce)
             && crate::media::encoder_path().is_ok_and(|path| {
-                let mut command = Command::new(path.with_file_name("piulink-dxgi-sdr.exe"));
+                let mut command = Command::new(crate::product::dxgi_sdr_beside(&path));
                 if backend == Backend::Nvenc {
                     configure_nvenc_worker(&mut command, options.nvenc);
                 } else {

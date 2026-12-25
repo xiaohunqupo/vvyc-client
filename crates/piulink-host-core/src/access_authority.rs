@@ -974,7 +974,7 @@ fn prune_paired_state_json(state_json_path: &std::path::Path, fingerprint: &str)
 }
 
 /// Removes any paired peer matching `fingerprint` from sibling `file-transfer.json`
-/// so revoked devices cannot continue uploading to TCP 48012 or receiving outbound
+/// so revoked devices cannot continue uploading to TCP 58012 or receiving outbound
 /// shared files/text.
 fn prune_file_transfer_peer(
     transfer_json_path: &std::path::Path,

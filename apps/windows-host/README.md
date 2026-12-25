@@ -1,6 +1,6 @@
 # VVRemote Host for Windows（纯 Rust）
 
-`apps/windows-host/rust-host` 是 **VV远程 被控端**的纯 Rust 实现，与核心库 `crates/piulink-host-core` 及统一纯 Rust 串流引擎 `piulink-stream-host`（`engines/rust/host`，Windows 服务名 `VVRemoteStream`）直接协作。
+`apps/windows-host/rust-host` 是 **VV远程 被控端**的纯 Rust 实现，与核心库 `crates/piulink-host-core` 及统一纯 Rust 串流引擎 `piulink-stream-host`（`engines/rust/host`，Windows 服务名 `vvyc-host`）直接协作。
 
 > **架构说明**：Windows Host 已全面切换为纯 Rust，不再依赖 `.NET 8` 运行时，也不再捆绑、安装或通过 REST API 控制 Sunshine。面向用户的日常安装推荐使用 [Windows 整合版](../windows-suite/README.md)。
 
@@ -15,7 +15,7 @@
 
 ## 核心能力
 
-- **纯 Rust 串流与控制**：默认 HTTP 基准端口 `48989`（HTTPS `48984`、RTSP `49010`），Companion 设备授权服务 `TCP 48011`（mTLS/访问密码与本机审批），文件传输服务 `TCP 48012`。
+- **纯 Rust 串流与控制**：默认 HTTP 基准端口 `58989`（HTTPS `58984`、RTSP `59010`），Companion 设备授权服务 `TCP 58011`（mTLS/访问密码与本机审批），文件传输服务 `TCP 58012`。
 - **身份与安全**：支持公网直连一次性恢复码、设备信任与撤销、独立端口配置及 P2P 直连邀请。
 - **显示与恢复**：依托 `crates/piulink-host-core` 管理物理屏与虚拟显示器（VDD）枚举、独占串流目标切换及断线后窗口布局恢复。
 - **网络与工具**：Tailscale 状态探测与偏好设置、Wake-on-LAN 网卡与唤醒状态检查、诊断导出。

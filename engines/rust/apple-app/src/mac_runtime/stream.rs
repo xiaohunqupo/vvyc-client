@@ -256,7 +256,7 @@ impl MacRuntime {
         let host_only = extract_host_from_target(&resolved_target);
         let mut cmd = Command::new(&self.paths.stream_bin);
         cmd.arg("--piulink-access-authorize")
-            .arg(format_host_port(host_only, 48011))
+            .arg(format_host_port(host_only, 58011))
             .env("PIULINK_QT_HEADLESS", "1");
         if request_approval {
             cmd.arg("--request-approval");
@@ -372,7 +372,7 @@ impl MacRuntime {
         self.approval_cancel = Arc::clone(&cancel);
         let Ok(mut child) = Command::new(&self.paths.stream_bin)
             .arg("--piulink-access-authorize")
-            .arg(format_host_port(host_only, 48011))
+            .arg(format_host_port(host_only, 58011))
             .arg("--request-approval")
             .env("PIULINK_QT_HEADLESS", "1")
             .stdin(Stdio::null())
@@ -476,7 +476,7 @@ impl MacRuntime {
         let req_disp = (!stream.display_id.is_empty()).then_some(stream.display_id.as_str());
         let lease = request_companion_lease(
             &host_only,
-            48011,
+            58011,
             req_disp,
             req_w,
             req_h,
@@ -677,7 +677,7 @@ impl MacRuntime {
             self.clipboard_cancel = Arc::clone(&cancel);
             let clip_host = host_only;
             thread::spawn(move || {
-                sync_companion_clipboard(&clip_host, 48011, cancel);
+                sync_companion_clipboard(&clip_host, 58011, cancel);
             });
         }
         Ok(())
@@ -715,7 +715,7 @@ impl MacRuntime {
         device: &DeviceEntry,
     ) -> Result<Vec<CompanionDisplayItem>, String> {
         let host = self.resolve_companion_host(device)?;
-        fetch_companion_displays(&host, 48011)
+        fetch_companion_displays(&host, 58011)
     }
 
     pub fn call_session_display(
@@ -737,17 +737,17 @@ impl MacRuntime {
             .map(ToOwned::to_owned)
             .or_else(|| self.active_session_id())
             .ok_or_else(|| "当前串流尚未建立伴随会话 sessionId。".to_owned())?;
-        call_companion_session_display(&host, 48011, &session_id, action_payload)
+        call_companion_session_display(&host, 58011, &session_id, action_payload)
     }
 
     pub fn transfer_roots(&self, device: &DeviceEntry) -> Result<Value, String> {
         let host = self.resolve_companion_host(device)?;
-        companion_transfer_roots(&host, 48011)
+        companion_transfer_roots(&host, 58011)
     }
 
     pub fn transfer_list(&self, device: &DeviceEntry, path: &str) -> Result<Value, String> {
         let host = self.resolve_companion_host(device)?;
-        companion_transfer_list(&host, 48011, path)
+        companion_transfer_list(&host, 58011, path)
     }
 
     pub fn transfer_download(
@@ -773,7 +773,7 @@ impl MacRuntime {
                 file_inbox_dir().join(file_name)
             }
         };
-        companion_transfer_download(&host, 48011, remote_path, &dest)
+        companion_transfer_download(&host, 58011, remote_path, &dest)
     }
 
     pub fn transfer_upload(
@@ -783,6 +783,6 @@ impl MacRuntime {
         remote_dir: &str,
     ) -> Result<Value, String> {
         let host = self.resolve_companion_host(device)?;
-        companion_transfer_upload(&host, 48011, Path::new(local_path), remote_dir)
+        companion_transfer_upload(&host, 58011, Path::new(local_path), remote_dir)
     }
 }

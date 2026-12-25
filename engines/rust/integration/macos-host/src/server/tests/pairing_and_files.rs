@@ -199,7 +199,7 @@ fn interrupted_unpair_all_denies_existing_peers_and_recovers_before_startup() {
 }
 
 #[test]
-#[ignore = "requires a private LAN interface with TCP 48012 and 48013 free"]
+#[ignore = "requires a private LAN interface with TCP 58012 and 58013 free"]
 fn paired_lan_receiver_fallback_port_gets_the_file_and_acknowledges_it() {
     let address = *enrollment_transport::invitation_addresses(Ipv4Addr::UNSPECIFIED.into())
         .first()
@@ -232,7 +232,7 @@ fn paired_lan_receiver_fallback_port_gets_the_file_and_acknowledges_it() {
         path: transfer_peers::PAIR_PATH.into(),
         body: Zeroizing::new(
             serde_json::to_vec(
-                &json!({"deviceId":device,"transport":"tls-v2","receiverPort":48013}),
+                &json!({"deviceId":device,"transport":"tls-v2","receiverPort":58013}),
             )
             .unwrap(),
         ),
@@ -242,8 +242,8 @@ fn paired_lan_receiver_fallback_port_gets_the_file_and_acknowledges_it() {
         .companion_response(&request, channel, receiver_cert.as_ref())
         .unwrap();
     assert_eq!(status, 200);
-    assert_eq!(reply["receiverPort"], 48013);
-    assert_eq!(reply["port"], 48012);
+    assert_eq!(reply["receiverPort"], 58013);
+    assert_eq!(reply["port"], 58012);
     let token = reply["token"].as_str().unwrap().to_owned();
     let peer = host
         .ready_file_transfers()
@@ -254,7 +254,7 @@ fn paired_lan_receiver_fallback_port_gets_the_file_and_acknowledges_it() {
     let inbox = receiver_profile.join("inbox");
     let accepted_certificate = host_cert.clone();
     let listener = Receiver::start(
-        SocketAddr::from((address, 48013)),
+        SocketAddr::from((address, 58013)),
         inbox.clone(),
         move || receiver.tls(),
         move |cert, id, presented| {
@@ -336,7 +336,7 @@ fn file_tunnel_scopes_both_directions_to_the_live_offer_and_paired_certificate()
         method: "POST".into(),
         path: transfer_peers::PAIR_PATH.into(),
         body: Zeroizing::new(
-            br#"{"deviceId":"phone-fixture","deviceName":"Phone","transport":"tls-v2","receiverPort":48013,"directoryV1":true}"#
+            br#"{"deviceId":"phone-fixture","deviceName":"Phone","transport":"tls-v2","receiverPort":58013,"directoryV1":true}"#
                 .to_vec(),
         ),
         microphone_session: None,

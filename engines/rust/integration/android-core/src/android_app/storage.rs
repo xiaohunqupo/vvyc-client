@@ -88,7 +88,7 @@ fn default_https_port() -> u16 {
     47984
 }
 fn default_companion_port() -> u16 {
-    48011
+    58011
 }
 
 impl AndroidComputer {

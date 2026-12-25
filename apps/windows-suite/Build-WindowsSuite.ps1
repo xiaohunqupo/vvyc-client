@@ -60,7 +60,7 @@ try {
     & dotnet build $project -c Release -o $buildOut "-p:IntermediateOutputPath=$stage/obj/" "-p:ResumeBuildDir=$stage/native" "-p:CMakeExe=$((Get-Command cmake.exe -CommandType Application).Source)" "-p:SuiteVersion=$version" "-p:HostMsi=$HostMsi" "-p:ClientMsi=$ClientMsi" "-p:RustHost=$rustHost" @cache -p:NuGetAudit=false
     if ($LASTEXITCODE) { throw 'Windows suite build failed.' }
     Copy-Item -LiteralPath (Join-Path $buildOut $file) -Destination (Join-Path $out $file)
-    Copy-Item -LiteralPath $standaloneHost -Destination (Join-Path $out "VVRemote-Host-$hostVersion-win-x64.msi")
+    Copy-Item -LiteralPath $standaloneHost -Destination (Join-Path $out "vvyc-host-$hostVersion-win-x64.msi")
     Copy-Item -LiteralPath $standaloneClient -Destination (Join-Path $out "vvyc-client-$clientVersion-win-x64.msi")
 } finally {
     $resolved = (Resolve-Path -LiteralPath $stage).Path

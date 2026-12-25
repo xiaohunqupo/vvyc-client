@@ -116,7 +116,7 @@ use std::time::{Duration, Instant};
 const PIN_TIMEOUT: Duration = Duration::from_secs(60);
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_EVENT_QUEUE: usize = 512;
-const DEFAULT_COMPANION_PORT: u16 = 48011;
+const DEFAULT_COMPANION_PORT: u16 = 58011;
 
 struct PendingApproval {
     client_name: String,
@@ -344,12 +344,12 @@ fn bind_companion_with_fallback(preferred: u16) -> Result<(std::net::TcpListener
     if let Ok(listener) = bind_tcp_reusable(preferred) {
         return Ok((listener, preferred));
     }
-    // Skip 48012 (Android FileReceiveService) and probe adjacent ports.
+    // Skip 58012 (Android FileReceiveService) and probe adjacent ports.
     for offset in 1u16..=20 {
         let Some(candidate) = preferred.checked_add(offset) else {
             break;
         };
-        if candidate == 48012 {
+        if candidate == 58012 {
             continue;
         }
         if let Ok(listener) = bind_tcp_reusable(candidate) {
@@ -377,14 +377,14 @@ impl AndroidHostRuntime {
         let identity = HostIdentity::open_or_create(&config.data_dir)?;
         let http_port = config.base_port;
         let https_port = http_port - 5;
-        let preferred_companion_port = if http_port == 48989 || http_port == 47989 {
+        let preferred_companion_port = if http_port == 58989 || http_port == 47989 {
             DEFAULT_COMPANION_PORT
         } else {
             http_port + 22
         };
 
         // Bind Companion listener, automatically falling back to an adjacent free port
-        // if preferred_companion_port (e.g. 48011) is held by a local client P2P tunnel.
+        // if preferred_companion_port (e.g. 58011) is held by a local client P2P tunnel.
         let (companion_listener, companion_port) = bind_companion_with_fallback(preferred_companion_port)?;
         let (rtsp_manager, rtsp_sockets) = RtspStreamManager::bind(http_port)?;
 

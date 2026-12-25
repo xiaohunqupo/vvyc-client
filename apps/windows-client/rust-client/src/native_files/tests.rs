@@ -487,7 +487,7 @@ impl Write for MemoryConnection {
 fn negotiates_legacy_and_desktop_ports_and_requires_tls_v2() {
     let reply = |receiver| {
         serde_json::to_vec(&serde_json::json!({
-            "token": TOKEN, "port": 48012, "transport": "tls-v2", "receiverPort": receiver
+            "token": TOKEN, "port": 58012, "transport": "tls-v2", "receiverPort": receiver
         }))
         .unwrap()
     };
@@ -503,7 +503,7 @@ fn negotiates_legacy_and_desktop_ports_and_requires_tls_v2() {
     );
     assert!(Authorization::from_reply(&reply(Some(22))).is_err());
     assert!(
-        Authorization::from_reply(br#"{"token":"123","port":48012,"transport":"tcp"}"#)
+        Authorization::from_reply(br#"{"token":"123","port":58012,"transport":"tcp"}"#)
             .is_err()
     );
 

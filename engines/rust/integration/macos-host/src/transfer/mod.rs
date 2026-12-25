@@ -8,7 +8,7 @@ mod tls;
 #[cfg(test)]
 mod tests;
 
-pub(crate) const PORT: u16 = 48012;
+pub(crate) const PORT: u16 = 58012;
 
 pub(crate) use disk::sweep_stale_temps;
 pub(crate) use receiver::Receiver;

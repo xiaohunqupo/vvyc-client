@@ -546,7 +546,7 @@ pub(super) fn render_script_core(
             <strong>${{escapeHtml(h.name)}}</strong>
             <span class="pl-badge ${{paired ? 'ok' : 'warn'}}">${{paired ? 'Paired' : 'Unpaired'}}</span>
           </div>
-          <div class="pl-muted" style="margin:6px 0 12px;">${{escapeHtml(addr)}}:${{Number(h.httpPort) || 48989}}</div>
+          <div class="pl-muted" style="margin:6px 0 12px;">${{escapeHtml(addr)}}:${{Number(h.httpPort) || 58989}}</div>
           <div class="pl-actions">
             ${{paired
               ? `<button class="p-btn p-primary pl-mini-btn" data-open-host="${{escapeHtml(h.uuid)}}">Apps &amp; Stream</button>`
@@ -753,7 +753,7 @@ pub(super) fn render_script_core(
       badges.innerHTML = `
         <span class="pl-badge ${{st.hostBinaryFound ? 'ok' : 'warn'}}">Host Binary: ${{st.hostBinaryFound ? 'Ready' : 'Missing'}}</span>
         <span class="pl-badge ${{st.serviceActive ? 'ok' : ''}}">systemd: ${{st.serviceActive ? 'Active' : 'Stopped'}}</span>
-        <span class="pl-badge ${{st.companionReachable ? 'ok' : ''}}">Companion 48011: ${{st.companionReachable ? 'Online' : 'Offline'}}</span>
+        <span class="pl-badge ${{st.companionReachable ? 'ok' : ''}}">Companion 58011: ${{st.companionReachable ? 'Online' : 'Offline'}}</span>
         <span class="pl-badge ok">Mode: ${{escapeHtml(mode)}}</span>
         <span class="pl-badge ${{st.accessPasswordConfigured ? 'ok' : ''}}" data-lh-pw-badge="1">Password: ${{st.accessPasswordConfigured ? 'Set' : 'Open'}}</span>
       `;
@@ -771,7 +771,7 @@ pub(super) fn render_script_core(
           [env.vaapiAvailable ? '✓ VA-API 硬编' : '○ 软件编码', env.vaapiAvailable ? 'is-ok' : ''],
           [env.pipewireAvailable ? '✓ PipeWire 音频' : '○ 音频未就绪', env.pipewireAvailable ? 'is-ok' : ''],
           [vdd.active ? '✓ VKMS 超级屏运行中' : (vdd.available ? '✓ VKMS 虚拟屏就绪' : '○ 无 VKMS 模块'), vdd.active ? 'is-ok' : (vdd.available ? '' : 'is-warn')],
-          [st.companionReachable ? '✓ Companion 48011' : '○ Companion 离线', st.companionReachable ? 'is-ok' : 'is-warn'],
+          [st.companionReachable ? '✓ Companion 58011' : '○ Companion 离线', st.companionReachable ? 'is-ok' : 'is-warn'],
         ];
         envStrip.innerHTML = pills.map(([label, cls]) => `<span class="pl-env-pill ${{cls}}">${{escapeHtml(label)}}</span>`).join('');
       }}

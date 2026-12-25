@@ -93,7 +93,7 @@ impl HostDiagnosticsService {
             )
         } else if !engine_probe.worker_process_running {
             format!(
-                "Windows service {} is Running, but piulink-stream-host.exe is not running (port {} not listening)",
+                "Windows service {} is Running, but vvyc-stream-host.exe is not running (port {} not listening)",
                 svc_snap.service_name, ports.http
             )
         } else {
@@ -900,7 +900,11 @@ fn is_http_200_response(resp: &str) -> bool {
 }
 
 fn find_streaming_engine_binary() -> Option<std::path::PathBuf> {
-    let candidates = ["piulink-stream-host.exe", "PiuLink.Engine.exe"];
+    let candidates = [
+        crate::product::STREAM_HOST_EXE,
+        crate::product::STREAM_HOST_EXE_LEGACY,
+        "PiuLink.Engine.exe",
+    ];
     let mut roots = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -1015,7 +1019,7 @@ fn evaluate_firewall_health(summary: &FirewallProbeSummary, has_companion_exe: b
     if !summary.third_party.is_empty() {
         let products = summary.third_party.join(", ");
         let missing_note = if has_companion_exe && summary.companion_allow.is_empty() {
-            " (TCP 48011 allow rule also missing)"
+            " (TCP 58011 allow rule also missing)"
         } else {
             ""
         };
@@ -1024,7 +1028,7 @@ fn evaluate_firewall_health(summary: &FirewallProbeSummary, has_companion_exe: b
             ComponentState::NeedsAttention,
             format!("Third-party security/firewall active: {products}{missing_note}"),
             Some(format!(
-                "Detected {products}. Ensure inbound TCP 48011/48989 and UDP 48998-49000 are allowed."
+                "Detected {products}. Ensure inbound TCP 58011/58989 and UDP 58998-59000 are allowed."
             )),
         )
         .with_code("FIREWALL_THIRD_PARTY_CONTROLLED");
@@ -1051,10 +1055,10 @@ fn evaluate_firewall_health(summary: &FirewallProbeSummary, has_companion_exe: b
         return ComponentHealth::new(
             "Windows Firewall",
             ComponentState::NeedsAttention,
-            "Missing inbound allow rule for VVRemote Host (TCP 48011)",
-            Some("Display discovery / pairing uses TCP 48011; allow vvyc-host.exe on active network profile.".to_string()),
+            "Missing inbound allow rule for VVRemote Host (TCP 58011)",
+            Some("Display discovery / pairing uses TCP 58011; allow vvyc-host.exe on active network profile.".to_string()),
         )
-        .with_code("FIREWALL_MISSING_48011");
+        .with_code("FIREWALL_MISSING_58011");
     }
     let mut all_allows = summary.allow.clone();
     all_allows.extend(summary.companion_allow.iter().cloned());
@@ -1184,11 +1188,11 @@ mod tests {
 
     #[test]
     fn probe_target_brackets_ipv6_and_validates_http_200_status_token() {
-        assert_eq!(normalize_probe_target("::1", 48989), "[::1]:48989");
-        assert_eq!(normalize_probe_target("[::1]", 48989), "[::1]:48989");
-        assert_eq!(normalize_probe_target("[::1]:49000", 48989), "[::1]:49000");
-        assert_eq!(normalize_probe_target("192.168.1.5", 48989), "192.168.1.5:48989");
-        assert_eq!(normalize_probe_target("192.168.1.5:49000", 48989), "192.168.1.5:49000");
+        assert_eq!(normalize_probe_target("::1", 58989), "[::1]:58989");
+        assert_eq!(normalize_probe_target("[::1]", 58989), "[::1]:58989");
+        assert_eq!(normalize_probe_target("[::1]:59000", 58989), "[::1]:59000");
+        assert_eq!(normalize_probe_target("192.168.1.5", 58989), "192.168.1.5:58989");
+        assert_eq!(normalize_probe_target("192.168.1.5:59000", 58989), "192.168.1.5:59000");
 
         assert!(is_http_200_response("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n"));
         assert!(is_http_200_response("HTTP/1.0 200 OK\r\n"));
@@ -1199,16 +1203,16 @@ mod tests {
 
     #[test]
     fn parse_probe_target_rejects_invalid_ports_and_malformed_brackets() {
-        assert_eq!(parse_probe_target("::1", 48989).unwrap(), "[::1]:48989");
-        assert_eq!(parse_probe_target("[::1]:49000", 48989).unwrap(), "[::1]:49000");
-        assert!(parse_probe_target("", 48989).is_err());
-        assert!(parse_probe_target("[::1", 48989).is_err());
-        assert!(parse_probe_target("[]:48989", 48989).is_err());
-        assert!(parse_probe_target("[::1]:0", 48989).is_err());
-        assert!(parse_probe_target("[::1]:70000", 48989).is_err());
-        assert!(parse_probe_target("127.0.0.1:0", 48989).is_err());
-        assert!(parse_probe_target("127.0.0.1:99999", 48989).is_err());
-        assert!(parse_probe_target(":48989", 48989).is_err());
+        assert_eq!(parse_probe_target("::1", 58989).unwrap(), "[::1]:58989");
+        assert_eq!(parse_probe_target("[::1]:59000", 58989).unwrap(), "[::1]:59000");
+        assert!(parse_probe_target("", 58989).is_err());
+        assert!(parse_probe_target("[::1", 58989).is_err());
+        assert!(parse_probe_target("[]:58989", 58989).is_err());
+        assert!(parse_probe_target("[::1]:0", 58989).is_err());
+        assert!(parse_probe_target("[::1]:70000", 58989).is_err());
+        assert!(parse_probe_target("127.0.0.1:0", 58989).is_err());
+        assert!(parse_probe_target("127.0.0.1:99999", 58989).is_err());
+        assert!(parse_probe_target(":58989", 58989).is_err());
     }
 
     #[test]
@@ -1325,14 +1329,14 @@ mod tests {
         assert_eq!(ok.code.as_deref(), Some("FIREWALL_OK"));
         assert_eq!(ok.state, ComponentState::Ready);
 
-        let missing_48011 = evaluate_firewall_health(
+        let missing_58011 = evaluate_firewall_health(
             &parse_firewall_probe_summary(
                 r#"{"allow":["PiuLink stream discovery"],"block":[],"companionAllow":[],"companionBlock":[],"firewallDisabled":false,"thirdParty":[]}"#,
             ),
             true,
         );
-        assert_eq!(missing_48011.code.as_deref(), Some("FIREWALL_MISSING_48011"));
-        assert_eq!(missing_48011.state, ComponentState::NeedsAttention);
+        assert_eq!(missing_58011.code.as_deref(), Some("FIREWALL_MISSING_58011"));
+        assert_eq!(missing_58011.state, ComponentState::NeedsAttention);
 
         let huorong = evaluate_firewall_health(
             &parse_firewall_probe_summary(
@@ -1354,7 +1358,7 @@ mod tests {
 
         let blocked = evaluate_firewall_health(
             &parse_firewall_probe_summary(
-                r#"{"allow":[],"block":[],"companionAllow":[],"companionBlock":["Block 48011"],"firewallDisabled":false,"thirdParty":[]}"#,
+                r#"{"allow":[],"block":[],"companionAllow":[],"companionBlock":["Block 58011"],"firewallDisabled":false,"thirdParty":[]}"#,
             ),
             true,
         );

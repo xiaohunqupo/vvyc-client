@@ -73,24 +73,24 @@ fn register_paired_peer_preserves_existing_receiver_port_and_reports_directory_v
     let mgr = FileTransferManager::new(dir.join("ft.json"), dir.join("staging"));
     let cfg0 = mgr.load_or_create().unwrap();
 
-    let resp = FileTransferPairResponse::ready(&cfg0, "HOSTFP", Some(48013));
+    let resp = FileTransferPairResponse::ready(&cfg0, "HOSTFP", Some(58013));
     assert!(resp.directory_v1);
-    assert_eq!(resp.receiver_port, Some(48013));
+    assert_eq!(resp.receiver_port, Some(58013));
 
-    // First pair registers receiver port 48013.
+    // First pair registers receiver port 58013.
     let (_, port1) = mgr
         .register_paired_peer(
             "dev-12345678".into(),
             "Desktop".into(),
             "192.168.1.50".into(),
-            Some(48013),
+            Some(58013),
             "FP-AAA".into(),
             cfg0.token.clone(),
         )
         .unwrap();
-    assert_eq!(port1, Some(48013));
+    assert_eq!(port1, Some(58013));
 
-    // Subsequent send-only pair (receiver_port = None) must NOT overwrite 48013.
+    // Subsequent send-only pair (receiver_port = None) must NOT overwrite 58013.
     let (cfg2, port2) = mgr
         .register_paired_peer(
             "dev-12345678".into(),
@@ -101,9 +101,9 @@ fn register_paired_peer_preserves_existing_receiver_port_and_reports_directory_v
             cfg0.token.clone(),
         )
         .unwrap();
-    assert_eq!(port2, Some(48013));
+    assert_eq!(port2, Some(58013));
     assert_eq!(cfg2.peers.len(), 1);
-    assert_eq!(cfg2.peers[0].port, 48013);
+    assert_eq!(cfg2.peers[0].port, 58013);
     assert_eq!(cfg2.peers[0].device_name, "Desktop Renamed");
     assert_eq!(cfg2.peers[0].address, "192.168.1.51");
 

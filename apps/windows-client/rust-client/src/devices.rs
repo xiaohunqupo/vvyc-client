@@ -50,7 +50,7 @@ pub(crate) fn write_text_atomic(path: &std::path::Path, body: &str) -> std::io::
 pub(crate) use network::{is_local_approval_route, magic_packet, DirectInviteError, Invite};
 use repository::Repository;
 
-pub(crate) const DEFAULT_PORT: u16 = 48_989;
+pub(crate) const DEFAULT_PORT: u16 = 58_989;
 pub(crate) const MIN_CUSTOM_PORT: u16 = 1024;
 pub(crate) const MAX_CUSTOM_PORT: u16 = 65_514;
 const CANCELLED: &str = "操作已取消。";
@@ -1400,7 +1400,7 @@ mod tests {
     #[test]
     fn accepts_endpoint_format_with_default_and_custom_ports() {
         for (input, canonical) in [
-            (" PC.local:48989 ", "PC.local"),
+            (" PC.local:58989 ", "PC.local"),
             ("192.168.1.42:48001", "192.168.1.42:48001"),
             ("2001:db8::7", "[2001:db8::7]"),
             ("[fd00::1234]:48003", "[fd00::1234]:48003"),
@@ -1467,7 +1467,7 @@ mod tests {
         );
         assert!(edit(&mut profiles, invited_id, "Invalid", "192.168.10.6").is_err());
         assert_eq!(profiles[0].string("inviteLink"), Some("fixture-invite"));
-        assert!(edit(&mut profiles, direct_id, "Duplicate", "192.168.10.2:48989").is_err());
+        assert!(edit(&mut profiles, direct_id, "Duplicate", "192.168.10.2:58989").is_err());
         assert_eq!(
             edit(&mut profiles, direct_id, "New port", "192.168.10.3:48000")
                 .unwrap()
@@ -1504,7 +1504,7 @@ mod tests {
         }
         CUSTOM_PORT_CACHE.store(50123, Ordering::Release);
 
-        // 1. Renaming an invited device or bare-IP 48989 direct device must preserve 48989.
+        // 1. Renaming an invited device or bare-IP 58989 direct device must preserve 58989.
         let invited =
             repository::Profile::new("Invited", "192.168.10.2", Some("fixture-invite"), None)
                 .unwrap();
@@ -1537,7 +1537,7 @@ mod tests {
     }
 
     #[test]
-    fn custom_default_port_preserves_persisted_and_explicit_48989_targets() {
+    fn custom_default_port_preserves_persisted_and_explicit_58989_targets() {
         // This setting is process-wide. Other harness threads must keep their own default.
         const CHILD: &str = "PIULINK_TEST_CUSTOM_PORT_CHILD";
         if std::env::var_os(CHILD).is_none() {
@@ -1558,15 +1558,15 @@ mod tests {
         assert_eq!(manual.port, 50000);
         assert_eq!(manual.moonlight_target(), "192.168.1.42:50000");
 
-        // Persisted bare host keeps DEFAULT_PORT (48989) and retains explicit :48989.
+        // Persisted bare host keeps DEFAULT_PORT (58989) and retains explicit :58989.
         let saved = Endpoint::parse_persisted("192.168.1.42").unwrap();
         assert_eq!(saved.port, DEFAULT_PORT);
-        assert_eq!(saved.moonlight_target(), "192.168.1.42:48989");
+        assert_eq!(saved.moonlight_target(), "192.168.1.42:58989");
 
-        // Explicit :48989 survives round-trip when custom port is active.
-        let explicit = Endpoint::parse("192.168.1.42:48989").unwrap();
+        // Explicit :58989 survives round-trip when custom port is active.
+        let explicit = Endpoint::parse("192.168.1.42:58989").unwrap();
         assert_eq!(explicit.port, DEFAULT_PORT);
-        assert_eq!(explicit.moonlight_target(), "192.168.1.42:48989");
+        assert_eq!(explicit.moonlight_target(), "192.168.1.42:58989");
         assert_eq!(
             Endpoint::parse_persisted(&explicit.moonlight_target()).unwrap().port,
             DEFAULT_PORT
@@ -1582,7 +1582,7 @@ mod tests {
         let first = save_or_merge_profile(
             &mut profiles,
             "Workstation",
-            "192.168.1.10:48989",
+            "192.168.1.10:58989",
             None,
             None,
             Some(host_id),
@@ -1597,7 +1597,7 @@ mod tests {
         let second = save_or_merge_profile(
             &mut profiles,
             "Workstation TS",
-            "100.80.1.20:48989",
+            "100.80.1.20:58989",
             None,
             None,
             Some(host_id),
@@ -1613,7 +1613,7 @@ mod tests {
         let third = save_or_merge_profile(
             &mut profiles,
             "Workstation Invite",
-            "100.80.1.21:48989",
+            "100.80.1.21:58989",
             Some(&link),
             None,
             Some(host_id),
@@ -1637,7 +1637,7 @@ mod tests {
         let first = save_or_merge_profile(
             &mut profiles,
             "Workstation",
-            "192.168.1.10:48989",
+            "192.168.1.10:58989",
             None,
             None,
             Some(host_id),
@@ -1651,7 +1651,7 @@ mod tests {
         let resaved = save_or_merge_profile(
             &mut profiles,
             "Workstation",
-            "192.168.1.10:48989",
+            "192.168.1.10:58989",
             None,
             None,
             Some(host_id),
@@ -1668,7 +1668,7 @@ mod tests {
         save_or_merge_profile(
             &mut profiles,
             "Workstation TS",
-            "100.80.1.20:48989",
+            "100.80.1.20:58989",
             None,
             None,
             Some(host_id),
@@ -1681,7 +1681,7 @@ mod tests {
         let duplicate = save_or_merge_profile(
             &mut profiles,
             "Offline TS",
-            "100.80.1.20:48989",
+            "100.80.1.20:58989",
             None,
             None,
             None,
@@ -1700,7 +1700,7 @@ mod tests {
         let Reply::Saved(offline_dev) = save_or_merge_profile(
             &mut profiles,
             "Offline LAN",
-            "192.168.1.10:48989",
+            "192.168.1.10:58989",
             None,
             None,
             None,
@@ -1714,7 +1714,7 @@ mod tests {
         let Reply::Saved(invite_dev) = save_or_merge_profile(
             &mut profiles,
             "Workstation Invite",
-            "100.80.1.20:48989",
+            "100.80.1.20:58989",
             Some(&link),
             Some("00:11:22:33:44:55"),
             Some(host_id),
@@ -1770,7 +1770,7 @@ mod tests {
         let profile_id = repo
             .mutate(&cancel, |profiles| {
                 let mut profile =
-                    repository::Profile::new("Workstation", "192.168.1.10:48989", None, None)?;
+                    repository::Profile::new("Workstation", "192.168.1.10:58989", None, None)?;
                 profile.configure(&dev_settings);
                 let id = profile.id().unwrap();
                 profiles.push(profile);
@@ -1822,10 +1822,10 @@ mod tests {
 
         let (id_a, id_b) = repo
             .mutate(&cancel, |profiles| {
-                let mut a = repository::Profile::new("DevA", "192.168.1.10:48989", None, None)?;
+                let mut a = repository::Profile::new("DevA", "192.168.1.10:58989", None, None)?;
                 a.configure(&settings_a);
                 let id_a = a.id().unwrap();
-                let mut b = repository::Profile::new("DevB", "192.168.1.11:48989", None, None)?;
+                let mut b = repository::Profile::new("DevB", "192.168.1.11:58989", None, None)?;
                 b.configure(&settings_b);
                 let id_b = b.id().unwrap();
                 profiles.push(a);
@@ -1910,10 +1910,10 @@ mod tests {
 
         let (id_a, id_b) = repo
             .mutate(&cancel, |profiles| {
-                let mut a = repository::Profile::new("DevA", "192.168.1.10:48989", None, None)?;
+                let mut a = repository::Profile::new("DevA", "192.168.1.10:58989", None, None)?;
                 a.configure(&settings_a);
                 let id_a = a.id().unwrap();
-                let mut b = repository::Profile::new("DevB", "192.168.1.11:48989", None, None)?;
+                let mut b = repository::Profile::new("DevB", "192.168.1.11:58989", None, None)?;
                 b.configure(&settings_b);
                 let id_b = b.id().unwrap();
                 profiles.push(a);

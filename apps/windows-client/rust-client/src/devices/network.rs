@@ -1133,7 +1133,7 @@ mod tests {
         assert_eq!(subnet_broadcast(Ipv4Addr::new(192, 168, 1, 42), 32), None);
         assert_eq!(
             wake_ports(crate::devices::DEFAULT_PORT),
-            BTreeSet::from([7, 9, 47_009, 48_998, 48_999, 49_000, 49_002, 49_010])
+            BTreeSet::from([7, 9, 47_009, 58_998, 58_999, 59_000, 49_002, 59_010])
         );
         assert_eq!(
             wake_ports(47_989),

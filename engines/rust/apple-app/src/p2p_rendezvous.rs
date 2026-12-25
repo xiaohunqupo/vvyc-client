@@ -978,7 +978,7 @@ fn run_loop(
                                 "clientId": "host",
                                 "privateCompanion": true,
                                 "reverseFileTransfer": true,
-                                "tcpPorts": [48984, 48989, 49010, 48011, 48012],
+                                "tcpPorts": [58984, 58989, 59010, 58011, 58012],
                                 "lease": {
                                     "serviceBase": base,
                                     "leaseId": job.offer.id,

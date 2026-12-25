@@ -402,7 +402,7 @@ pub fn fetch_server_info(host: &str, http_port: u16, timeout: Duration) -> Resul
     let parsed: HostServerInfo =
         parse_server_info(&body).map_err(|e| anyhow::anyhow!("parse /serverinfo XML: {e}"))?;
     let https_port = parsed.https_port.unwrap_or_else(|| port.saturating_sub(5));
-    let companion_port = 48011;
+    let companion_port = 58011;
 
     Ok(HostServerSummary {
         host: host.to_string(),

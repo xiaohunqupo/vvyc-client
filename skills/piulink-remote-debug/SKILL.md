@@ -121,7 +121,7 @@ node assist/mc-shell.js exec "Get-Service *piu* | Format-Table Name,Status,Start
 node assist/mc-shell.js exec "Get-Process *piu* -ErrorAction SilentlyContinue | Select-Object Name,Id,Path"
 
 # Active TCP/UDP listeners (control, streaming, tunnel/ICE ports)
-node assist/mc-shell.js exec "Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { `$_.LocalPort -in 48984,48989,49010,48011,48012 -or `$_.OwningProcess -in (Get-Process *piu* -ErrorAction SilentlyContinue).Id } | Format-Table LocalAddress,LocalPort,OwningProcess -AutoSize"
+node assist/mc-shell.js exec "Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { `$_.LocalPort -in 58984,58989,59010,58011,58012 -or `$_.OwningProcess -in (Get-Process *piu* -ErrorAction SilentlyContinue).Id } | Format-Table LocalAddress,LocalPort,OwningProcess -AutoSize"
 node assist/mc-shell.js exec "Get-NetUDPEndpoint -ErrorAction SilentlyContinue | Where-Object { `$_.OwningProcess -in (Get-Process *piu* -ErrorAction SilentlyContinue).Id } | Format-Table LocalAddress,LocalPort,OwningProcess -AutoSize"
 ```
 
@@ -157,7 +157,7 @@ Once the root cause is confirmed:
    node assist/mc-shell.js exec "Copy-Item `"`$env:ProgramData\VVRemote\VVRemote Host\device-access.json`" `"`$env:ProgramData\VVRemote\VVRemote Host\device-access.json.bak.`$(Get-Date -Format yyyyMMddHHmmss)`" -ErrorAction SilentlyContinue"
    node assist/mc-shell.js exec "Copy-Item `"`$env:ProgramData\VVRemote\VVRemote Host\host-prefs.json`" `"`$env:ProgramData\VVRemote\VVRemote Host\host-prefs.json.bak.`$(Get-Date -Format yyyyMMddHHmmss)`" -ErrorAction SilentlyContinue"
    ```
-2. **Apply the minimal fix** (e.g. add missing firewall rule, restart `VVRemoteStream` / host service, update a single key in JSON while preserving all other entries, or replace a single binary).
+2. **Apply the minimal fix** (e.g. add missing firewall rule, restart `vvyc-host` / host service, update a single key in JSON while preserving all other entries, or replace a single binary).
 3. **Verify live immediately**:
    - Re-run `Get-Service *piu*`, `piulink-host status --json`, `piulink-host doctor --json`, or `piulink tunnel --json`.
    - Confirm the target listener/port or P2P state is healthy and no new `ERROR` lines appear in `stream-host.log`.

@@ -47,14 +47,14 @@ fn make_payload_for_mac_action(action: &str, dev_id: &str, route_id: &str) -> Va
         "select" | "remove" => json!({ "id": dev_id }),
         "toggle-favorite" => json!({ "app": "Desktop" }),
         "save-new" => {
-            json!({ "name": "Studio Mac", "address": "192.168.1.50", "port": "48989" })
+            json!({ "name": "Studio Mac", "address": "192.168.1.50", "port": "58989" })
         }
         "save-found" => json!({ "index": "0" }),
         "paste" => json!({}),
         "save-remark" => json!({ "id": dev_id, "remark": "主力开发机" }),
-        "save-address" => json!({ "id": dev_id, "address": "192.168.1.55:48989" }),
+        "save-address" => json!({ "id": dev_id, "address": "192.168.1.55:58989" }),
         "route-add" => {
-            json!({ "label": "Tailscale", "address": "100.64.0.9:48989", "useP2p": false })
+            json!({ "label": "Tailscale", "address": "100.64.0.9:58989", "useP2p": false })
         }
         "route-select" | "delete-route" => json!({ "routeId": route_id }),
         "rename-route" | "route-rename" => {
@@ -63,7 +63,7 @@ fn make_payload_for_mac_action(action: &str, dev_id: &str, route_id: &str) -> Va
         "use-history" => json!({ "index": "0" }),
         "select-display" => json!({ "displayId": "display-1" }),
         "save-settings" | "pick-engine" => json!({ "enginePath": "/usr/local/bin/piulink" }),
-        "save-custom-port" => json!({ "port": 49010 }),
+        "save-custom-port" => json!({ "port": 59010 }),
         "save-wake-mac" => json!({ "mac": "AA:BB:CC:DD:EE:FF" }),
         "live-apply-mode" => json!({ "mode": "2560x1440@120" }),
         "live-cmd" | "live-command" => json!({ "cmd": "toggle-hud" }),
@@ -108,7 +108,7 @@ fn make_payload_for_cmd(cmd: &str) -> Value {
 fn make_payload_for_ios_cmd(cmd: &str, dev_id: &str) -> Value {
     match cmd {
         "selectHost" | "removeComputer" => json!({ "id": dev_id }),
-        "addManual" => json!({ "name": "iPad Target", "address": "fd00::1", "port": "48989" }),
+        "addManual" => json!({ "name": "iPad Target", "address": "fd00::1", "port": "58989" }),
         "setRemark" => json!({ "id": dev_id, "remark": "客厅 Mac" }),
         "submitAccessPassword" => json!({ "password": "StrongPassword123!" }),
         "setPref" => json!({ "key": "fps", "value": 120 }),
@@ -120,7 +120,7 @@ fn make_payload_for_ios_cmd(cmd: &str, dev_id: &str) -> Value {
 fn seed_controller(ctrl: &mut AppleAppController) -> (String, String) {
     let add_res = ctrl.dispatch_mac_action(
         "save-new",
-        &json!({ "name": "Seed Mac", "address": "192.168.1.10", "port": "48989" }),
+        &json!({ "name": "Seed Mac", "address": "192.168.1.10", "port": "58989" }),
     );
     assert!(add_res.ok);
     let dev_id = ctrl.state.selected_device_id.clone().unwrap();
@@ -128,13 +128,13 @@ fn seed_controller(ctrl: &mut AppleAppController) -> (String, String) {
     assert!(mac_res.ok);
     let route_res = ctrl.dispatch_mac_action(
         "route-add",
-        &json!({ "label": "Tailscale", "address": "100.64.0.10:48989", "useP2p": false }),
+        &json!({ "label": "Tailscale", "address": "100.64.0.10:58989", "useP2p": false }),
     );
     assert!(route_res.ok);
     let route_id = ctrl.state.devices[0].routes[0].id.clone();
     ctrl.state.discovered.push(DiscoveredHost {
         name: "LAN Mac Studio".into(),
-        address: "192.168.1.88:48989".into(),
+        address: "192.168.1.88:58989".into(),
     });
     ctrl.state.displays.push(DisplayOption {
         id: "display-1".into(),
@@ -255,7 +255,7 @@ fn c_abi_roundtrips_all_mac_and_ios_actions_and_state_json() {
         assert!(!mac_handle.is_null());
 
         let req = CString::new(
-            r#"{"action":"save-new","name":"Mac Mini","address":"fd00::10","port":"48989"}"#,
+            r#"{"action":"save-new","name":"Mac Mini","address":"fd00::10","port":"58989"}"#,
         )
         .unwrap();
         let resp_ptr = pl_apple_app_dispatch_mac_json(mac_handle, req.as_ptr());
@@ -279,7 +279,7 @@ fn c_abi_roundtrips_all_mac_and_ios_actions_and_state_json() {
         pl_apple_app_free_string(state_ptr);
         let state_val: Value = serde_json::from_str(&state_str).unwrap();
         assert_eq!(state_val["isIos"], Value::Bool(false));
-        assert_eq!(state_val["devices"][0]["address"], Value::String("[fd00::10]:48989".into()));
+        assert_eq!(state_val["devices"][0]["address"], Value::String("[fd00::10]:58989".into()));
 
         pl_apple_app_destroy(mac_handle);
 
@@ -336,13 +336,13 @@ fn security_and_regression_invariants_hold() {
     assert!(verified.ok);
     assert!(ctrl.state.host_settings.pending_approval.is_none());
 
-    // 2. Host port bounds: reject 1024..=1028 and 48011..=48013 and HTTPS/RTSP collisions.
-    for bad in [0u64, 1024, 1028, 48011, 48012, 48013, 48016, 47990, 65515] {
+    // 2. Host port bounds: reject 1024..=1028 and 58011..=58013 and HTTPS/RTSP collisions.
+    for bad in [0u64, 1024, 1028, 58011, 58012, 58013, 48016, 47990, 65515] {
         let r = ctrl.dispatch_mac_action("host-save-port", &json!({ "port": bad }));
         assert!(!r.ok, "port {bad} should have been rejected");
     }
     assert!(ctrl.dispatch_mac_action("host-save-port", &json!({ "port": 1029 })).ok);
-    assert!(ctrl.dispatch_mac_action("host-save-port", &json!({ "port": 48989 })).ok);
+    assert!(ctrl.dispatch_mac_action("host-save-port", &json!({ "port": 58989 })).ok);
 
     // 3. Live mode parsing supports uppercase 'X' and rejects zero/out-of-range.
     assert!(ctrl
@@ -473,13 +473,13 @@ fn security_and_regression_invariants_hold() {
     assert!(!ctrl.dispatch_live_or_host_cmd("set-password", &json!({ "val": "" })).ok);
     assert!(!ctrl.dispatch_live_or_host_cmd("remove-device", &json!({ "id": "" })).ok);
     assert!(ctrl
-        .dispatch_mac_action("route-add", &json!({ "label": "   ", "address": "10.0.0.1:48989" }))
+        .dispatch_mac_action("route-add", &json!({ "label": "   ", "address": "10.0.0.1:58989" }))
         .ok);
     assert_eq!(ctrl.state.devices[0].routes.last().unwrap().label, "备用线路");
     assert!(!ctrl
         .dispatch_mac_action(
             "route-add",
-            &json!({ "label": "BadP2P", "address": "10.0.0.1:48989", "useP2p": true })
+            &json!({ "label": "BadP2P", "address": "10.0.0.1:58989", "useP2p": true })
         )
         .ok);
 
@@ -615,7 +615,7 @@ fn plan_b_ide_glass_tokens_cockpit_and_toast_invariants_hold() {
     ] {
         assert!(html.contains(required), "missing Plan B layout/UX requirement `{required}`");
     }
-    for forbidden in ["高级控制台", "Bento 毛玻璃驾驶舱", "Companion 48011"] {
+    for forbidden in ["高级控制台", "Bento 毛玻璃驾驶舱", "Companion 58011"] {
         assert!(
             !html.contains(forbidden),
             "1:1 mockup forbids legacy/developer string `{forbidden}`"
@@ -678,7 +678,7 @@ fn real_jsc_clicks_every_matte_button_and_dispatches_to_rust() {
     let real_state_json = unsafe {
         let app = pl_apple_app_create(0);
         let seed = CString::new(
-            r#"{"action":"save-new","name":"Mac Studio","address":"192.168.1.50","port":"48989"}"#,
+            r#"{"action":"save-new","name":"Mac Studio","address":"192.168.1.50","port":"58989"}"#,
         )
         .unwrap();
         pl_apple_app_free_string(pl_apple_app_dispatch_mac_json(app, seed.as_ptr()));
@@ -743,7 +743,7 @@ window.cancelAnimationFrame = () => {{}};
 window.setTimeout = () => 1; window.clearTimeout = () => {{}};
 window.setInterval = () => 1; window.clearInterval = () => {{}};
 window.addEventListener = (ev, fn) => {{ (listeners.window[ev] ||= []).push(fn); }};
-window.navigator = {{ clipboard: {{ readText: async () => "192.168.1.9:48989", writeText: async () => {{}} }}, userAgent: "Mac" }};
+window.navigator = {{ clipboard: {{ readText: async () => "192.168.1.9:58989", writeText: async () => {{}} }}, userAgent: "Mac" }};
 window.getComputedStyle = () => ({{ fontFamily: "system-ui", backgroundColor: "transparent", backdropFilter: "none" }});
 window.URL = {{ createObjectURL: () => "blob:1", revokeObjectURL: () => {{}} }};
 globalThis.document = {{
@@ -758,13 +758,13 @@ globalThis.document = {{
 window.PiuLinkRender({real_state_json});
 window.PiuLinkRender({{
   theme: "dark", transparent: true, reducedMotion: false, busy: false, status: "就绪",
-  defaultPort: 48989, customPort: null, selectedId: "dev-1",
+  defaultPort: 58989, customPort: null, selectedId: "dev-1",
   devices: [{{
-    id: "dev-1", name: "Mac Studio", remark: "主力", address: "192.168.1.50:48989",
+    id: "dev-1", name: "Mac Studio", remark: "主力", address: "192.168.1.50:58989",
     favorite: true, paired: true, online: true, wakeMac: "AA:BB:CC:DD:EE:FF",
     canSsh: true, canWake: true, canTransfer: true, hasRoutes: true,
-    routes: [{{ id: "r1", label: "局域网", address: "192.168.1.50:48989", preferred: true, useP2p: false }}],
-    history: [{{ address: "192.168.1.50:48989", connectedAt: "2026-12-12 10:00" }}],
+    routes: [{{ id: "r1", label: "局域网", address: "192.168.1.50:58989", preferred: true, useP2p: false }}],
+    history: [{{ address: "192.168.1.50:58989", connectedAt: "2026-12-12 10:00" }}],
     apps: [{{ id: 1, name: "Desktop", running: false }}]
   }}],
   liveStream: {{
@@ -778,15 +778,15 @@ window.PiuLinkRender({{
     telemetry: {{ fps: 120, renderedFps: 120, receivedMbps: 18.4, lossPercent: 0, rttMs: 2.1 }}
   }},
   host: {{
-    installed: true, running: true, port: 48989, hasPassword: true, passwordEnabled: true,
+    installed: true, running: true, port: 58989, hasPassword: true, passwordEnabled: true,
     inviteActive: true, inviteLink: "https://atipiu.org/piulink/join#test",
-    addresses: ["192.168.1.50:48989"],
+    addresses: ["192.168.1.50:58989"],
     pendingApproval: {{ id: "req-1", deviceName: "iPhone 16 Pro", fingerprint: "abc123" }},
     authorizedDevices: [{{ id: "auth-1", name: "iPhone 16 Pro", enabled: true, trusted: true }}],
     inputAccessAllowed: true, screenAccessAllowed: true
   }},
   hostSettings: {{
-    available: true, running: true, port: 48989, autoStart: true, silentStart: false,
+    available: true, running: true, port: 58989, autoStart: true, silentStart: false,
     publicDirect: false, sessionGuardian: true, openSshEnabled: true,
     hasPassword: true, passwordEnabled: true,
     devices: [{{ id: "auth-1", name: "iPhone 16 Pro", enabled: true, trusted: true }}]
@@ -802,7 +802,7 @@ for (const act of {actions_json}) {{
     "data-action": act, "data-id": "dev-1", "data-route-id": "r1", "data-tab": "stream",
     "data-scope": "host", "data-theme": "dark", "data-cmd": "toggle-hud",
     "data-val": "20000", "data-mode": "2560x1440@120", "data-app-id": "1",
-    "data-display-id": "disp-1", "data-address": "192.168.1.50:48989"
+    "data-display-id": "disp-1", "data-address": "192.168.1.50:58989"
   }});
   const ev = {{ target: btn, preventDefault() {{}}, stopPropagation() {{}} }};
   for (const fn of (listeners.document["click"] || [])) {{
@@ -848,7 +848,7 @@ print(JSON.stringify({{ clickErrors, emitted }}));
     unsafe {
         let app = pl_apple_app_create(0);
         let seed = CString::new(
-            r#"{"action":"save-new","name":"Seed","address":"192.168.1.50","port":"48989"}"#,
+            r#"{"action":"save-new","name":"Seed","address":"192.168.1.50","port":"58989"}"#,
         )
         .unwrap();
         let seed_resp = pl_apple_app_dispatch_mac_json(app, seed.as_ptr());

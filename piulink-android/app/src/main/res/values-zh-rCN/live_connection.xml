@@ -3,7 +3,7 @@
     <string name="precheck_saved_hosts_summary">打开 PiuLink 或切换网络时，并行检查已保存的连接路径。</string>
     <string name="file_receiver_starting">正在启动文件接收服务…</string>
     <string name="file_receiver_ready">已准备好接收电脑文件</string>
-    <string name="file_receiver_port_busy">TCP 48012 端口仍被占用。请释放端口，再打开 PiuLink 接收文件。</string>
+    <string name="file_receiver_port_busy">TCP 58012 端口仍被占用。请释放端口，再打开 PiuLink 接收文件。</string>
     <string name="file_receiver_unavailable">文件接收服务已停止，请重新打开 PiuLink 重试。</string>
     <string name="connection_probe_lan">局域网 · 正在探测本地地址…</string>
     <string name="connection_lookup_invite">邀请连接 · 正在查询发布地址…</string>

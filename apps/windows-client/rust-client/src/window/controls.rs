@@ -5,7 +5,7 @@ pub(super) fn safe_address(address: &str) -> &str {
         "PiuLink 邀请"
     } else {
         address
-            .strip_suffix(":48989")
+            .strip_suffix(":58989")
             .or_else(|| address.strip_suffix(":47989"))
             .unwrap_or(address)
     }

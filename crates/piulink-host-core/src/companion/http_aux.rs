@@ -830,7 +830,7 @@ pub(super) fn handle_ssh_route<S: TerminalHttpStream>(
     _headers: &HashMap<String, String>,
 ) -> std::io::Result<()> {
         // Never allow unauthenticated loopback access: P2P direct-invite tunnels
-        // forward remote TCP 48011 streams to 127.0.0.1:48011.
+        // forward remote TCP 58011 streams to 127.0.0.1:58011.
         if !paired_tls {
             return write_json_response(
                 reader.into_inner(),
@@ -863,7 +863,7 @@ pub(super) fn handle_ssh_authorize_route<S: TerminalHttpStream>(
     _headers: &HashMap<String, String>,
 ) -> std::io::Result<()> {
         // Never allow unauthenticated loopback access: P2P direct-invite tunnels
-        // forward remote TCP 48011 streams to 127.0.0.1:48011.
+        // forward remote TCP 58011 streams to 127.0.0.1:58011.
         if !paired_tls {
             return write_json_response(
                 reader.into_inner(),
@@ -1146,11 +1146,11 @@ mod tests {
         for valid in [
             "localhost",
             "LOCALHOST",
-            "localhost:48011",
+            "localhost:58011",
             "127.0.0.1",
-            "127.0.0.1:48011",
+            "127.0.0.1:58011",
             "[::1]",
-            "[::1]:48011",
+            "[::1]:58011",
             " 127.0.0.1:8080 ",
         ] {
             assert!(is_loopback_host_header(valid), "expected valid: {valid:?}");
@@ -1159,7 +1159,7 @@ mod tests {
             "",
             "   ",
             "evil.example",
-            "evil.example:48011",
+            "evil.example:58011",
             "localhost.evil.com",
             "127.0.0.1.evil.com",
             "[::1",
@@ -1188,7 +1188,7 @@ mod tests {
         assert!(is_allowed_loopback_caller(lo_v4, &h_cli));
         assert!(is_allowed_loopback_caller(lo_v6, &h_cli));
         assert!(is_allowed_loopback_caller(mapped_lo, &h_cli));
-        h_cli.insert("host".to_string(), "127.0.0.1:48011".to_string());
+        h_cli.insert("host".to_string(), "127.0.0.1:58011".to_string());
         assert!(is_allowed_loopback_caller(lo_v4, &h_cli));
 
         // Allow Sec-Fetch-Site: none (case-insensitive, trimmed).
@@ -1201,7 +1201,7 @@ mod tests {
 
         // Block DNS-rebinding Host header.
         let mut h_rebind = HashMap::new();
-        h_rebind.insert("host".to_string(), "attacker.example:48011".to_string());
+        h_rebind.insert("host".to_string(), "attacker.example:58011".to_string());
         assert!(!is_allowed_loopback_caller(lo_v4, &h_rebind));
 
         // Block Origin header.

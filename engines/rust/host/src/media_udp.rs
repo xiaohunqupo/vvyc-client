@@ -253,7 +253,7 @@ impl MediaUdp {
                 Err(err) if err.kind() == ErrorKind::AddrInUse && attempt < 4 => {
                     attempt += 1;
                     // Prune any dead/stopped entries sharing this UDP port on another local IP
-                    // (e.g. a lingering 127.0.0.1:48998 P2P channel before LAN 0.0.0.0:48998).
+                    // (e.g. a lingering 127.0.0.1:58998 P2P channel before LAN 0.0.0.0:58998).
                     {
                         let mut ports = self.0.lock().unwrap();
                         ports.retain(|k, w| {

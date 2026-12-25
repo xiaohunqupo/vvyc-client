@@ -4,12 +4,12 @@
 
 | 现象 / 错误提示 | 常见原因 | 排查与解决步骤 |
 | --- | --- | --- |
-| **本机被控中心提示「被控服务已停止」** | Windows 服务 `VVRemoteStream` 未运行 | 在首页 → **「本机被控中心」** 顶部状态栏直接点击一键 **「启动服务」** 按钮（`0.2.331+` 新增）。 |
-| **连接失败 / 防火墙拦截** | 第三方安全软件（火绒 / 360 / 腾讯电脑管家 / 卡巴斯基等）拦截 | 检查诊断码：`FIREWALL_BLOCKED` / `FIREWALL_THIRD_PARTY_CONTROLLED` / `FIREWALL_MISSING_ENGINE` / `FIREWALL_MISSING_48011`。在对应安全软件中放行 TCP `48989`、`48011`、`48012` 与 UDP `48998–49000` 及 `piulink-stream-host.exe`。 |
+| **本机被控中心提示「被控服务已停止」** | Windows 服务 `vvyc-host` 未运行 | 在首页 → **「本机被控中心」** 顶部状态栏直接点击一键 **「启动服务」** 按钮（`0.2.331+` 新增）。 |
+| **连接失败 / 防火墙拦截** | 第三方安全软件（火绒 / 360 / 腾讯电脑管家 / 卡巴斯基等）拦截 | 检查诊断码：`FIREWALL_BLOCKED` / `FIREWALL_THIRD_PARTY_CONTROLLED` / `FIREWALL_MISSING_ENGINE` / `FIREWALL_MISSING_58011`。在对应安全软件中放行 TCP `58989`、`58011`、`58012` 与 UDP `58998–59000` 及 `piulink-stream-host.exe`。 |
 | **等待播放器显示远端首帧超时** | 采集/编码失败、被控端无可用显示器或 GPU 驱动异常 | 核查是否显示 `DISPLAY_NOT_READY`（无物理屏且未装 MttVDD 虚拟屏）；尝试在 **「本机被控中心 → 视频与编码」** 将采集切到 `wgc`/`ddx` 或编码切到 `software` 复测。 |
 | **TLS 证书不符 / 无法配对** | 重装被控端或残留旧配对凭证 | 在控制端设备菜单/连接失败弹窗点击 **「清除旧授权并重连」**，重新输入访问密码授权。 |
 | **公网 P2P 邀请过期或打洞失败** | 系统时间偏差、虚拟网卡抢占、未设密码、双层对称 NAT | `0.2.329+` 双端（Host 与全平台控制端）均已启用**服务器 `Date` 时钟锚定与 HTTP 400 自动纠偏重试**，并在全平台过滤 VPN/容器/虚拟交换机优先走默认网关有线物理网卡；若双方均为双层对称 NAT，当前暂无公网中继，请开启 IPv6 或配合组网工具直连。 |
-| **与本机独立 Sunshine 冲突** | 旧版迁移残留或手动改成了 `47989` | 纯 Rust 整合版（`0.2.329`）已改用独立服务名 **`VVRemoteStream`** 与默认端口 **`48989`**，默认与独立 Sunshine 共存；若仍冲突，在 **「本机被控中心 → 网络与传输」** 检查端口是否被设为 `47989`。 |
+| **与本机独立 Sunshine 冲突** | 旧版迁移残留或手动改成了 `47989` | 纯 Rust 整合版（`0.2.329`）已改用独立服务名 **`vvyc-host`** 与默认端口 **`58989`**，默认与独立 Sunshine 共存；若仍冲突，在 **「本机被控中心 → 网络与传输」** 检查端口是否被设为 `47989`。 |
 | **`os error 997`（`WSA_IO_PENDING`）** | 旧版 Windows UDP 异步 I/O 报错 | `0.2.318+` 已在 ENet 层将 `996/997/10035` 等纳入瞬态容错，升级到 `0.2.331` 即可消除。 |
 | **Windows 客户端启动缺少 WebView2** | 系统精简版缺少 Edge WebView2 Runtime | 联网自动安装或手动下载微软 Evergreen WebView2 离线包安装（Host 与 CLI 不依赖 WebView2）。 |
 | **Windows 安装报错 `0x80070643`** | 残留旧 MSI 状态或权限不足 | 以管理员身份重跑整合包；或使用官方清理脚本 `apps/windows-suite/PiuLink-Cleanup.ps1` 后重装。 |
@@ -57,7 +57,7 @@ PiuLink 全 6 端（Windows / macOS / Linux / Android / iOS / HarmonyOS）统一
 vvyc-host-cli.exe doctor
 vvyc-host-cli.exe status
 vvyc-host-cli.exe port
-vvyc-host-cli.exe set-port 48989
+vvyc-host-cli.exe set-port 58989
 vvyc-host-cli.exe repair-desktop
 ```
 
@@ -75,7 +75,7 @@ vvyc-cli.exe skill status
 ```bash
 /Applications/PiuLink.app/Contents/MacOS/piulink-mac --check --json
 /Applications/PiuLink.app/Contents/MacOS/piulink-mac --ports
-/Applications/PiuLink.app/Contents/MacOS/piulink-mac --set-port 48989
+/Applications/PiuLink.app/Contents/MacOS/piulink-mac --set-port 58989
 /Applications/PiuLink.app/Contents/MacOS/piulink-mac --probe-host <IP>
 ```
 
@@ -86,7 +86,7 @@ piulink-linux probe
 piulink-linux displays
 piulink-linux local-host status
 piulink-linux-host access-password status
-piulink-linux-host set-port 48989
+piulink-linux-host set-port 58989
 ```
 
 ---

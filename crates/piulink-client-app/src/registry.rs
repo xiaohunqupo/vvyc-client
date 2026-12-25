@@ -66,11 +66,11 @@ pub struct ComputerRecord {
 }
 
 fn default_http_port() -> u16 {
-    48989
+    58989
 }
 
 fn default_https_port() -> u16 {
-    48984
+    58984
 }
 
 impl ComputerRecord {
@@ -84,8 +84,8 @@ impl ComputerRecord {
             manual_address: None,
             ipv6_address: None,
             mac_address: None,
-            http_port: 48989,
-            https_port: 48984,
+            http_port: 58989,
+            https_port: 58984,
             companion_port: None,
             state: ComputerState::Unknown,
             pair_state: PairState::NotPaired,
@@ -303,16 +303,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_ports_match_piulink_48989_and_48984() {
+    fn default_ports_match_piulink_58989_and_58984() {
         let created = ComputerRecord::new("u1", "Host", "192.168.1.10");
-        assert_eq!(created.http_port, 48989);
-        assert_eq!(created.https_port, 48984);
+        assert_eq!(created.http_port, 58989);
+        assert_eq!(created.https_port, 58984);
 
         let parsed: ComputerRecord = serde_json::from_str(
             r#"{"uuid":"u2","name":"Host2","localAddress":"192.168.1.11"}"#,
         )
         .unwrap();
-        assert_eq!(parsed.http_port, 48989);
-        assert_eq!(parsed.https_port, 48984);
+        assert_eq!(parsed.http_port, 58989);
+        assert_eq!(parsed.https_port, 58984);
     }
 }

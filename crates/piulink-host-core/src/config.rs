@@ -6,12 +6,19 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const DEFAULT_HTTP_PORT: u16 = 48989;
+pub const DEFAULT_HTTP_PORT: u16 = 58989;
+/// Previous vvyc/PiuLink-compatible default. Kept so existing host.conf values migrate away.
+pub const PIULINK_HTTP_PORT: u16 = 48989;
 pub const LEGACY_HTTP_PORT: u16 = 47989;
 pub const MIN_PORT: u16 = 1024;
 pub const MAX_PORT: u16 = 65514;
-pub const COMPANION_PORT: u16 = 48011;
-pub const FILE_TRANSFER_PORT: u16 = 48012;
+pub const COMPANION_PORT: u16 = 58011;
+pub const FILE_TRANSFER_PORT: u16 = 58012;
+pub const DESKTOP_FILE_RECEIVE_PORT: u16 = 58013;
+/// Original PiuLink companion/file ports. A vvyc base port must not derive onto these.
+pub const PIULINK_COMPANION_PORT: u16 = 48011;
+pub const PIULINK_FILE_TRANSFER_PORT: u16 = 48012;
+pub const PIULINK_DESKTOP_FILE_RECEIVE_PORT: u16 = 48013;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -231,14 +238,19 @@ impl HostConfig {
         }
     }
 
-    /// Migrates a legacy `port = 47989` setting in `host.conf` to `DEFAULT_HTTP_PORT` (48989)
-    /// when standalone Sunshine is present on the machine, avoiding port collisions.
-    /// Returns `Ok(true)` if the file was updated.
+    /// Moves a saved Sunshine (`47989`) or PiuLink (`48989`) base port onto the vvyc default
+    /// so this product can run beside those programs. Returns `Ok(true)` if the file was updated.
     pub fn migrate_legacy_sunshine_port_if_needed(&self) -> Result<bool> {
-        if self.get_configured_http_port() != LEGACY_HTTP_PORT {
+        self.migrate_conflicting_default_port()
+    }
+
+    pub fn migrate_conflicting_default_port(&self) -> Result<bool> {
+        let path = self.host_conf_path();
+        if !path.is_file() {
             return Ok(false);
         }
-        if !crate::service_control::is_external_sunshine_service_installed() {
+        let port = self.get_configured_http_port();
+        if port != LEGACY_HTTP_PORT && port != PIULINK_HTTP_PORT {
             return Ok(false);
         }
         self.set_configured_http_port(Some(DEFAULT_HTTP_PORT))?;
@@ -409,7 +421,7 @@ mod tests {
         let cfg = HostConfig::new(dir.clone());
         fs::write(
             cfg.host_conf_path(),
-            "port = 49000\n# comment\nport = 49123\nport = 99\n",
+            "port = 59000\n# comment\nport = 49123\nport = 99\n",
         )
         .unwrap();
         assert_eq!(cfg.get_configured_http_port(), 49123);

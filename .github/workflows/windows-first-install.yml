@@ -70,7 +70,7 @@ jobs:
           foreach ($req in $requiredFiles) {
             if (!(Test-Path $req)) { throw "Installed pure-Rust component missing: $req" }
           }
-          $service = Get-CimInstance Win32_Service -Filter "Name='VVRemoteStream'"
+          $service = Get-CimInstance Win32_Service -Filter "Name='vvyc-host'"
           $serviceExe = Join-Path $engine 'piulink-stream-service.exe'
           if (!$service -or $service.PathName.Trim('"') -ne [IO.Path]::GetFullPath($serviceExe)) {
             throw 'Incorrect pure-Rust engine service registration'

@@ -571,7 +571,7 @@ pub(crate) fn upload_diagnostics(preview: &str) -> Result<String, String> {
 }
 
 /// Best-effort joint diagnostic upload signal (`POST /v1/diagnostics/upload`) when a paired
-/// host is online and reachable via Companion port 48011.
+/// host is online and reachable via Companion port 58011.
 fn trigger_local_or_paired_joint_upload(receipt_id: &str) {
     let corr = receipt_id.to_string();
     std::thread::Builder::new()

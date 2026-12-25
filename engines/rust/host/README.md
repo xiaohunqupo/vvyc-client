@@ -1,6 +1,6 @@
 # VV远程 Rust Host
 
-`piulink-stream-host.exe` 是 PiuLink 的纯 Rust Windows 串流 Host，与系统服务 `piulink-stream-service.exe`（Windows 服务名 `VVRemoteStream`）配合运行。它处理原生客户端的发现、双向 TLS、设备授权、加密 RTSP、音视频采集编码、控制输入与外设转发。
+`piulink-stream-host.exe` 是 PiuLink 的纯 Rust Windows 串流 Host，与系统服务 `piulink-stream-service.exe`（Windows 服务名 `vvyc-host`）配合运行。它处理原生客户端的发现、双向 TLS、设备授权、加密 RTSP、音视频采集编码、控制输入与外设转发。
 
 - 默认从 `host.conf` 读取 `address_family` 和 `bind_address`（默认 IPv4，设为 `both` 可同时监听 IPv4 与 IPv6）。
 - 管理接口仅监听本机回环地址，并使用 Host TLS 证书与本机管理凭据。

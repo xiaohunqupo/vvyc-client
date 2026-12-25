@@ -72,13 +72,13 @@ Run only the probes relevant to the reported symptom first, without modifying co
   & $client hosts --json
   & $client discover --json
   ```
-- **Host machine** (safe: checks `VVRemoteStream`, displays, audio devices, tunnel/UDP, port block listeners, local `/serverinfo`, GPU, firewall, and recent events):
+- **Host machine** (safe: checks `vvyc-host`, displays, audio devices, tunnel/UDP, port block listeners, local `/serverinfo`, GPU, firewall, and recent events):
   ```powershell
   & $hostCli check --json
   & $hostCli doctor --json
   & $hostCli status --json
   & $hostCli port --json
-  Get-Service VVRemoteStream -ErrorAction SilentlyContinue
+  Get-Service vvyc-host -ErrorAction SilentlyContinue
   ```
 - **Targeted reachability & paired-host inspection** (replace `<host>` locally only for diagnosis; never echo private IPs/hostnames into uploaded reports):
   ```powershell
@@ -171,11 +171,11 @@ When troubleshooting connection, pairing, P2P/tunnel, or streaming failures:
 
 | Symptom / Field | Likely Cause | Recommended Action |
 | --- | --- | --- |
-| `Services.VVRemoteStream != "Running"` or `Get-Service VVRemoteStream` stopped | Pure-Rust streaming service stopped or blocked | Run `Start-Service VVRemoteStream` (elevated PowerShell) |
-| `Listeners["TCP/<base>(HTTP)"] == "NotListening"` or `LoopbackOnly` | Port conflict or binding failure on default `48989` (or custom port) | Run `piulink-host port` to check derived ports; change base port via `piulink-host set-port <port>` and restart service via elevated `Restart-Service VVRemoteStream` |
+| `Services.vvyc-host != "Running"` or `Get-Service vvyc-host` stopped | Pure-Rust streaming service stopped or blocked | Run `Start-Service vvyc-host` (elevated PowerShell) |
+| `Listeners["TCP/<base>(HTTP)"] == "NotListening"` or `LoopbackOnly` | Port conflict or binding failure on default `58989` (or custom port) | Run `piulink-host port` to check derived ports; change base port via `piulink-host set-port <port>` and restart service via elevated `Restart-Service vvyc-host` |
 | `LocalServerInfo != "Ready"` | AV/firewall blocking `piulink-stream-host.exe` or service starting up | Inspect Host firewall rules and check `Suggestions` array in `piulink-host check --json` |
 | `CredentialReady == false` | Secure Host control credential missing for current Windows user | Launch `VVRemote Host` UI once under that Windows user account |
-| `piulink probe <host>` returns exit `2` (`isReachable: false`) | Wrong base port (`48989` vs custom), LAN/Tailscale unreachable, or Host firewall blocking incoming TCP | Compare `piulink-host port` on Host vs Client custom port setting |
+| `piulink probe <host>` returns exit `2` (`isReachable: false`) | Wrong base port (`58989` vs custom), LAN/Tailscale unreachable, or Host firewall blocking incoming TCP | Compare `piulink-host port` on Host vs Client custom port setting |
 | Recent `connect.*` event `reason` (`tls`, `rejected`, `timeout`, `refused`, `offline`) | `tls`/`rejected`: unverified or revoked pairing -> re-pair in PiuLink UI. `timeout`/`refused`/`offline`: host asleep, wrong port, or firewall | Guide user through exact corrective step; cross-check Host receipt if unclear |
 | Stuck active stream on Host | Previous session did not tear down cleanly | Run `piulink-host end-stream` |
 | Black screen / stuck virtual display after disconnect | Display topology not restored cleanly | Run `piulink-host doctor` then `piulink-host repair-desktop` |

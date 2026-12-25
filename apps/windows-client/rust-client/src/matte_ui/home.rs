@@ -549,7 +549,7 @@ pub(super) fn HomeHostCard(mut state: Signal<MatteUiState>) -> Element {
         "未检测到本机被控组件".to_string()
     } else if !host.ready {
         if svc_not_installed {
-            "串流服务未注册 (VVRemoteStream)".to_string()
+            "串流服务未注册 (vvyc-host)".to_string()
         } else if host.service_stopped {
             format!("串流服务已停止 · :{host_port_display}")
         } else if svc_running_port_down {
@@ -698,7 +698,7 @@ pub(super) fn HomeHostCard(mut state: Signal<MatteUiState>) -> Element {
                     style: "margin: 0 0 10px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;",
                     span {
                         if svc_not_installed {
-                            "未检测到 VVRemoteStream 服务，请修复安装"
+                            "未检测到 vvyc-host 服务，请修复安装"
                         } else if host.service_stopped {
                             "本机串流服务已停止，暂不可被连接"
                         } else if svc_running_port_down {

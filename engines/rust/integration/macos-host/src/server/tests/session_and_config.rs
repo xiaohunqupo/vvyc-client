@@ -179,7 +179,7 @@ fn disabling_a_device_preserves_its_id_but_revokes_tls_trust_until_enabled() {
     let channel = observed_channel(client_cert.as_ref(), address, address, Protocol::Companion);
     let loopback = host.server_info(address, address, true);
     assert!(loopback.contains("<PairStatus>1</PairStatus>"));
-    assert!(loopback.contains("<PiuLinkCompanionPort>48011</PiuLinkCompanionPort>"));
+    assert!(loopback.contains("<PiuLinkCompanionPort>58011</PiuLinkCompanionPort>"));
     host.port = 45689;
     host.companion_port = 45711;
     assert!(
@@ -317,10 +317,10 @@ fn disabling_a_device_preserves_its_id_but_revokes_tls_trust_until_enabled() {
         microphone_session: None,
     };
     let (status, alternately_bound) = host
-        .companion_response(&windows_binding(48013), channel, client_cert.as_ref())
+        .companion_response(&windows_binding(58013), channel, client_cert.as_ref())
         .unwrap();
     assert_eq!(status, 200);
-    assert_eq!(alternately_bound["receiverPort"], 48013);
+    assert_eq!(alternately_bound["receiverPort"], 58013);
     assert_eq!(alternately_bound["port"], transfer::PORT);
     assert_eq!(alternately_bound["token"], token);
     assert_eq!(
@@ -492,11 +492,11 @@ fn managed_ports_follow_profile_without_moving_companion_or_file_transfer() {
         .unwrap()
     };
     let ports = |options: Options| (options.port, options.companion_port, options.file_port);
-    assert_eq!(ports(parse(&[])), (48989, 48011, Some(48012)));
+    assert_eq!(ports(parse(&[])), (58989, 58011, Some(58012)));
     fs::write(profile.path().join("host.conf"),
-        "\u{feff}# port = 45600\nPORT = 48011\nport = 49989\n").unwrap();
-    assert_eq!(ports(parse(&[])), (49989, 48011, Some(48012)));
-    assert_eq!(ports(parse(&["--port", "47989", "--managed-ports"])), (47989, 48011, Some(48012)));
+        "\u{feff}# port = 45600\nPORT = 58011\nport = 49989\n").unwrap();
+    assert_eq!(ports(parse(&[])), (49989, 58011, Some(58012)));
+    assert_eq!(ports(parse(&["--port", "47989", "--managed-ports"])), (47989, 58011, Some(58012)));
     assert_eq!(ports(parse(&["--port", "49180"])), (49180, 49202, Some(49203)));
     assert!(valid_managed_port(65514));
     assert!(!valid_managed_port(65515));
@@ -544,7 +544,7 @@ fn headless_capture_requires_isolated_loopback_and_private_fixture_profile() {
     assert!(parse(None, "49180", &profile, &[]).is_err());
     assert!(parse(Some("0.0.0.0"), "49180", &profile, &[]).is_err());
     assert!(parse(localhost, "47989", &profile, &[]).is_err());
-    assert!(parse(localhost, "48989", &profile, &[]).is_err());
+    assert!(parse(localhost, "58989", &profile, &[]).is_err());
     assert!(parse(localhost, "49180", &profile, &["--managed-ports"]).is_err());
     assert!(parse(localhost, "49180", Path::new("profile"), &[]).is_err());
     assert!(parse(localhost, "49180", &profile, &["--display-id", "10"]).is_err());

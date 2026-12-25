@@ -126,7 +126,7 @@ impl MacRuntime {
         let local_hints: String = hint_ips
             .into_iter()
             .take(4)
-            .map(|ip| if port != 48989 { format!("{ip}:{port}") } else { ip })
+            .map(|ip| if port != 58989 { format!("{ip}:{port}") } else { ip })
             .collect::<Vec<_>>()
             .join("~");
 

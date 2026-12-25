@@ -170,7 +170,7 @@ pub fn set_service_start_type_with_fallback(service_name: &str, auto: bool) -> R
     }
 }
 
-/// Evaluates whether the PiuLink streaming service (`VVRemoteStream`) is installed and running.
+/// Evaluates whether the PiuLink streaming service (`vvyc-host`) is installed and running.
 /// Never falls back to `SunshineService` so standalone Sunshine installations cannot mask a missing
 /// or stopped PiuLink service.
 pub fn guardian_check() -> ServiceStatusSnapshot {
@@ -197,7 +197,10 @@ fn is_external_sunshine_image_path(image_path: &str) -> bool {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
-    !lower.contains("piulink host") && !lower.contains("piulink-stream-service")
+    !lower.contains("piulink host")
+        && !lower.contains("piulink-stream-service")
+        && !lower.contains("vvremote host")
+        && !lower.contains("vvyc-stream-service")
 }
 
 /// Verified health probe result for the local PiuLink streaming engine (`piulink-stream-host.exe`).
@@ -242,9 +245,7 @@ pub fn probe_local_stream_engine(port: u16, expected_host_id: Option<&str>) -> L
     #[cfg(windows)]
     let (worker_process_running, listener_pid, listener_process) = {
         let proc_map = snapshot_process_map();
-        let worker_running = proc_map
-            .values()
-            .any(|name| name.eq_ignore_ascii_case("piulink-stream-host.exe"));
+        let worker_running = proc_map.iter().any(|(pid, name)| is_our_stream_engine_process(*pid, name));
         let pid = find_tcp_listener_pid(port);
         let owner = pid.and_then(|p| proc_map.get(&p).cloned());
         (worker_running, pid, owner)
@@ -270,7 +271,10 @@ pub fn probe_local_stream_engine(port: u16, expected_host_id: Option<&str>) -> L
 
     // If we know the exact process holding this listening port and it is NOT PiuLink, report immediately.
     if let Some(ref owner) = listener_process {
-        if !is_piulink_engine_process_name(owner) {
+        let owner_is_ours = listener_pid
+            .map(|pid| is_our_stream_engine_process(pid, owner))
+            .unwrap_or_else(|| crate::product::is_stream_host_file_name(owner));
+        if !owner_is_ours {
             let detail = match listener_pid {
                 Some(pid) => format!("端口 {port} 正被 {owner} (PID {pid}) 占用"),
                 None => format!("端口 {port} 正被 {owner} 占用"),
@@ -327,7 +331,7 @@ pub fn probe_local_stream_engine(port: u16, expected_host_id: Option<&str>) -> L
                     worker_process_running: false,
                     listener_pid,
                     listener_process,
-                    conflict_detail: Some("未检测到 piulink-stream-host.exe 进程运行".to_string()),
+                    conflict_detail: Some("未检测到 vvyc-stream-host.exe 进程运行".to_string()),
                 };
             }
             LocalEngineProbe {
@@ -358,8 +362,56 @@ pub fn probe_local_stream_engine(port: u16, expected_host_id: Option<&str>) -> L
 }
 
 fn is_piulink_engine_process_name(name: &str) -> bool {
-    name.eq_ignore_ascii_case("piulink-stream-host.exe")
-        || name.eq_ignore_ascii_case("piulink.engine.exe")
+    crate::product::is_stream_host_file_name(name) || name.eq_ignore_ascii_case("piulink.engine.exe")
+}
+
+#[cfg(windows)]
+fn process_image_path(pid: u32) -> Option<String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 512];
+        let mut size = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size);
+        CloseHandle(handle);
+        if ok == 0 || size == 0 {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&buf[..size as usize]))
+    }
+}
+
+fn is_original_piulink_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.contains("\\atipiu labs\\piulink") || lower.contains("\\piulink host\\")
+}
+
+fn is_our_stream_engine_process(pid: u32, name: &str) -> bool {
+    if name.eq_ignore_ascii_case(crate::product::STREAM_HOST_EXE) {
+        return true;
+    }
+    if !is_piulink_engine_process_name(name) {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        match process_image_path(pid) {
+            Some(path) => !is_original_piulink_path(&path),
+            None => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        true
+    }
 }
 
 fn extract_xml_tag<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
@@ -1314,11 +1366,11 @@ mod tests {
         let piulink_ok = "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\n\r\n\
             <root status_code=\"200\"><hostname>PC</hostname><uniqueid>abc-123</uniqueid>\
             <PiuLinkDeviceAccess>1</PiuLinkDeviceAccess><piulink_control>1</piulink_control></root>";
-        assert!(verify_piulink_serverinfo_response(piulink_ok, Some("ABC-123"), 48989).is_ok());
-        assert!(verify_piulink_serverinfo_response(piulink_ok, None, 48989).is_ok());
+        assert!(verify_piulink_serverinfo_response(piulink_ok, Some("ABC-123"), 58989).is_ok());
+        assert!(verify_piulink_serverinfo_response(piulink_ok, None, 58989).is_ok());
 
         // Mismatched host uniqueid (stale/residual process) must fail.
-        let mismatch = verify_piulink_serverinfo_response(piulink_ok, Some("other-id"), 48989);
+        let mismatch = verify_piulink_serverinfo_response(piulink_ok, Some("other-id"), 58989);
         assert!(mismatch.is_err());
 
         // Standalone Sunshine response lacks <piulink_control>1</piulink_control> and must fail.
@@ -1329,7 +1381,7 @@ mod tests {
         assert!(sun_err.contains("Sunshine"));
 
         // Empty / hung response must fail.
-        assert!(verify_piulink_serverinfo_response("", None, 48989).is_err());
+        assert!(verify_piulink_serverinfo_response("", None, 58989).is_err());
     }
 
     #[test]

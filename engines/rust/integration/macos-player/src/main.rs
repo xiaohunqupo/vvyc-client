@@ -781,10 +781,10 @@ fn main() -> ExitCode {
                 if let Ok(port_num) = p.parse::<u16>() {
                     (h.trim_matches(['[', ']']).to_owned(), port_num)
                 } else {
-                    (target.trim_matches(['[', ']']).to_owned(), 48011)
+                    (target.trim_matches(['[', ']']).to_owned(), 58011)
                 }
             } else {
-                (target.trim_matches(['[', ']']).to_owned(), 48011)
+                (target.trim_matches(['[', ']']).to_owned(), 58011)
             };
             let password = std::env::var("PIULINK_ACCESS_PASSWORD")
                 .ok()

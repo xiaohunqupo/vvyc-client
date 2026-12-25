@@ -1598,7 +1598,7 @@ mod tests {
         let dir = temp_dir("detail");
         let token = "test-read-token-0123456789abcdef";
         let c = Collector::new(dir.clone(), 2, vec![token.to_owned()]);
-        let payload = r#"{"schema":1,"platform":"windows-client","version":"0.2.320","description":"connect failed to 192.168.1.50:48989 token=secret123","events":[{"time":1770000010,"code":"diag.snapshot","level":"info","detail":"net=wifi hosts=2 last_err=player_exit_1"},{"time":1770000011,"code":"connect.stream","level":"error","reason":"codec","symbol":"player_exit_1","detail":"D3D11 init failed at C:\\Users\\Alice\\app.log via https://example.com/invite?k=1 from 10.0.0.8:48989"}]}"#;
+        let payload = r#"{"schema":1,"platform":"windows-client","version":"0.2.320","description":"connect failed to 192.168.1.50:58989 token=secret123","events":[{"time":1770000010,"code":"diag.snapshot","level":"info","detail":"net=wifi hosts=2 last_err=player_exit_1"},{"time":1770000011,"code":"connect.stream","level":"error","reason":"codec","symbol":"player_exit_1","detail":"D3D11 init failed at C:\\Users\\Alice\\app.log via https://example.com/invite?k=1 from 10.0.0.8:58989"}]}"#;
         let (status, id) = send(&c, "POST", ROUTE_PATH, "application/json", payload);
         assert_eq!(status, 201, "upload failed: {id}");
 

@@ -847,7 +847,7 @@ fn diagnose(options: &[&str], trailing_json: bool, cancel: &AtomicBool) -> Resul
         outln(format_args!("Version: {} | {}", report["version"].as_str().unwrap_or(""), env))?;
         outln(format_args!(
             "Saved hosts: {saved_count} | Custom port: {}",
-            custom_port.map_or_else(|| "default (48989)".to_string(), |p| p.to_string())
+            custom_port.map_or_else(|| "default (58989)".to_string(), |p| p.to_string())
         ))?;
         outln(format_args!(
             "Local Host: installed={} ready={} inviteEnabled={}",
@@ -961,7 +961,7 @@ fn status_cmd(json_output: bool) -> Result<(), Error> {
             "Version: {} | Saved hosts: {} | Custom port: {}",
             version,
             saved_count,
-            custom_port.map_or_else(|| "default (48989)".to_string(), |p| p.to_string())
+            custom_port.map_or_else(|| "default (58989)".to_string(), |p| p.to_string())
         ))
     }
 }

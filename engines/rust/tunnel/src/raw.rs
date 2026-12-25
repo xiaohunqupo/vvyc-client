@@ -16,7 +16,7 @@ use std::{
 use zeroize::Zeroizing;
 
 pub const MAGIC: u8 = 0x21;
-pub const DEFAULT_PORTS: [u16; 4] = [48998, 48999, 49000, 49010];
+pub const DEFAULT_PORTS: [u16; 4] = [58998, 58999, 59000, 59010];
 pub const HEADER_LEN: usize = 20;
 pub const MIN_WIRE_LEN: usize = HEADER_LEN + 16;
 const MAX_PART: usize = 1100;
@@ -328,13 +328,13 @@ mod tests {
     #[test]
     fn queue_accounts_for_a_complete_datagram_or_drops_all_its_fragments() {
         let counters = Arc::new(Counters::default());
-        let (sender, _) = pair(&[8; 32], "queue-test", Role::Source, &[49000], counters.clone());
+        let (sender, _) = pair(&[8; 32], "queue-test", Role::Source, &[59000], counters.clone());
         let (queue, mut receiver) = tokio::sync::mpsc::channel(1);
-        sender.enqueue(&queue, 49000, &vec![0; MAX_PART + 1]);
+        sender.enqueue(&queue, 59000, &vec![0; MAX_PART + 1]);
         assert!(receiver.try_recv().is_err());
         let stats = counters.snapshot(0);
         assert_eq!((stats.udp_packets_sent, stats.udp_bytes_sent, stats.dropped_datagrams), (0, 0, 2));
-        sender.enqueue(&queue, 49000, &[0; 128]);
+        sender.enqueue(&queue, 59000, &[0; 128]);
         assert!(receiver.try_recv().is_ok());
         let stats = counters.snapshot(0);
         assert_eq!((stats.udp_packets_sent, stats.udp_bytes_sent, stats.dropped_datagrams), (1, 128, 2));
@@ -349,20 +349,20 @@ mod tests {
         let (host_send, mut host_recv) = pair(&key, "lease-1", Role::Host, &DEFAULT_PORTS, host_counters);
 
         let clear = vec![17u8; 5000];
-        let frames = src_send.encode(49000, &clear).unwrap();
+        let frames = src_send.encode(59000, &clear).unwrap();
         let mut tampered = frames[0].clone();
         tampered[3] = tampered[3].wrapping_sub(1);
         assert!(host_recv.decode(&tampered).is_none());
         for frame in frames[1..].iter().rev() {
             assert!(host_recv.decode(frame).is_none());
         }
-        assert_eq!(host_recv.decode(&frames[0]), Some((49000, clear.clone())));
+        assert_eq!(host_recv.decode(&frames[0]), Some((59000, clear.clone())));
         assert!(host_recv.decode(&frames[0]).is_none());
 
-        let reply = host_send.encode(48998, &clear).unwrap();
+        let reply = host_send.encode(58998, &clear).unwrap();
         for frame in &reply[..reply.len() - 1] {
             assert!(src_recv.decode(frame).is_none());
         }
-        assert_eq!(src_recv.decode(reply.last().unwrap()), Some((48998, clear)));
+        assert_eq!(src_recv.decode(reply.last().unwrap()), Some((58998, clear)));
     }
 }

@@ -693,7 +693,7 @@ mod tests {
     fn existing_profile_without_identity_bootstraps_and_preserves_existing_files() -> Result<()> {
         let fixture = Fixture::new(true)?;
         fs::create_dir_all(&fixture.profile)?;
-        fs::write(fixture.profile.join("host.conf"), b"port = 48989\n")?;
+        fs::write(fixture.profile.join("host.conf"), b"port = 58989\n")?;
         fs::write(fixture.profile.join("prelogin-invite.json"), b"{\"ok\":true}")?;
 
         let saved_account = RefCell::new(None::<Account>);
@@ -718,7 +718,7 @@ mod tests {
         ));
         assert_eq!(
             fs::read(fixture.profile.join("host.conf"))?,
-            b"port = 48989\n"
+            b"port = 58989\n"
         );
         assert_eq!(
             fs::read(fixture.profile.join("prelogin-invite.json"))?,
@@ -731,7 +731,7 @@ mod tests {
     fn existing_profile_partial_publish_failure_rolls_back_identity_files() -> Result<()> {
         let fixture = Fixture::new(true)?;
         fs::create_dir_all(&fixture.profile)?;
-        fs::write(fixture.profile.join("host.conf"), b"port = 48989\n")?;
+        fs::write(fixture.profile.join("host.conf"), b"port = 58989\n")?;
 
         let err = initialize(
             &fixture.profile,
@@ -755,7 +755,7 @@ mod tests {
         }
         assert_eq!(
             fs::read(fixture.profile.join("host.conf"))?,
-            b"port = 48989\n"
+            b"port = 58989\n"
         );
         Ok(())
     }

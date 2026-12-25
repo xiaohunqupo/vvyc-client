@@ -38,6 +38,46 @@ use std::sync::{Arc, Mutex, Once};
 use uuid::Uuid;
 
 const MAX_RUNTIME_LOG_BYTES: u64 = 64 * 1024;
+
+fn ensure_portable_stream_engine() {
+    let snap = guardian_check();
+    if snap.installed {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(dir) = exe.parent() else {
+        return;
+    };
+    let nested = piulink_host_core::product::stream_host_exe(&dir.join("engine"));
+    let engine = if nested.is_file() {
+        nested
+    } else {
+        piulink_host_core::product::stream_host_exe(dir)
+    };
+    if !engine.is_file() {
+        return;
+    }
+    let port = HostConfig::default().get_configured_http_port();
+    let probe = piulink_host_core::service_control::probe_local_stream_engine(port, None);
+    if probe.verified || probe.worker_process_running {
+        return;
+    }
+    let mut command = std::process::Command::new(&engine);
+    command.arg("--installed");
+    if let Some(engine_dir) = engine.parent() {
+        command.current_dir(engine_dir);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    if let Err(err) = command.spawn() {
+        eprintln!("VVRemote Host: failed to start portable stream engine: {err}");
+    }
+}
 static RUNTIME_PANIC_HOOK_ONCE: Once = Once::new();
 
 fn append_runtime_diag_log(root_dir: &Path, message: &str) {
@@ -512,7 +552,7 @@ fn run() -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
 
     // When using a custom --pipe-name for isolated testing, default companion port to 0
-    // (ephemeral) so we never collide with an installed Host listening on 48011.
+    // (ephemeral) so we never collide with an installed Host listening on 58011.
     let companion_port = args.companion_port.unwrap_or_else(|| {
         if args.pipe_name.is_some() {
             0
@@ -618,8 +658,8 @@ fn run() -> Result<()> {
     let direct_invite_runner = if real_host_mode {
         let direct_exe = std::env::current_exe()
             .ok()
-            .and_then(|exe| exe.parent().map(|dir| dir.join("piulink-direct.exe")))
-            .unwrap_or_else(|| PathBuf::from("piulink-direct.exe"));
+            .and_then(|exe| exe.parent().map(piulink_host_core::product::direct_exe))
+            .unwrap_or_else(|| PathBuf::from(piulink_host_core::product::DIRECT_EXE));
         Some(DirectInviteRunner::spawn(
             shared_authority.clone(),
             config.root_dir.clone(),
@@ -677,6 +717,12 @@ fn run() -> Result<()> {
         if let Err(err) = start_service(RUST_STREAM_SERVICE_NAME) {
             eprintln!("VVRemote Host: failed to auto-start streaming service: {err}");
         }
+    }
+    if real_host_mode {
+        if let Err(err) = runtime.config.migrate_conflicting_default_port() {
+            eprintln!("VVRemote Host: failed to move the saved port off Sunshine/PiuLink defaults: {err}");
+        }
+        ensure_portable_stream_engine();
     }
     let admin_port_for_bg = runtime.config.derived_ports().admin;
     let host_fp_for_bg = shared_authority
@@ -1076,8 +1122,8 @@ fn run_prelogin_bridge(config: &HostConfig, args: &HostArgs) -> Result<()> {
 
     let direct_exe = std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("piulink-direct.exe")))
-        .unwrap_or_else(|| PathBuf::from("piulink-direct.exe"));
+        .and_then(|exe| exe.parent().map(piulink_host_core::product::direct_exe))
+        .unwrap_or_else(|| PathBuf::from(piulink_host_core::product::DIRECT_EXE));
     let direct_invite_runner = DirectInviteRunner::spawn(
         shared_authority,
         config.root_dir.clone(),
@@ -1098,7 +1144,7 @@ fn run_prelogin_bridge(config: &HostConfig, args: &HostArgs) -> Result<()> {
     );
     recovery_exit.append_diag_line("PRELOGIN_BRIDGE_HANDOFF_EXIT reason=handoff_event_signaled");
 
-    // Release TCP 48011 immediately on handoff so the signed-in user's VVRemote.Host can bind it.
+    // Release TCP 58011 immediately on handoff so the signed-in user's VVRemote.Host can bind it.
     drop(companion);
     drop(direct_invite_runner);
 

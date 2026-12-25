@@ -8,9 +8,9 @@ Rust 整合版会安装控制端和被控端。安装会保留独立 Sunshine �
 
 Windows 对外同时提供整合 EXE、被控端 MSI 和控制端 MSI，安装及维护界面使用简体中文。需要两端时可直接安装整合 EXE。单独安装被控端 MSI 后，从开始菜单打开「VV远程被控端」。MSI 可用于企业分发或单独修复组件。
 
-如果安装报告 VVRemoteStream 无法启动，请保留整合安装日志及 Host MSI 日志，并核对 Windows「系统」事件日志中同一时间的 Service Control Manager 记录。整合版可用 `/log` 指定日志位置。`0x80070643` 是安装失败的汇总码，服务的具体失败原因要从上述日志核对。
+如果安装报告 vvyc-host 无法启动，请保留整合安装日志及 Host MSI 日志，并核对 Windows「系统」事件日志中同一时间的 Service Control Manager 记录。整合版可用 `/log` 指定日志位置。`0x80070643` 是安装失败的汇总码，服务的具体失败原因要从上述日志核对。
 
-从 0.2.226 起，整合包使用独立 Rust Host。构建 Host MSI 时，用 `PiuLinkRustEngineDirectory` 指向完整的 Rust 运行时，包含 AMF 和 QSV 编码组件及对应源码。套件构建会校验服务名 `VVRemoteStream`，并拒绝混入 Sunshine 的安装载荷。升级后的 Rust Host 首次启动时会检查已有身份和配对资料。
+从 0.2.226 起，整合包使用独立 Rust Host。构建 Host MSI 时，用 `PiuLinkRustEngineDirectory` 指向完整的 Rust 运行时，包含 AMF 和 QSV 编码组件及对应源码。套件构建会校验服务名 `vvyc-host`，并拒绝混入 Sunshine 的安装载荷。升级后的 Rust Host 首次启动时会检查已有身份和配对资料。
 从 0.2.228 起，Rust Host 的主编码器使用[专用 FFmpeg 构建](../../engines/rust/host/primary-codecs/README.md)。安装器同时携带主编码器构建配方、第三方许可、x264/x265 源码，以及与 AMD/Intel 编码器共用的 FFmpeg 源码归档。
 
 

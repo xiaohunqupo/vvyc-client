@@ -5,7 +5,8 @@ param(
     [ValidateSet('win-x64', 'win-arm64', 'win-x86')]
     [string]$Runtime = 'win-x64',
     [string]$OutputDirectory,
-    [switch]$SkipArchive
+    [switch]$SkipArchive,
+    [switch]$ClientOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -72,6 +73,75 @@ foreach ($artifact in $artifacts.GetEnumerator()) {
 Copy-Item -LiteralPath (Join-Path $repoRoot 'assets\brand\exports\windows\vv-remote.ico') `
     -Destination (Join-Path $resolvedOutput 'vv-remote.ico')
 Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE.md') -Destination $resolvedOutput
+
+if (!$ClientOnly) {
+    $hostStage = Join-Path $repoRoot 'apps\windows-host\installers\staging\VVRemote.Host'
+    $hostExe = Join-Path $hostStage 'vvyc-host.exe'
+    $engineExe = Join-Path $hostStage 'engine\vvyc-stream-host.exe'
+    if (!(Test-Path -LiteralPath $hostExe -PathType Leaf) -or !(Test-Path -LiteralPath $engineExe -PathType Leaf)) {
+        $stageScript = Join-Path $repoRoot 'apps\windows-host\installers\Stage-RustHost.ps1'
+        $hostTarget = Join-Path $repoRoot 'artifacts\windows-host-rename-target'
+        $stageArgs = @{
+            Profile = $Configuration.ToLowerInvariant()
+            OutputDir = $hostStage
+        }
+        if (Test-Path -LiteralPath $hostTarget -PathType Container) {
+            $stageArgs.TargetDir = $hostTarget
+        }
+        & $stageScript @stageArgs
+        if (!(Test-Path -LiteralPath $hostExe -PathType Leaf)) {
+            throw "Host staging did not produce vvyc-host.exe: $hostStage"
+        }
+    }
+    $engineDir = Join-Path $hostStage 'engine'
+    $codecDir = Join-Path $engineDir 'codecs'
+    New-Item -ItemType Directory -Path $codecDir -Force | Out-Null
+    foreach ($name in 'vvyc-stream-host.exe', 'vvyc-stream-service.exe') {
+        $rootFile = Join-Path $hostStage $name
+        if (Test-Path -LiteralPath $rootFile -PathType Leaf) {
+            Move-Item -LiteralPath $rootFile -Destination (Join-Path $engineDir $name) -Force
+        }
+    }
+    $dxgiRoot = Join-Path $hostStage 'vvyc-dxgi-sdr.exe'
+    if (Test-Path -LiteralPath $dxgiRoot -PathType Leaf) {
+        Move-Item -LiteralPath $dxgiRoot -Destination (Join-Path $codecDir 'vvyc-dxgi-sdr.exe') -Force
+    }
+    if (!(Test-Path -LiteralPath $engineExe -PathType Leaf)) {
+        throw "Host staging did not produce engine\vvyc-stream-host.exe: $hostStage"
+    }
+    Get-ChildItem -LiteralPath $hostStage -Force | Where-Object { $_.Name -ne 'manifest.json' } | ForEach-Object {
+        $destination = Join-Path $resolvedOutput $_.Name
+        if ($_.PSIsContainer) {
+            Copy-Item -LiteralPath $_.FullName -Destination $destination -Recurse -Force
+        } elseif (!(Test-Path -LiteralPath $destination)) {
+            Copy-Item -LiteralPath $_.FullName -Destination $destination
+        }
+    }
+
+    $serverRoot = [IO.Path]::GetFullPath((Join-Path $repoRoot '..\vvyc-server'))
+    $serverManifest = Join-Path $serverRoot 'Cargo.toml'
+    if (!(Test-Path -LiteralPath $serverManifest -PathType Leaf)) {
+        throw "vvyc-agent sources were not found: $serverManifest"
+    }
+    $agentTarget = Join-Path $serverRoot 'target'
+    $previousTarget = $env:CARGO_TARGET_DIR
+    $env:CARGO_TARGET_DIR = $agentTarget
+    try {
+        $agentArgs = @('build', '--locked', '--manifest-path', $serverManifest, '--bin', 'vvyc-agent', '--target', $rustTarget)
+        if ($Configuration -eq 'Release') { $agentArgs += '--release' }
+        & $cargo @agentArgs
+        if ($LASTEXITCODE) { throw "vvyc-agent build failed (exit code $LASTEXITCODE)." }
+    } finally {
+        if ($null -eq $previousTarget) { Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue }
+        else { $env:CARGO_TARGET_DIR = $previousTarget }
+    }
+    $agentBuilt = Join-Path $agentTarget "$rustTarget\$cargoProfile\vvyc-agent.exe"
+    if (!(Test-Path -LiteralPath $agentBuilt -PathType Leaf)) {
+        throw "vvyc-agent.exe was not produced: $agentBuilt"
+    }
+    Copy-Item -LiteralPath $agentBuilt -Destination (Join-Path $resolvedOutput 'vvyc-agent.exe') -Force
+}
+
 Write-Output "PiuLink Rust Client $Configuration build published to $resolvedOutput"
 
 if (!$SkipArchive) {

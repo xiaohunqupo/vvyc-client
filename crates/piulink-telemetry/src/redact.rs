@@ -716,9 +716,9 @@ mod tests {
     #[test]
     fn net_scope_classification() {
         assert_eq!(classify_net_scope("127.0.0.1"), "loopback");
-        assert_eq!(classify_net_scope("127.0.0.1:48011"), "loopback");
+        assert_eq!(classify_net_scope("127.0.0.1:58011"), "loopback");
         assert_eq!(classify_net_scope("::1"), "loopback");
-        assert_eq!(classify_net_scope("[::1]:48011"), "loopback");
+        assert_eq!(classify_net_scope("[::1]:58011"), "loopback");
         assert_eq!(classify_net_scope("192.168.1.30"), "lan");
         assert_eq!(classify_net_scope("10.0.0.5:9000"), "lan");
         assert_eq!(classify_net_scope("172.16.4.2"), "lan");

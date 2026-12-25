@@ -9,7 +9,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub const DEFAULT_COMPANION_PORT: u16 = 48011;
+pub const DEFAULT_COMPANION_PORT: u16 = 58011;
 pub const MARKER_FINGERPRINT: u8 = 0x02;
 pub const MARKER_DISPLAY_INVENTORY: u8 = 0x03;
 
@@ -268,7 +268,7 @@ pub fn prepare_host_display_select(
         "accessPermit": permit,
     }))?;
 
-    // 3. POST /v1/displays/select over Companion mTLS (48011)
+    // 3. POST /v1/displays/select over Companion mTLS (58011)
     let mut tcp = connect_with_timeout(host, companion_port, timeout)?;
     tcp.set_read_timeout(Some(timeout))?;
     tcp.set_write_timeout(Some(timeout))?;

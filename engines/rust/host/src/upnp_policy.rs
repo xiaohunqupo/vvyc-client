@@ -2,7 +2,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 
 pub const LEASE_SECONDS: u32 = 3600;
 pub const REFRESH_SECONDS: u64 = 120;
-pub const DEFAULT_COMPANION_PORT: u16 = 48011;
+pub const DEFAULT_COMPANION_PORT: u16 = 58011;
 pub const MAPPING_COUNT: usize = 8;
 
 #[derive(Clone, Copy, Debug)]
@@ -153,16 +153,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn p1_3_mappings_include_companion_tcp_48011_and_udp_base_plus_21() {
-        let list = mappings(48989);
+    fn p1_3_mappings_include_companion_tcp_58011_and_udp_base_plus_21() {
+        let list = mappings(58989);
         assert_eq!(list.len(), MAPPING_COUNT);
-        assert!(list.iter().any(|m| m.protocol == "TCP" && m.port == 49010));
-        assert!(list.iter().any(|m| m.protocol == "UDP" && m.port == 49010));
-        assert!(list.iter().any(|m| m.protocol == "UDP" && m.port == 48998));
-        assert!(list.iter().any(|m| m.protocol == "UDP" && m.port == 48999));
-        assert!(list.iter().any(|m| m.protocol == "UDP" && m.port == 49000));
-        assert!(list.iter().any(|m| m.protocol == "TCP" && m.port == 48989));
-        assert!(list.iter().any(|m| m.protocol == "TCP" && m.port == 48984));
+        assert!(list.iter().any(|m| m.protocol == "TCP" && m.port == 59010));
+        assert!(list.iter().any(|m| m.protocol == "UDP" && m.port == 59010));
+        assert!(list.iter().any(|m| m.protocol == "UDP" && m.port == 58998));
+        assert!(list.iter().any(|m| m.protocol == "UDP" && m.port == 58999));
+        assert!(list.iter().any(|m| m.protocol == "UDP" && m.port == 59000));
+        assert!(list.iter().any(|m| m.protocol == "TCP" && m.port == 58989));
+        assert!(list.iter().any(|m| m.protocol == "TCP" && m.port == 58984));
         assert!(list.iter().any(|m| m.protocol == "TCP" && m.port == companion_port()));
     }
 }

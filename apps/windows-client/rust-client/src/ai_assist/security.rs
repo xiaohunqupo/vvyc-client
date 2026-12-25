@@ -529,13 +529,13 @@ LAN 192.168.1.30 and loopback 127.0.0.1 and WAN 47.93.41.226"#;
     #[test]
     fn truncates_preserving_error_lines() {
         let mut big = String::new();
-        big.push_str("ERROR: port 48989 bind failed\n");
+        big.push_str("ERROR: port 58989 bind failed\n");
         for i in 0..300 {
             big.push_str(&format!("info line number {i} padding padding padding\n"));
         }
         let res = sanitize_and_truncate_output(&big, 512);
         assert!(res.len() <= 560);
-        assert!(res.contains("ERROR: port 48989 bind failed"));
+        assert!(res.contains("ERROR: port 58989 bind failed"));
     }
 
     #[test]

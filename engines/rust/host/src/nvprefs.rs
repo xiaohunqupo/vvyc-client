@@ -10,7 +10,12 @@ use drs::Drs;
 use power::{preferred_power, PowerAction, PREFERRED_PSTATE, PREFER_MAX};
 
 const APPLICATION_PROFILE: &str = "PiuLink Rust Stream";
-const STREAM_APPLICATIONS: &[&str] = &["piulink-stream-host.exe", "piulink-dxgi-sdr.exe"];
+const STREAM_APPLICATIONS: &[&str] = &[
+    "vvyc-stream-host.exe",
+    "vvyc-dxgi-sdr.exe",
+    "piulink-stream-host.exe",
+    "piulink-dxgi-sdr.exe",
+];
 
 pub(crate) fn configure_application(high_power: bool) -> Result<()> {
     configure_profile(

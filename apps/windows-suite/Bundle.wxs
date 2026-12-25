@@ -18,7 +18,7 @@
     <Variable Name="InstallFolder" Type="formatted" Value="[ProgramFiles64Folder]VVRemote" bal:Overridable="yes" />
     <Chain>
       <?ifdef HostCacheId?>
-      <MsiPackage Id="Host" InstallCondition="PiuLinkInstallHost" Name="Host\VVRemote-Host.msi" SourceFile="$(var.HostMsi)" CacheId="$(var.HostCacheId)" Compressed="yes" Vital="yes">
+      <MsiPackage Id="Host" InstallCondition="PiuLinkInstallHost" Name="Host\vvyc-host.msi" SourceFile="$(var.HostMsi)" CacheId="$(var.HostCacheId)" Compressed="yes" Vital="yes">
         <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]\VVRemote Host" />
         <MsiProperty Name="MSIDISABLERMRESTART" Value="1" />
         <MsiProperty Name="PIULINK_SUITE_INSTALL" Value="1" />

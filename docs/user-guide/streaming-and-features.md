@@ -9,11 +9,11 @@
 
 | 功能维度 | Windows (`0.7.0`) | macOS (`0.7.0`) | Linux (`0.7.0`) | Android (`0.7.0`) | iOS (`0.7.0` 预览) | HarmonyOS (`0.7.0` 预览) |
 | --- | --- | --- | --- | --- | --- | --- |
-| **被控端 Host** | ✅ 正式支持（`VVRemoteStream`） | ✅ 支持（macOS 13+，纯 Rust `PiuLinkHost`） | ✅ 支持（`desktop`/`niri`/`headless`） | ❌ 纯控制端 | ❌ 纯控制端 | ❌ 纯控制端 |
+| **被控端 Host** | ✅ 正式支持（`vvyc-host`） | ✅ 支持（macOS 13+，纯 Rust `PiuLinkHost`） | ✅ 支持（`desktop`/`niri`/`headless`） | ❌ 纯控制端 | ❌ 纯控制端 | ❌ 纯控制端 |
 | **硬件解码 / 编码** | ✅ NVENC / AMF / QSV / 软编；控制端原生 D3D11VA HEVC RExt 4:4:4（免付费 HEVC 扩展） | ✅ 纯 Rust `PiuLinkStream` VideoToolbox（H.264/HEVC/4:4:4/15+ Apple Silicon HDR）+ SVT-AV1 CPU 软编 | ✅ VA-API 硬解（需 `/dev/dri/renderD128`） | ✅ 纯 Rust NDK `AMediaCodec` 异步低延迟硬解（H.264/HEVC/AV1）+ 无锁 SPSC AAudio | ✅ VideoToolbox + 共享 Rust 引擎优先（SDR H.264/HEVC） | ✅ 系统硬解（真机待验）+ 超分/SDR→HDR |
 | **虚拟屏 / 超级屏** | ✅ MttVDD（支持独占、窗口迁移、DP 唤醒恢复、10Hz 降载） | 🧪 默认构建含虚拟屏助手（最多 4 块，30–120Hz，≤4K） | ⚠️ 仅 `headless` 无头分辨率（无热插拔 UI） | ✅ 支持超级屏（平板支持「超级屏优先竖屏 1440×2160」选项，默认关闭） | ✅ 支持智能超级屏 | ✅ 支持超级屏切换 |
 | **远端麦克风回传** | ✅ PiuLinkMic（WASAPI / USB-IP） | ✅ Client `PiuLinkMicrophoneCapture` → `/v1/microphone`；Host 需装 **BlackHole 2ch** | ✅ `pactl` 虚拟源（16kHz mono） | ✅ 纯 Rust AAudio 采集回传（Host/USB-IP/WASAPI） | 🧪 已实现（待真机验收） | 🧪 已实现（WASAPI / USB-IP，待真机验收） |
-| **文件互传（Companion mTLS / `48012`）** | ✅ 双向 + **虚拟文件跨屏延迟拖拽**（OLE 8 MiB 滑动窗口） | ✅ 双向（单文件 2 GiB / 文件夹 16 GiB + 目录浏览下载） | ✅ 双向（Companion mTLS 上传 + 目录浏览下载） | ✅ 完整双向（纯 Rust `PIULINK1` mTLS + 系统分享 + 后台接收） | ✅ 双向（主界面与串流内上传 + 浏览主机目录下载） | ✅ 双向（主界面与串流内上传 + 浏览主机目录下载） |
+| **文件互传（Companion mTLS / `58012`）** | ✅ 双向 + **虚拟文件跨屏延迟拖拽**（OLE 8 MiB 滑动窗口） | ✅ 双向（单文件 2 GiB / 文件夹 16 GiB + 目录浏览下载） | ✅ 双向（Companion mTLS 上传 + 目录浏览下载） | ✅ 完整双向（纯 Rust `PIULINK1` mTLS + 系统分享 + 后台接收） | ✅ 双向（主界面与串流内上传 + 浏览主机目录下载） | ✅ 双向（主界面与串流内上传 + 浏览主机目录下载） |
 | **远程终端** | ✅ 内置 `piulink-terminal-v1`（ConPTY）+ OpenSSH 密钥管理 | ⚠️ 依赖系统/SSH 管理 | ✅ Client 内置 SSH 管理 + Host 公钥审批 | ✅ 全纯 Rust 持久化终端（`piulink-terminal-v1`）+ `russh` Ed25519 SSH（已移除 JSch） | ⚠️ 仅唤起外部 `ssh://` App | ⚠️ 仅查 `/v1/ssh` 状态并复制命令 |
 | **自定义多打洞服务器** | ✅ 正式支持 | ❌ 仅解析完整邀请 | ✅ 多行配置并发竞速 | ✅ `打洞服务器列表` | ❌ 无配置 UI | ❌ 硬编码双默认节点 |
 | **3 态性能 HUD + 自动日志（4 MiB 上限）** | ✅ 关/简单/详细（含主机编码/客户端解码/排队/E2E） | ✅ 关/简单/详细（自动启停详细日志） | ✅ 关/简单/详细（自动启停详细日志） | ✅ 关/简单/详细（点击 HUD 或菜单循环切换） | ✅ 关/简单/详细（自动启停详细日志） | ✅ 关/简单/详细（自动启停详细日志） |
@@ -33,7 +33,7 @@
   - *显示与超级屏*：双屏拓扑图示、**超级屏隔离**（默认 `false`）、**静态 10Hz 降载**（默认 `false`）、默认显示器、硬件编码快捷分段（自动 / NVENC / QSV / 软件）。
   - *安全与已配对设备*：已配对设备（设为信任 / 取消信任 / 断开 / 移除）、**访问密码管理**（8–128 字符，修改前若正被远控会强制先断开）、**锁屏无感唤醒代理**（默认 `true`）。
   - *音频、网络与驱动引擎*：音频路由（自动 / 5.1 / 7.1）、ViGEmBus 状态、**P2P 直连穿透**（默认 `false`，开启前强制设密码）、**开机自启**（默认 `true`）、整包版本与检查更新。
-  - *输入权限与锁屏自解*：UIPI 特权窗口拦截探测、`48011` 锁屏自动解锁就绪状态。
+  - *输入权限与锁屏自解*：UIPI 特权窗口拦截探测、`58011` 锁屏自动解锁就绪状态。
 - **Tab 2：视频与编码**（读写 `%LOCALAPPDATA%\VVRemote\RustHost\sunshine.conf`）
   - 采集方式（自动 / `wgc` / `ddx`）、编码器（自动 / `nvenc` / `amdvce` / `quicksync` / `software`）、HEVC 模式与 AV1 模式（自动 / `0 禁用` / `1 仅通告` / `2 启用(含HDR)` / `3 强制启用`）、指定显卡适配器、指定输出显示器。
   - **NVENC 调优**：预设（P1–P7）、两遍编码（`disabled` / `quarter_res` / `full_res`）、分片编码（`driver_decides` / `enabled` / `disabled`）、HAGS 实时优先（默认 `false`）。
@@ -45,18 +45,18 @@
   - **超级隐私虚拟屏（MttVDD）**：独占虚拟屏（默认 `false`）、智能显示切换与窗口迁移（默认 `true`）；快捷操作：创建/关闭虚拟屏、一键安装 VDD（winget）、找回窗口、**修复桌面拓扑**（保存/还原物理屏分辨率与刷新率、DP 唤醒恢复）、断开当前串流。
   - **音频与外设**：启用串流音频采集（默认 `true`）、输出设备、**按进程声音屏蔽**（快捷标签 `QQ.exe` / `WeChat.exe` / `Discord.exe` / `KOOK.exe`，防止语音回声）、虚拟麦克风（PiuLinkMic · WASAPI）安装、ViGEmBus 状态。
 - **Tab 4：网络与传输**
-  - 局域网 IP 与 Tailscale 状态、**允许公网直连**（默认 `false`）、**启用高级自定义被控端口**（默认 `48989`，范围 `1024–65514` 且避开 `48011–48013`）、**多打洞服务器管理**。
+  - 局域网 IP 与 Tailscale 状态、**允许公网直连**（默认 `false`）、**启用高级自定义被控端口**（默认 `58989`，范围 `1024–65514` 且避开 `58011–58013`）、**多打洞服务器管理**。
   - 引擎传输调优：UPnP（默认 `false`）、FEC 前向纠错冗余（`1–255%`，默认 `20%`）、心跳超时（`-1` 表示默认 20 秒）。
   - **OpenSSH 远程终端与密钥管理**：启停 OpenSSH（自动同步已配对设备 Ed25519 公钥，禁用口令登录）、**网页免安装访问…**。
 - **Tab 5：文件与服务**
-  - `48011` / `48012` 监听状态、**自定义收件目录**（默认 `%USERPROFILE%\Downloads\PiuLink`）、发送文件、语言（默认 `system`）、重启串流引擎、打开日志、**导出诊断 Skill（`piulink-diagnose-skill.zip`）**、上传诊断日志。
+  - `58011` / `58012` 监听状态、**自定义收件目录**（默认 `%USERPROFILE%\Downloads\PiuLink`）、发送文件、语言（默认 `system`）、重启串流引擎、打开日志、**导出诊断 Skill（`piulink-diagnose-skill.zip`）**、上传诊断日志。
 
 ### B. 客户端偏好（Client）
 - **Tab 1：画面与连接**（支持串流中热改后点击 **「应用并重连」**）
   - *画面与码率*：目标显示器、分辨率（默认 `1920x1080`）、帧率（默认 `60 FPS`）、码率滑块（`5000–120000 Kbps`，默认 `35000 Kbps`）、自动码率（默认 `true` / `balanced`，可选 均衡 / 稳定 / 画质 / 固定）、编码（默认 `auto`）、隐私屏（仅本次运行内存态）、HDR（默认 `false`）、**4:4:4 色度采样**（默认 `false`，原生 D3D11VA HEVC RExt 硬解）、色彩范围（默认 `auto` / 受限 / 完整）、远程显示缩放（默认 `0` 沿用主机，可选 `100%–500%`）、内容自适应编码（默认 `false`）、丢包保画质（默认 `false`）、串流自动归集窗口（默认 `false`）。
   - *音频与输入*：窗口模式（默认 `fullscreen` / 窗口 / 无边框全屏）、声道（默认 `stereo` / 5.1 / 7.1）、VSync（默认 `false`）、Frame Pacing（默认 `false`）、两端同时播音（默认 `false`）、失焦静音（默认 `false`）、桌面绝对鼠标（默认 `true`）、捕获系统快捷键（默认 `fullscreen` / 从不 / 始终）、麦克风方式（自动 / WASAPI / USB-IP）、按需自动开麦（默认 `false`）、模拟手柄（沿用主机 / 自动 / Xbox 360 / DualShock 4 / DualSense USB-IP，支持 XInput 震动）、多手柄（默认 `true`）、后台响应手柄（默认 `false`）、交换 AB/XY（默认 `false`）、摇杆死区（默认 `7%`）、虚拟手柄（默认 `false`）、性能浮层（默认 `true`）。
   - *办公与剪贴板*：文本剪贴板同步（默认 `true`，4 层防回环）、**剪贴板隐私保护**（默认 `true`，忽略密码管理器敏感内容）、**虚拟文件跨屏延迟拖拽**（默认 `true`）。
-  - *高级网络*：自定义连接与扫描端口（默认 `48989`）、多打洞服务器配置。
+  - *高级网络*：自定义连接与扫描端口（默认 `58989`）、多打洞服务器配置。
 - **其余 Tab**：`外观体验`（浅色/深色/跟随系统、透明效果、减少动效）、`日志与诊断`（JSONL 日志 7 天/64 MiB 轮转、导出 AI 诊断 Skill、上传脱敏摘要拿 20 位回执）、`版本与更新`、`社区与反馈`。
 
 ### C. Windows 串流内完整快捷键与悬浮条
@@ -80,14 +80,14 @@
 
 - **纯 Rust 架构**：主壳 `piulink-mac`（Cocoa + WKWebView）、播放器 `PiuLinkStream`（VideoToolbox + CoreAudio + Cocoa）、主机 `PiuLinkHost`（ScreenCaptureKit + VideoToolbox + SVT-AV1 + CoreAudio）、隧道 `piulink-direct`，零 `.NET / Avalonia / Qt / FFmpeg` 依赖。
 - **控制端**：外观（默认 `light` 浅色、雾面玻璃 `true`、减少动效 `false`）；单主机偏好支持自定义分辨率与 **`match_client` 自适应客户端分辨率**、自动码率（`balanced`）、全屏、VSync、编码 `auto`、**3 态性能 HUD（关 / 简单 / 详细）**、**macOS 剪贴板默认关闭（需显式开启）**、手柄死区 `7%`；串流控制栏内置快捷组合键、隐私屏（隐藏被控端）、Companion mTLS 双向文件传输与 `PiuLinkMicrophoneCapture` 麦克风回传。
-- **被控端（macOS 13+）**：登录后打开 PiuLink（默认 `false`）、启动时开启主机（默认 `false`）、会话守护（默认 `true`）、端口 `48989`（范围 `1029–65514`）、外部 P2P（默认 `false`，强制 `48989` 且需访问密码，邀请有效 **2 分钟**）、允许客户端共享纯文本剪贴板（默认 `false`）、麦克风回传（默认 `false`，依赖 **BlackHole 2ch**）、虚拟屏幕助手（默认直接分发构建内置，最多 4 块 30–120Hz ≤4K）、支持 `POST /v1/diagnostics/upload` 双端联合日志上传。
+- **被控端（macOS 13+）**：登录后打开 PiuLink（默认 `false`）、启动时开启主机（默认 `false`）、会话守护（默认 `true`）、端口 `58989`（范围 `1029–65514`）、外部 P2P（默认 `false`，强制 `58989` 且需访问密码，邀请有效 **2 分钟**）、允许客户端共享纯文本剪贴板（默认 `false`）、麦克风回传（默认 `false`，依赖 **BlackHole 2ch**）、虚拟屏幕助手（默认直接分发构建内置，最多 4 块 30–120Hz ≤4K）、支持 `POST /v1/diagnostics/upload` 双端联合日志上传。
 
 ---
 
 ## 四、Linux 端（`0.7.0`）设置与边界
 
 - **控制端（GTK3 + WebKit2GTK，播放器需 X11/XWayland）**：默认 `1920×1080` / `60 FPS` / `20000 Kbps`、编码 `auto`、声道 `stereo`、帧节奏 `balanced`、HDR `false`（禁与 H.264 同开）；支持多行打洞服务器并发竞速、多窗口串流、SSH 终端管理；已接入 Companion mTLS **双向文件传输（上传 + 远程目录浏览下载）** 与 **串流内会话控制栏**（隐私屏、断开锁屏、快捷组合键与自定义快捷键、码率/静音/仅观看/全屏/文件传输入口）。剪贴板需 `wl-clipboard` / `xclip` / `xsel`。
-- **被控端（`piulink-linux-host`）**：会话模式 `desktop`（默认）| `niri` | `headless`（默认 `1920×1080`，`≤32MP`）；端口 `48989`（`1024–65514`）；`access-password`（已弃用 4 位 PIN）；`public-direct`（默认 `false`）；虚拟手柄 `auto` / `xone` / `ds5` / `switch` / `off`；虚拟麦克风默认关（`pactl` 16kHz mono）；`loginctl` 自动解锁与 `systemd-inhibit` 防休眠；OpenSSH 公钥审批。
+- **被控端（`piulink-linux-host`）**：会话模式 `desktop`（默认）| `niri` | `headless`（默认 `1920×1080`，`≤32MP`）；端口 `58989`（`1024–65514`）；`access-password`（已弃用 4 位 PIN）；`public-direct`（默认 `false`）；虚拟手柄 `auto` / `xone` / `ds5` / `switch` / `off`；虚拟麦克风默认关（`pactl` 16kHz mono）；`loginctl` 自动解锁与 `systemd-inhibit` 防休眠；OpenSSH 公钥审批。
 
 ---
 
@@ -127,5 +127,5 @@
   - Android 修复缺 `EXTRA_DISPLAY_PREPARATION` 时按钮不可用、延长首次 ACK 超时至 12s 并支持 `VOICE_COMMUNICATION` → `MIC` 自动回退；HarmonyOS 改为同时支持 `wasapi` 与 `usbip`；iOS 修复菜单页弹出时触发中断；macOS 接通 `PiuLinkMicrophoneCapture` 到 `/v1/microphone`。
 - **全 6 端统一 3 态性能 HUD、双端联合日志上传与 `match_client` 分辨率**：
   - 全 6 端统一 `关闭 → 简单 → 详细 → 关闭` 3 态 HUD：详细模式展示主机编码耗时、客户端解码耗时、排队/渲染耗时、端到端估算延迟、RTT/抖动与丢帧率，并自动每秒记录诊断日志；切离详细模式或退出串流立即停写，全局日志文件固定上限 **4 MiB** 自动滚动覆盖。
-  - 客户端上传诊断日志时，若被控主机在线且已配对，自动经 `48011` mTLS 调用 `POST /v1/diagnostics/upload` 触发双端联合上传（共享同一 `correlationId`）。
+  - 客户端上传诊断日志时，若被控主机在线且已配对，自动经 `58011` mTLS 调用 `POST /v1/diagnostics/upload` 触发双端联合上传（共享同一 `correlationId`）。
   - 全平台支持 `match_client` 自适应客户端分辨率模式，并修复设备与路由重命名同步。

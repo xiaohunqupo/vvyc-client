@@ -4,14 +4,17 @@
     <Platform>x64</Platform>
     <InstallerPlatform>x64</InstallerPlatform>
     <Cultures>zh-CN</Cultures>
-    <OutputName>VVRemote.Host.Setup</OutputName>
+    <PiuLinkRustHostVersion Condition="'$(PiuLinkRustHostVersion)' == ''">0.7.3</PiuLinkRustHostVersion>
+    <HostPackageVersion>$(PiuLinkRustHostVersion)</HostPackageVersion>
+    <HostPackageVersion Condition="'$(PiuLinkRustPreviewVersion)' != ''">$(PiuLinkRustPreviewVersion)</HostPackageVersion>
+    <OutputName>vvyc-host-$(HostPackageVersion)-win-x64</OutputName>
+    <BindTrackingFilePrefix>$(OutputName)</BindTrackingFilePrefix>
     <!-- A later driver variant must not overwrite a previously copied MSI. -->
     <CreateHardLinksForCopyFilesToOutputDirectoryIfPossible>false</CreateHardLinksForCopyFilesToOutputDirectoryIfPossible>
     <PublishDirectory>$(MSBuildThisFileDirectory)..\staging\VVRemote.Host</PublishDirectory>
     <PiuLinkPublicPreview Condition="'$(PiuLinkPublicPreview)' == ''">0</PiuLinkPublicPreview>
     <PiuLinkPureRust Condition="'$(PiuLinkPureRust)' == ''">1</PiuLinkPureRust>
     <PiuLinkSkipRustBuild Condition="'$(PiuLinkSkipRustBuild)' == ''">0</PiuLinkSkipRustBuild>
-    <PiuLinkRustHostVersion Condition="'$(PiuLinkRustHostVersion)' == ''">0.7.3</PiuLinkRustHostVersion>
     <PiuLinkMicrophonePackage Condition="'$(PiuLinkMicrophonePackage)' == ''">$(MSBuildThisFileDirectory)..\..\..\..\artifacts\PiuLinkMic-signed-x64</PiuLinkMicrophonePackage>
     <BundleMicrophone Condition="'$(BundleMicrophone)' == '' And '$(LocalMicComputer)' == '' And Exists('$(PiuLinkMicrophonePackage)')">1</BundleMicrophone>
     <BundleMicrophone Condition="'$(BundleMicrophone)' == ''">0</BundleMicrophone>
@@ -68,8 +71,8 @@
     <Copy Condition="'$(PiuLinkRustEngineDirectory)' != '' And Exists('$(PiuLinkRustEngineDirectory)\licenses')" SourceFiles="@(_PureRustEngineLicenseFiles)" DestinationFiles="@(_PureRustEngineLicenseFiles->'$(PublishDirectory)\engine\licenses\%(RecursiveDir)%(Filename)%(Extension)')" />
     <Copy Condition="'$(PiuLinkRustEngineDirectory)' != '' And Exists('$(PiuLinkRustEngineDirectory)\VCRUNTIME140.dll')" SourceFiles="$(PiuLinkRustEngineDirectory)\VCRUNTIME140.dll" DestinationFolder="$(PublishDirectory)\engine" />
     <Copy Condition="'$(PiuLinkRustEngineDirectory)' != '' And Exists('$(PiuLinkRustEngineDirectory)\piulink_usb_devices.dll')" SourceFiles="$(PiuLinkRustEngineDirectory)\piulink_usb_devices.dll" DestinationFolder="$(PublishDirectory)\engine" />
-    <Move SourceFiles="$(PublishDirectory)\piulink-stream-service.exe;$(PublishDirectory)\piulink-stream-host.exe" DestinationFolder="$(PublishDirectory)\engine" />
-    <Move SourceFiles="$(PublishDirectory)\piulink-dxgi-sdr.exe" DestinationFolder="$(PublishDirectory)\engine\codecs" />
+    <Move SourceFiles="$(PublishDirectory)\vvyc-stream-service.exe;$(PublishDirectory)\vvyc-stream-host.exe" DestinationFolder="$(PublishDirectory)\engine" />
+    <Move SourceFiles="$(PublishDirectory)\vvyc-dxgi-sdr.exe" DestinationFolder="$(PublishDirectory)\engine\codecs" />
     <!-- Pure-Rust installers enable device access for both the Host UI and the engine. -->
     <Touch Files="$(PublishDirectory)\engine\piulink-device-access.required" AlwaysCreate="true" />
     <Copy Condition="Exists('$(PiuLinkRustEngineDirectory)\scripts\vigembus_installer.exe')" SourceFiles="$(PiuLinkRustEngineDirectory)\scripts\vigembus_installer.exe" DestinationFolder="$(PublishDirectory)\engine\scripts" />

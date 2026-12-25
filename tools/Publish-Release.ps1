@@ -358,7 +358,7 @@ function Complete-WindowsSuiteBundle(
     $suiteVerify = Join-Path $OutBase 'suite-verify'
     New-Item -ItemType Directory -Force -Path $suiteOut | Out-Null
 
-    $hostMsi = Join-Path $MsiState.HostOut 'zh-CN\VVRemote.Host.Setup.msi'
+    $hostMsi = Join-Path $MsiState.HostOut "zh-CN\vvyc-host-$HostVersion-win-x64.msi"
     $clientMsi = Join-Path $MsiState.ClientOut "zh-CN\vvyc-client-$ClientVersion-win-x64.msi"
     & (Join-Path $RepoRoot 'apps\windows-suite\Build-WindowsSuite.ps1') `
         -HostMsi $hostMsi -ClientMsi $clientMsi -SuiteVersion $HostVersion -OutputDirectory $suiteOut

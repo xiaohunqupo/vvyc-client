@@ -17,7 +17,7 @@ impl Default for HostConfig {
         Self {
             data_dir: PathBuf::from("."),
             device_name: "Android".to_owned(),
-            base_port: 48989,
+            base_port: 58989,
             screen_width: 1080,
             screen_height: 2400,
             refresh_hz: 60,

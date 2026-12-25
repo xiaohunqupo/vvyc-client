@@ -3,7 +3,7 @@
     <string name="precheck_saved_hosts_summary">Check saved connection routes in parallel when opening PiuLink or switching networks.</string>
     <string name="file_receiver_starting">Starting file receiver…</string>
     <string name="file_receiver_ready">Ready to receive files from your computers</string>
-    <string name="file_receiver_port_busy">TCP port 48012 is still in use. Free the port, then reopen PiuLink to receive files.</string>
+    <string name="file_receiver_port_busy">TCP port 58012 is still in use. Free the port, then reopen PiuLink to receive files.</string>
     <string name="file_receiver_unavailable">File receiver stopped. Reopen PiuLink to try again.</string>
     <string name="connection_probe_lan">LAN · Checking the local network…</string>
     <string name="connection_lookup_invite">Invitation · Looking up published addresses…</string>

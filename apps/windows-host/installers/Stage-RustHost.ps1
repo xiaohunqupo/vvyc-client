@@ -33,12 +33,12 @@ $hostBinaryMap = @(
     [ordered]@{ Source = 'piulink-host-app.exe';       Staged = 'vvyc-host.exe';           Role = 'host-app' }
     [ordered]@{ Source = 'piulink-host.exe';           Staged = 'vvyc-host-cli.exe';           Role = 'host-cli' }
     [ordered]@{ Source = 'piulink-share-target.exe';   Staged = 'vvyc-share-target.exe';    Role = 'share-target' }
-    [ordered]@{ Source = 'piulink-restore-bundle.exe'; Staged = 'piulink-restore-bundle.exe'; Role = 'restore-bundle' }
-    [ordered]@{ Source = 'piulink-stream-host.exe';    Staged = 'piulink-stream-host.exe';    Role = 'stream-host' }
-    [ordered]@{ Source = 'piulink-stream-service.exe'; Staged = 'piulink-stream-service.exe'; Role = 'stream-service' }
-    [ordered]@{ Source = 'piulink-dxgi-sdr.exe';       Staged = 'piulink-dxgi-sdr.exe';       Role = 'dxgi-sdr' }
-    [ordered]@{ Source = 'piulink-web-host.exe';       Staged = 'piulink-web-host.exe';       Role = 'web-host' }
-    [ordered]@{ Source = 'piulink-direct.exe';         Staged = 'piulink-direct.exe';         Role = 'direct-tunnel' }
+    [ordered]@{ Source = 'piulink-restore-bundle.exe'; Staged = 'vvyc-restore-bundle.exe'; Role = 'restore-bundle' }
+    [ordered]@{ Source = 'piulink-stream-host.exe';    Staged = 'vvyc-stream-host.exe';    Role = 'stream-host' }
+    [ordered]@{ Source = 'piulink-stream-service.exe'; Staged = 'vvyc-stream-service.exe'; Role = 'stream-service' }
+    [ordered]@{ Source = 'piulink-dxgi-sdr.exe';       Staged = 'vvyc-dxgi-sdr.exe';       Role = 'dxgi-sdr' }
+    [ordered]@{ Source = 'piulink-web-host.exe';       Staged = 'vvyc-web-host.exe';       Role = 'web-host' }
+    [ordered]@{ Source = 'piulink-direct.exe';         Staged = 'vvyc-direct.exe';         Role = 'direct-tunnel' }
 )
 
 function Get-NormalizedRelativePath {
@@ -115,8 +115,8 @@ function Verify-StageManifest {
 }
 
 if (-not $SkipBuild) {
-    $cargoArgs = @('build', '-p', 'piulink-windows-host', '-p', 'piulink-stream-host', '-p', 'piulink-web-host')
-    $directCargoArgs = @('build', '-p', 'piulink-tunnel', '--bin', 'piulink-direct')
+    $cargoArgs = @('build', '--target-dir', $TargetDir, '-p', 'piulink-windows-host', '-p', 'piulink-stream-host', '-p', 'piulink-web-host')
+    $directCargoArgs = @('build', '--target-dir', $TargetDir, '-p', 'piulink-tunnel', '--bin', 'piulink-direct')
     if ($Profile -eq 'release') {
         $cargoArgs += '--release'
         $directCargoArgs += '--release'

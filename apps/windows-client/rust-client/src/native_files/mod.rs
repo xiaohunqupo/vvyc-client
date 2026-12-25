@@ -22,9 +22,9 @@ pub(crate) use session::{
 pub(crate) use session::FileSendProgress;
 use transport::check_cancelled;
 
-const STANDARD_PORT: u16 = 48012;
-const DESKTOP_PORT: u16 = 48013;
-const GAMESTREAM_PORT: u16 = 48989;
+const STANDARD_PORT: u16 = 58012;
+const DESKTOP_PORT: u16 = 58013;
+const GAMESTREAM_PORT: u16 = 58989;
 const TRANSFER_MODE: &str = "tls-v2";
 const MAX_RECEIVERS: usize = 4;
 const POLL_INTERVAL: Duration = Duration::from_millis(400);

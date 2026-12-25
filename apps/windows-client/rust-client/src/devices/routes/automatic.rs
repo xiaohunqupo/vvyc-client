@@ -801,7 +801,7 @@ mod tests {
     }
 
     #[test]
-    fn persisted_bare_ip_alternate_keeps_default_48989_even_with_custom_default_port() {
+    fn persisted_bare_ip_alternate_keeps_default_58989_even_with_custom_default_port() {
         const CHILD: &str = "PIULINK_TEST_AUTO_ROUTE_CUSTOM_PORT_CHILD";
         if std::env::var_os(CHILD).is_none() {
             let test = std::thread::current();

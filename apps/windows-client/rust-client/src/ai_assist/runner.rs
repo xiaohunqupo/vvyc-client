@@ -27,8 +27,8 @@ const SYSTEM_PROMPT: &str = r#"你是 PiuLink 内置在用户本机应用中的�
 3. Windows 真实常用路径与命令：
    - 被控端 CLI：& "C:\Program Files\VVRemote\VVRemote Host\vvyc-host-cli.exe" status / doctor / port / repair-desktop
    - 控制端 CLI：piulink status / tunnel / stream-stats / logs
-   - 端口监听检查：netstat -ano | Select-String "48989|48011|48012"
-   - 服务状态检查：Get-Service VVRemoteStream -ErrorAction SilentlyContinue
+   - 端口监听检查：netstat -ano | Select-String "58989|58011|58012"
+   - 服务状态检查：Get-Service vvyc-host -ErrorAction SilentlyContinue
    - 被控端配置：%LOCALAPPDATA%\VVRemote\RustHost\sunshine.conf
 4. 回复中不要暴露源码文件名、行号或内部函数名。
 5. 必须只输出一个合法 JSON 对象（不要加多余解释），字段如下：
@@ -467,10 +467,10 @@ mod tests {
     fn parses_fenced_json_and_validates_command() {
         let raw = r#"```json
 {
-  "reply": "先检查一下本机 48989 端口有没有正常监听。",
+  "reply": "先检查一下本机 58989 端口有没有正常监听。",
   "command": {
     "cmd": "netstat -ano",
-    "explanation": "只读检查 48989 串流端口是否处于监听状态",
+    "explanation": "只读检查 58989 串流端口是否处于监听状态",
     "risk": "read_only"
   },
   "needs_human": false,
@@ -478,7 +478,7 @@ mod tests {
 }
 ```"#;
         let resp = parse_assist_response(raw);
-        assert!(resp.reply.contains("48989"));
+        assert!(resp.reply.contains("58989"));
         let cmd = resp.command.expect("valid command should be preserved");
         assert_eq!(cmd.risk, CommandRisk::ReadOnly);
         assert_eq!(resp.quick_replies.len(), 2);

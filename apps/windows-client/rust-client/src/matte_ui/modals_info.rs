@@ -509,7 +509,9 @@ pub(super) fn is_valid_host_base_port(port: u16) -> bool {
     }
     let p = i32::from(port);
     let derived = [p, p - 5, p + 1, p + 9, p + 10, p + 11, p + 21];
-    !derived.iter().any(|&d| (48011..=48013).contains(&d))
+    !derived
+        .iter()
+        .any(|&d| (48011..=48013).contains(&d) || (58011..=58013).contains(&d))
 }
 
 pub(super) fn resolve_display_modal_settings(

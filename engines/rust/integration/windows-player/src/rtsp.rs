@@ -924,12 +924,12 @@ mod tests {
         let mut writer = FlakyWriter(2, Vec::new());
         write_all_before(
             &mut writer,
-            b"DESCRIBE rtspenc://127.0.0.1:48998 RTSP/1.0",
+            b"DESCRIBE rtspenc://127.0.0.1:58998 RTSP/1.0",
             Instant::now() + Duration::from_secs(2),
             &AtomicBool::new(false),
         )
         .unwrap();
-        assert_eq!(writer.1, b"DESCRIBE rtspenc://127.0.0.1:48998 RTSP/1.0");
+        assert_eq!(writer.1, b"DESCRIBE rtspenc://127.0.0.1:58998 RTSP/1.0");
     }
 
     fn fixture_request<'a>(

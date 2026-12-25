@@ -101,14 +101,14 @@ pub(super) fn render_client_settings_only(mut state: Signal<MatteUiState>) -> El
     let diag_banner_cls = if diag_has_issue { "p-banner is-warning" } else { "p-banner is-success" };
     let diag_banner_icon = if diag_has_issue { IconKind::Shield } else { IconKind::CircleCheck };
     let diag_banner_text = if host_installed && svc_not_installed {
-        format!("异常：未检测到 Windows 串流服务 VVRemoteStream（可能未注册或更新中断），请重新运行安装包修复（端口 {host_port_display}）。")
+        format!("异常：未检测到 Windows 串流服务 vvyc-host（可能未注册或更新中断），请重新运行安装包修复（端口 {host_port_display}）。")
     } else if host_installed && host_service_stopped {
-        format!("异常：Windows 串流服务 VVRemoteStream 当前为「已停止」状态（常见于系统重启或版本更新后未自动拉起），请点击下方「一键启动服务」。")
+        format!("异常：Windows 串流服务 vvyc-host 当前为「已停止」状态（常见于系统重启或版本更新后未自动拉起），请点击下方「一键启动服务」。")
     } else if host_installed && svc_running_port_down {
         if let Some(ref issue) = host_engine_issue {
-            format!("异常：{issue}（服务 VVRemoteStream 运行中），请点击「重启串流服务」或在网络设置中更换端口。")
+            format!("异常：{issue}（服务 vvyc-host 运行中），请点击「重启串流服务」或在网络设置中更换端口。")
         } else {
-            format!("异常：VVRemoteStream 服务虽在运行，但串流引擎未监听本机端口 {host_port_display}（可能启动异常或端口被占用），请点击「重启串流服务」或查看被控端日志。")
+            format!("异常：vvyc-host 服务虽在运行，但串流引擎未监听本机端口 {host_port_display}（可能启动异常或端口被占用），请点击「重启串流服务」或查看被控端日志。")
         }
     } else if vdd_blocking_issue {
         format!(
@@ -128,7 +128,7 @@ pub(super) fn render_client_settings_only(mut state: Signal<MatteUiState>) -> El
     } else if !client_error.is_empty() {
         format!("最近连接异常：{client_error}")
     } else if host_ready {
-        format!("自查正常：VVRemoteStream 服务运行中，端口 {host_port_display} 监听正常，宿主守护已连接。")
+        format!("自查正常：vvyc-host 服务运行中，端口 {host_port_display} 监听正常，宿主守护已连接。")
     } else {
         "客户端状态正常；未检测到本机已安装被控端服务。".to_string()
     };
@@ -158,7 +158,7 @@ pub(super) fn render_client_settings_only(mut state: Signal<MatteUiState>) -> El
     let diag_daemon_text = if !host_installed {
         "不适用"
     } else if host_daemon_connected && host_companion_listening {
-        "已连接（伴随 48011 正常）"
+        "已连接（伴随 58011 正常）"
     } else if host_daemon_connected {
         "已连接（伴随通道待机）"
     } else {
@@ -292,7 +292,7 @@ pub(super) fn render_client_settings_only(mut state: Signal<MatteUiState>) -> El
                                     }
                                     div { class: "p-kv-grid", style: "margin-top: 12px; display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px;",
                                         div { class: "p-note", "被控端安装：{diag_installed_text}" }
-                                        div { class: "p-note", "系统服务 (VVRemoteStream)：{diag_scm_text}" }
+                                        div { class: "p-note", "系统服务 (vvyc-host)：{diag_scm_text}" }
                                         div { class: "p-note", "引擎端口监听：{diag_port_text}" }
                                         div { class: "p-note", "宿主守护 (vvyc-host)：{diag_daemon_text}" }
                                         div { class: "p-note", "显示采集：{diag_display_text}" }

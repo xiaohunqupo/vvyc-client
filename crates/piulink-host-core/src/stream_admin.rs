@@ -1,4 +1,4 @@
-//! Pure-Rust client for `piulink-stream-host` local admin HTTPS API (`127.0.0.1:48990`).
+//! Pure-Rust client for `piulink-stream-host` local admin HTTPS API (`127.0.0.1:58990`).
 //!
 //! Enrolls authorized client certificates (`action: "enroll"`) and arms
 //! launch permits (`action: "arm"`) via `/api/piulink/device-access` using
@@ -17,7 +17,7 @@ use std::time::Duration;
 use subtle::ConstantTimeEq;
 
 const CREDENTIAL_TARGET: &str = crate::product::HOST_CREDENTIAL_TARGET;
-pub const STREAM_ADMIN_PORT: u16 = 48990;
+pub const STREAM_ADMIN_PORT: u16 = 58990;
 
 pub fn der_to_pem_certificate(der: &[u8]) -> String {
     let b64 = base64::engine::general_purpose::STANDARD.encode(der);
@@ -391,7 +391,7 @@ fn post_admin_json(
     Ok(())
 }
 
-/// Enrolls the authorized client certificate into `piulink-stream-host` (`48990`).
+/// Enrolls the authorized client certificate into `piulink-stream-host` (`58990`).
 pub fn enroll_stream_client(
     expected_spki_upper: Option<&str>,
     device_name: &str,
@@ -438,7 +438,7 @@ pub fn arm_stream_launch(
     )
 }
 
-/// Notifies `piulink-stream-host` (`48990`) that display preparation succeeded (`/api/piulink/prepared`).
+/// Notifies `piulink-stream-host` (`58990`) that display preparation succeeded (`/api/piulink/prepared`).
 pub fn notify_stream_prepared(
     expected_spki_upper: Option<&str>,
     request_id: &str,
@@ -465,7 +465,7 @@ pub fn notify_stream_prepared(
     )
 }
 
-/// Aborts a prepared display lease on `piulink-stream-host` (`48990`).
+/// Aborts a prepared display lease on `piulink-stream-host` (`58990`).
 pub fn abort_stream_prepared(
     expected_spki_upper: Option<&str>,
     request_id: &str,
@@ -486,7 +486,7 @@ pub fn abort_stream_prepared(
 }
 
 /// Queries (`desired == None`) or updates (`desired == Some((w, h, fps))`) the live
-/// encoder video mode on `piulink-stream-host` (`48990`) via `/api/piulink/prepared`.
+/// encoder video mode on `piulink-stream-host` (`58990`) via `/api/piulink/prepared`.
 pub fn live_video_mode(
     expected_spki_upper: Option<&str>,
     session_id: &str,
@@ -550,7 +550,7 @@ pub fn live_topology_hold(
     Ok(())
 }
 
-/// Switches the live capture output on `piulink-stream-host` (`48990`).
+/// Switches the live capture output on `piulink-stream-host` (`58990`).
 pub fn live_switch_capture(
     expected_spki_upper: Option<&str>,
     session_id: &str,
@@ -732,7 +732,7 @@ fn get_stream_state_at(
     Ok(parse_stream_host_state(&val))
 }
 
-/// Queries live stream count, capabilities, and display inventory from `piulink-stream-host` (`48990`).
+/// Queries live stream count, capabilities, and display inventory from `piulink-stream-host` (`58990`).
 pub fn get_stream_state(expected_spki_upper: Option<&str>) -> Result<StreamHostState> {
     get_stream_state_on_port(STREAM_ADMIN_PORT, expected_spki_upper)
 }
@@ -791,7 +791,7 @@ fn virtual_display_action_at(
     })
 }
 
-/// Queries managed MttVDD virtual display availability and enabled state via `48990`.
+/// Queries managed MttVDD virtual display availability and enabled state via `58990`.
 pub fn virtual_display_status(expected_spki_upper: Option<&str>) -> Result<VirtualDisplayStatus> {
     let auth_header = auth_header_from_credentials()?;
     virtual_display_action_at(
@@ -802,7 +802,7 @@ pub fn virtual_display_status(expected_spki_upper: Option<&str>) -> Result<Virtu
     )
 }
 
-/// Enables the managed MttVDD virtual display via `48990` `/api/piulink/virtual-display`.
+/// Enables the managed MttVDD virtual display via `58990` `/api/piulink/virtual-display`.
 pub fn virtual_display_enable(
     expected_spki_upper: Option<&str>,
     request_id: &str,
@@ -821,7 +821,7 @@ pub fn virtual_display_enable(
     )
 }
 
-/// Disables the managed MttVDD virtual display via `48990` `/api/piulink/virtual-display`.
+/// Disables the managed MttVDD virtual display via `58990` `/api/piulink/virtual-display`.
 pub fn virtual_display_disable(expected_spki_upper: Option<&str>) -> Result<VirtualDisplayStatus> {
     let auth_header = auth_header_from_credentials()?;
     virtual_display_action_at(
@@ -859,7 +859,7 @@ fn check_live_session_at(
     bail!("Stream admin check-live-session failed with HTTP {status}");
 }
 
-/// Checks whether `(session_id, peer_fp_upper)` owns an active live capture session on `48990`.
+/// Checks whether `(session_id, peer_fp_upper)` owns an active live capture session on `58990`.
 pub fn check_live_session(
     expected_spki_upper: Option<&str>,
     session_id: &str,
@@ -875,7 +875,7 @@ pub fn check_live_session(
     )
 }
 
-/// Registers or updates a display preparation lease on `piulink-stream-host` (`48990`).
+/// Registers or updates a display preparation lease on `piulink-stream-host` (`58990`).
 pub fn prepare_display_lease(
     expected_spki_upper: Option<&str>,
     request_id: &str,

@@ -1,4 +1,4 @@
-//! PiuLink Device Access v1 client (Marker `0x01` over TCP 48011),
+//! PiuLink Device Access v1 client (Marker `0x01` over TCP 58011),
 //! wire-aligned with Windows Client (`apps/windows-client/rust-client/src/stream/access.rs`)
 //! and Android Client (NO 4-digit Sunshine PIN).
 
@@ -111,7 +111,7 @@ fn read_frame<R: Read, T: for<'de> Deserialize<'de>>(r: &mut R) -> Result<T> {
     Ok(serde_json::from_slice(&body)?)
 }
 
-/// Executes the PiuLink Device Access v1 handshake (Marker `0x01`) over TCP 48011.
+/// Executes the PiuLink Device Access v1 handshake (Marker `0x01`) over TCP 58011.
 #[allow(clippy::too_many_arguments)]
 pub fn exchange_device_access(
     host: &str,

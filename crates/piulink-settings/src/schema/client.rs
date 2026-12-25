@@ -6,10 +6,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 
-pub const DEFAULT_HTTP_PORT: u16 = 48989;
-pub const DEFAULT_HTTPS_PORT: u16 = 48984;
-pub const DEFAULT_COMPANION_PORT: u16 = 48011;
-pub const DEFAULT_FILE_TRANSFER_PORT: u16 = 48012;
+pub const DEFAULT_HTTP_PORT: u16 = 58989;
+pub const DEFAULT_HTTPS_PORT: u16 = 58984;
+pub const DEFAULT_COMPANION_PORT: u16 = 58011;
+pub const DEFAULT_FILE_TRANSFER_PORT: u16 = 58012;
 
 pub fn default_rendezvous_servers() -> Vec<String> {
     vec![

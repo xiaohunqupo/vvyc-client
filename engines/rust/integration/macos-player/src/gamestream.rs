@@ -571,7 +571,7 @@ pub fn negotiate_stream_session(cfg: &mut PlayerConfig, timeout: Duration) -> Re
             format!("&piulinkprepared={id}")
         }
         None => {
-            let companion_port = 48011u16;
+            let companion_port = 58011u16;
             let permit = std::env::var("PIULINK_LAUNCH_PERMIT")
                 .ok()
                 .map(|s| s.trim().to_owned())

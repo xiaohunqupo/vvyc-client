@@ -190,7 +190,7 @@ fn cli_integrated_suite_commands_and_invite_service_policy() {
     let plan = HostController::plan_stream_host_launch(
         "piulink-stream-host",
         &root.join("config/sunshine"),
-        48989,
+        58989,
         "PiuLink Linux Test",
     );
     assert!(!plan.args.iter().any(|a| a.contains("retained-test-credential")));

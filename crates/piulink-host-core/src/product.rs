@@ -22,8 +22,20 @@ pub const HOST_EXE: &str = "vvyc-host.exe";
 pub const HOST_CLI: &str = "vvyc-host-cli.exe";
 pub const HOST_SHARE_EXE: &str = "vvyc-share-target.exe";
 pub const HOST_PRODUCT_NAME: &str = "VV远程 Host";
-pub const STREAM_SERVICE: &str = "VVRemoteStream";
+pub const STREAM_SERVICE: &str = "vvyc-host";
 pub const STREAM_SERVICE_DISPLAY: &str = "VV远程 Streaming Service";
+pub const STREAM_HOST_EXE: &str = "vvyc-stream-host.exe";
+pub const STREAM_HOST_EXE_LEGACY: &str = "piulink-stream-host.exe";
+pub const STREAM_SERVICE_EXE: &str = "vvyc-stream-service.exe";
+pub const STREAM_SERVICE_EXE_LEGACY: &str = "piulink-stream-service.exe";
+pub const DXGI_SDR_EXE: &str = "vvyc-dxgi-sdr.exe";
+pub const DXGI_SDR_EXE_LEGACY: &str = "piulink-dxgi-sdr.exe";
+pub const WEB_HOST_EXE: &str = "vvyc-web-host.exe";
+pub const WEB_HOST_EXE_LEGACY: &str = "piulink-web-host.exe";
+pub const DIRECT_EXE: &str = "vvyc-direct.exe";
+pub const DIRECT_EXE_LEGACY: &str = "piulink-direct.exe";
+pub const RESTORE_BUNDLE_EXE: &str = "vvyc-restore-bundle.exe";
+pub const RESTORE_BUNDLE_EXE_LEGACY: &str = "piulink-restore-bundle.exe";
 pub const PIPE_NAME: &str = "VVRemote.Host.LocalAccess.v1";
 pub const PIPE_PATH: &str = r"\\.\pipe\VVRemote.Host.LocalAccess.v1";
 pub const HOST_REGISTRY: &str = r"Software\VVRemote\Host";
@@ -37,6 +49,36 @@ pub const HOST_CREDENTIAL_TARGET: &str = "VVRemote/Host/Sunshine control";
 pub fn client_data_dir() -> Option<std::path::PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .map(|base| std::path::PathBuf::from(base).join(LOCAL_DATA_DIR).join("Client"))
+}
+
+/// Prefer the packaged vvyc filename, then the cargo/legacy filename used by local builds.
+pub fn resolve_existing(
+    dir: &std::path::Path,
+    preferred: &str,
+    legacy: &str,
+) -> std::path::PathBuf {
+    let preferred_path = dir.join(preferred);
+    if preferred_path.is_file() {
+        return preferred_path;
+    }
+    let legacy_path = dir.join(legacy);
+    if legacy_path.is_file() {
+        legacy_path
+    } else {
+        preferred_path
+    }
+}
+
+pub fn stream_host_exe(dir: &std::path::Path) -> std::path::PathBuf {
+    resolve_existing(dir, STREAM_HOST_EXE, STREAM_HOST_EXE_LEGACY)
+}
+
+pub fn direct_exe(dir: &std::path::Path) -> std::path::PathBuf {
+    resolve_existing(dir, DIRECT_EXE, DIRECT_EXE_LEGACY)
+}
+
+pub fn is_stream_host_file_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case(STREAM_HOST_EXE) || name.eq_ignore_ascii_case(STREAM_HOST_EXE_LEGACY)
 }
 
 pub fn host_install_dir() -> Option<std::path::PathBuf> {

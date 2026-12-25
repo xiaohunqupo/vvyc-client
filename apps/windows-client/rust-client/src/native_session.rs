@@ -30,7 +30,7 @@ const TLS_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(25);
 const QUIT_TIMEOUT: Duration = Duration::from_secs(10);
 const XML_LIMIT: usize = 32 * 1024;
-pub(crate) const COMPANION_PORT: u16 = 48011;
+pub(crate) const COMPANION_PORT: u16 = piulink_host_core::config::COMPANION_PORT;
 
 pub(crate) fn probe_port(address: &str, timeout: Duration) -> Result<Duration, String> {
     let endpoint = Endpoint::parse(address)?;
@@ -1039,7 +1039,7 @@ mod tests {
         let https_addr = https_listener.local_addr().unwrap();
         let companion_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let companion_port = companion_listener.local_addr().unwrap().port();
-        assert_ne!(companion_port, 48011);
+        assert_ne!(companion_port, 58011);
 
         let (mut host, server_cfg) = paired_fixture(https_addr, "host-unlock");
         host.status.https_port = Some(https_addr.port());

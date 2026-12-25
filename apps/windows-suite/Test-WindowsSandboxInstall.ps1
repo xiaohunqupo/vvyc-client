@@ -42,7 +42,7 @@ public static class NativeSuiteCheck {
 function Wait-RustService {
     $deadline = (Get-Date).AddSeconds(35)
     do {
-        $service = Get-CimInstance Win32_Service -Filter "Name='VVRemoteStream'"
+        $service = Get-CimInstance Win32_Service -Filter "Name='vvyc-host'"
         if ($service.State -eq 'Running' -and $service.StartMode -eq 'Auto' -and $service.ProcessId) {
             return $service.ProcessId
         }
@@ -115,7 +115,7 @@ try {
     if ($suite.Count -ne 1 -or $suite[0].DisplayVersion -ne $expected) { throw "Expected suite $expected." }
     $report.SuiteVersion = $suite[0].DisplayVersion
     $root = Join-Path $env:ProgramFiles 'VVRemote'
-    foreach ($path in 'VVRemote Host/engine/piulink-stream-host.exe', 'VVRemote Client/vvyc.exe',
+    foreach ($path in 'VVRemote Host/engine/vvyc-stream-host.exe', 'VVRemote Client/vvyc.exe',
         'VVRemote Client/vvyc-stream.exe', 'VVRemote Client/vvyc-cli.exe') {
         if (!(Test-Path -LiteralPath (Join-Path $root $path) -PathType Leaf)) { throw "Missing installed component $path." }
     }
@@ -153,7 +153,7 @@ try {
         throw 'The clean installation deployed a legacy Sunshine executable or service.'
     }
     $report.FirstService = Wait-RustService
-    Restart-Service -Name VVRemoteStream
+    Restart-Service -Name 'vvyc-host'
     $report.RestartedService = Wait-RustService
     if ($report.FirstService -eq $report.RestartedService) { throw 'The service process did not restart.' }
     $hostBinary = Join-Path $root 'VVRemote Host/vvyc-host.exe'

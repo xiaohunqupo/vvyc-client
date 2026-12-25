@@ -23,19 +23,19 @@ fn host_state_xdg_persistence_ports_and_devices() {
     assert_eq!(fp.len(), 64);
     assert_eq!(store.data().configured_http_port(), DEFAULT_HTTP_PORT);
 
-    // Port validation rejects Companion (48011) and File Transfer (48012) collisions
+    // Port validation rejects Companion (58011) and File Transfer (58012) collisions
     assert!(!is_valid_custom_port(80));
-    assert!(!is_valid_custom_port(48011));
-    assert!(!is_valid_custom_port(48010)); // +1 == 48011
-    assert!(!is_valid_custom_port(48002)); // +9 == 48011
-    assert!(!is_valid_custom_port(47990)); // +21 == 48011
+    assert!(!is_valid_custom_port(58011));
+    assert!(!is_valid_custom_port(48010)); // +1 == 58011
+    assert!(!is_valid_custom_port(48002)); // +9 == 58011
+    assert!(!is_valid_custom_port(47990)); // +21 == 58011
     assert!(is_valid_custom_port(49100));
 
     store.set_custom_port(Some(49100)).unwrap();
     assert_eq!(store.data().derived_ports().https, 49095);
     assert_eq!(store.data().derived_ports().admin, 49101);
     assert_eq!(store.data().derived_ports().rtsp, 49121);
-    assert!(store.set_custom_port(Some(48011)).is_err());
+    assert!(store.set_custom_port(Some(58011)).is_err());
 
     let dev_fp = "AB".repeat(32);
     store
@@ -262,11 +262,11 @@ fn sunshine_conf_port_persistence_and_lifecycle_planner() {
     let conf_path = root.join("host.conf");
     let auth_path = root.join("engine-auth");
 
-    std::fs::write(&conf_path, "# comment\nencoder = vaapi\nport = 48989\n").unwrap();
+    std::fs::write(&conf_path, "# comment\nencoder = vaapi\nport = 58989\n").unwrap();
     let ctrl = HostController::new(conf_path.clone(), auth_path);
     let cfg = ctrl.read_config().unwrap();
     assert_eq!(cfg.get("encoder"), Some("vaapi"));
-    assert_eq!(cfg.configured_port(), 48989);
+    assert_eq!(cfg.configured_port(), 58989);
 
     let updated = ctrl.persist_port(Some(49200)).unwrap();
     assert_eq!(updated, 49200);
@@ -331,7 +331,7 @@ fn sanitization_and_ssh_dedup_and_comment_preservation() {
 
     // HostEngineConfig preserves comments & rejects newline injection
     let conf_path = root.join("host.conf");
-    std::fs::write(&conf_path, "# keep this comment\nencoder = vaapi\nport = 48989\n").unwrap();
+    std::fs::write(&conf_path, "# keep this comment\nencoder = vaapi\nport = 58989\n").unwrap();
     let ctrl = HostController::new(conf_path.clone(), root.join("engine-auth"));
     ctrl.persist_port(Some(49300)).unwrap();
     let rendered = std::fs::read_to_string(&conf_path).unwrap();

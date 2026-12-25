@@ -860,8 +860,8 @@ function renderRendezvousServersFields() {\n\
             "body = group('打洞服务器（支持多个，每行一个，并发优先取最快）', renderRendezvousServersFields()) +\n      group('画面与码率',",
         ),
         (
-            "hostPortCustom=!!next.hostSettings?.customPortEnabled; hostPortDraft=String(next.hostSettings?.customPort||next.defaultPort||48989); }",
-            "hostPortCustom=!!next.hostSettings?.customPortEnabled; hostPortDraft=String(next.hostSettings?.customPort||next.defaultPort||48989); rendezvousDraft=(next.rendezvousServers||[]).join('\\n'); rendezvousDraftDirty=false; }",
+            "hostPortCustom=!!next.hostSettings?.customPortEnabled; hostPortDraft=String(next.hostSettings?.customPort||next.defaultPort||58989); }",
+            "hostPortCustom=!!next.hostSettings?.customPortEnabled; hostPortDraft=String(next.hostSettings?.customPort||next.defaultPort||58989); rendezvousDraft=(next.rendezvousServers||[]).join('\\n'); rendezvousDraftDirty=false; }",
         ),
         (
             "if(action==='save-custom-port') { msg(action,{enabled:customPortEnabled,port:customPortDraft});return; }",

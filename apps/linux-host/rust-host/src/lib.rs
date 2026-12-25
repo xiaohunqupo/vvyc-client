@@ -3,7 +3,7 @@
 //! Replaces the legacy .NET `PiuLink.Host.Linux` daemon and CLI with a single
 //! dependency-free Rust binary supporting X11, Wayland/Niri, PipeWire/PulseAudio,
 //! loginctl auto-unlock, OpenSSH approval, Sunshine/piulink-stream-host control,
-//! and the TCP 48011 Companion server.
+//! and the TCP 58011 Companion server.
 
 pub mod auto_unlock;
 pub mod companion;

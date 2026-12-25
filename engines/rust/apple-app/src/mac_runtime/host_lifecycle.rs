@@ -37,8 +37,8 @@ impl MacRuntime {
 
         let port = read_host_port(&host_profile_dir());
         state.host_settings.port = port;
-        state.host_settings.custom_port_enabled = port != 48989;
-        state.host_settings.custom_port = (port != 48989).then_some(port);
+        state.host_settings.custom_port_enabled = port != 58989;
+        state.host_settings.custom_port = (port != 58989).then_some(port);
         state.host_settings.audio_sink = read_host_audio_sink(&host_profile_dir());
         state.host_settings.super_screen_isolate =
             read_host_super_screen_isolate(&host_profile_dir());

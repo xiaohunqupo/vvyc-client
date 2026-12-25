@@ -25,10 +25,10 @@ fn run_self_test() -> Result<(), String> {
             return Err("pl_apple_app_create returned null".into());
         }
         for payload in [
-            r#"{"action":"save-new","name":"Pure Rust Mac","address":"fd00::1","port":"48989"}"#,
+            r#"{"action":"save-new","name":"Pure Rust Mac","address":"fd00::1","port":"58989"}"#,
             r#"{"action":"ssh"}"#,
             r#"{"action":"live-apply-mode","mode":"2560X1440@120"}"#,
-            r#"{"action":"host-save-port","port":48989}"#,
+            r#"{"action":"host-save-port","port":58989}"#,
             r#"{"action":"wake"}"#,
         ] {
             let c_in = CString::new(payload).unwrap();
@@ -48,7 +48,7 @@ fn run_self_test() -> Result<(), String> {
         let state_str = CStr::from_ptr(state_ptr).to_str().unwrap().to_owned();
         pl_apple_app_free_string(state_ptr);
         pl_apple_app_destroy(app);
-        if !state_str.contains("[fd00::1]:48989") {
+        if !state_str.contains("[fd00::1]:58989") {
             return Err("state missing normalized IPv6 device".into());
         }
     }

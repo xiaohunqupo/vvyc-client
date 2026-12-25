@@ -573,7 +573,7 @@ mod tests {
                     }
                     2 => {
                         assert!(is_reconnect);
-                        Err("transient auth error on 48011".into())
+                        Err("transient auth error on 58011".into())
                     }
                     3 => {
                         assert!(is_reconnect);

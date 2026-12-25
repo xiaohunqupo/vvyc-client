@@ -171,7 +171,7 @@ pub(super) fn render_host_settings_body(mut state: Signal<MatteUiState>) -> Elem
                                         "锁屏自动唤醒与解锁通道"
                                         small {
                                             if host.ready && host.companion_listening {
-                                                "伴随通道 (48011) 已监听 · 支持控制端携带凭据自动解锁锁屏会话"
+                                                "伴随通道 (58011) 已监听 · 支持控制端携带凭据自动解锁锁屏会话"
                                             } else {
                                                 "伴随通道未监听 · 请先启动本机被控服务以支持远程锁屏解锁"
                                             }

@@ -683,10 +683,10 @@ mod tests {
 
     #[test]
     fn video_udp_port_tracks_first_configured_port() {
-        assert!(is_video_udp_port(&[48998, 48999, 49000, 49010], 48998));
-        assert!(!is_video_udp_port(&[48998, 48999, 49000, 49010], 48999));
+        assert!(is_video_udp_port(&[58998, 58999, 59000, 59010], 58998));
+        assert!(!is_video_udp_port(&[58998, 58999, 59000, 59010], 58999));
         assert!(is_video_udp_port(&[52000, 52001, 52002, 52012], 52000));
-        assert!(!is_video_udp_port(&[52000, 52001, 52002, 52012], 48998));
-        assert!(!is_video_udp_port(&[], 48998));
+        assert!(!is_video_udp_port(&[52000, 52001, 52002, 52012], 58998));
+        assert!(!is_video_udp_port(&[], 58998));
     }
 }

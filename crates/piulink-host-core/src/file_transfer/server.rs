@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-/// Pure-Rust mTLS File Transfer server (port 48012), matching C# `FileTransferServer.cs`.
+/// Pure-Rust mTLS File Transfer server (port 58012), matching C# `FileTransferServer.cs`.
 pub struct FileTransferTlsServer {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,

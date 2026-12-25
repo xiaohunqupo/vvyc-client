@@ -1,4 +1,4 @@
-//! Pure-Rust PiuLink encrypted file transfer client (`PIULINK1` over mTLS port 48012).
+//! Pure-Rust PiuLink encrypted file transfer client (`PIULINK1` over mTLS port 58012).
 //! Replaces Java `FileTransferClient` pairing + TLS file streaming.
 
 use std::fs::File;

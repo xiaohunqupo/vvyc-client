@@ -286,6 +286,7 @@ impl HostRuntimeState {
             self.cached_vdev.vdd_installed,
         );
 
+        let _ = self.config.migrate_conflicting_default_port();
         let host_port = self.config.get_configured_http_port();
         let (stream_service_running, stream_service_state, stream_port_listening, stream_engine_issue) =
             if self.allow_shell_launch {
@@ -301,7 +302,7 @@ impl HostRuntimeState {
                         && !probe.verified
                         && !probe.worker_process_running
                     {
-                        Some("串流引擎进程 piulink-stream-host.exe 未启动".to_string())
+                        Some("串流引擎进程 vvyc-stream-host.exe 未启动".to_string())
                     } else {
                         None
                     }
@@ -310,6 +311,9 @@ impl HostRuntimeState {
                     let running = snap.state == crate::service_control::ServiceRunState::Running;
                     let label = format!("{:?}", snap.state);
                     (running, Some(label), probe.verified, issue)
+                } else if probe.verified {
+                    // Portable Host has no Windows service; a verified local engine is enough.
+                    (true, Some("Running".to_string()), true, issue)
                 } else {
                     (false, Some("NotInstalled".to_string()), probe.verified, issue)
                 }

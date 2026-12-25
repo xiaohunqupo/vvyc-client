@@ -1150,7 +1150,7 @@ fn run() -> Result<()> {
             })?;
             if !is_valid_custom_port(port) {
                 bail!(
-                    "Port must be between {MIN_CUSTOM_PORT} and {MAX_CUSTOM_PORT} without overlapping PiuLink service ports (48011/48012)."
+                    "Port must be between {MIN_CUSTOM_PORT} and {MAX_CUSTOM_PORT} without overlapping PiuLink service ports (58011/58012)."
                 );
             }
             store.set_custom_port(Some(port))?;

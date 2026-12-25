@@ -316,7 +316,7 @@ pub fn save_custom_shortcuts_json(raw: &Value) -> Result<(), String> {
 pub fn read_host_port(profile: &Path) -> u16 {
     let path = profile.join("host.conf");
     let Ok(contents) = fs::read_to_string(path) else {
-        return 48989;
+        return 58989;
     };
     for line in contents.lines() {
         let trimmed = line.trim_start_matches('\u{feff}').trim();
@@ -330,7 +330,7 @@ pub fn read_host_port(profile: &Path) -> u16 {
             }
         }
     }
-    48989
+    58989
 }
 
 pub fn write_host_port(profile: &Path, port: Option<u16>) -> Result<(), String> {

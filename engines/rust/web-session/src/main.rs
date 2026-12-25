@@ -385,7 +385,7 @@ async fn serve_peer(
     let stun_addr = format!("stun:{host}:3478");
 
     let mut settings = SettingEngine::default();
-    let ephemeral = EphemeralUDP::new(52620, 52635).map_err(|e| e.to_string())?;
+    let ephemeral = EphemeralUDP::new(62620, 62635).map_err(|e| e.to_string())?;
     settings.set_udp_network(UDPNetwork::Ephemeral(ephemeral));
 
     let api = if !suffix.is_empty() {

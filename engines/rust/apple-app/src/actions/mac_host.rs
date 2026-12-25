@@ -73,15 +73,15 @@ impl AppleAppController {
                     }
                     if let Err(err) = crate::mac_runtime::write_host_port(
                         &crate::mac_runtime::host_profile_dir(),
-                        (p != 48989).then_some(p),
+                        (p != 58989).then_some(p),
                     ) {
                         self.state.form_error = Some(err.clone());
                         return Some(DispatchResult::err(action, err));
                     }
                 }
                 self.state.host_settings.port = p;
-                self.state.host_settings.custom_port_enabled = p != 48989;
-                self.state.host_settings.custom_port = (p != 48989).then_some(p);
+                self.state.host_settings.custom_port_enabled = p != 58989;
+                self.state.host_settings.custom_port = (p != 58989).then_some(p);
                 #[cfg(target_os = "macos")]
                 if self.mac_rt.is_some() {
                     let local_ips = crate::mac_runtime::local_rfc1918_ipv4s();

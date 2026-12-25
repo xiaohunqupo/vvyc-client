@@ -10,7 +10,7 @@ use std::{
 
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-pub const DEFAULT_COMPANION_PORT: u16 = 48011;
+pub const DEFAULT_COMPANION_PORT: u16 = 58011;
 
 pub(super) struct DeadlineStream {
     sock: TcpStream,

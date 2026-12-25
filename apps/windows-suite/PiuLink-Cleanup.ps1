@@ -11,7 +11,8 @@ function Get-RoleRoot($role) {
 $hostRoot = Get-RoleRoot 'Host'
 $clientRoot = Get-RoleRoot 'Client'
 $serviceFiles = @{
-    VVRemoteStream = @("$hostRoot\engine\piulink-stream-service.exe")
+    'vvyc-host' = @("$hostRoot\engine\vvyc-stream-service.exe", "$hostRoot\engine\piulink-stream-service.exe")
+    'VVRemoteStream' = @("$hostRoot\engine\vvyc-stream-service.exe", "$hostRoot\engine\piulink-stream-service.exe")
     SunshineService = @("$hostRoot\engine\tools\PiuLink.Engine.Service.exe","$hostRoot\engine\tools\sunshinesvc.exe")
 }
 $keys = @('HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')
@@ -24,9 +25,11 @@ function Get-OwnedService([string]$Name) {
     }
 }
 function Assert-HostServiceOwnership {
-    $modern = Get-CimInstance Win32_Service -Filter "Name='VVRemoteStream'"
-    if ($modern -and !(Get-OwnedService 'VVRemoteStream')) {
-        throw 'VVRemoteStream 指向其他安装位置，已停止清理。'
+    foreach ($serviceName in 'vvyc-host', 'VVRemoteStream') {
+        $modern = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
+        if ($modern -and !(Get-OwnedService $serviceName)) {
+            throw "$serviceName 指向其他安装位置，已停止清理。"
+        }
     }
     $legacy = Get-CimInstance Win32_Service -Filter "Name='SunshineService'"
     if (!$legacy -or (Get-OwnedService 'SunshineService')) { return }
@@ -36,7 +39,7 @@ function Assert-HostServiceOwnership {
         if ($item.InstallProperty('ProductName') -ne 'VVRemote Host' -or
             $item.InstallProperty('Publisher') -ne 'VVRemote') { continue }
         $component = $installer.ComponentPath($item.ProductCode(),'{70328456-B18A-437E-F5C7-82406E013D79}')
-        if ($component -ne $serviceFiles.VVRemoteStream[0]) {
+        if ($component -ne $serviceFiles['vvyc-host'][0]) {
             throw '旧版 Host 与其他 SunshineService 共存，请先修复 Host 安装记录。'
         }
     }
@@ -224,7 +227,7 @@ function Get-Inventory {
     [pscustomobject]@{ Suite = @(Get-Suite).Count; Processes = @(Get-OwnedProcesses).Count
         Service = [bool](Get-OwnedService); Startup = [bool](Get-Startup)
         ReceiverFirewallRules = @(& $receiverFirewallRules -Root $clientRoot).Count
-        EngineProgram = [bool]@('piulink-stream-host.exe','PiuLink.Engine.exe' | Where-Object { Test-Path -LiteralPath (Join-Path "$hostRoot\engine" $_) })
+        EngineProgram = [bool]@('vvyc-stream-host.exe','PiuLink.Engine.exe' | Where-Object { Test-Path -LiteralPath (Join-Path "$hostRoot\engine" $_) })
         HostProgram = Test-Path -LiteralPath "$hostRoot\vvyc-host.exe"
         ClientProgram = [bool]@('vvyc.exe','vvyc-stream.exe','PiuLink.Client.exe' |
             Where-Object { Test-Path -LiteralPath (Join-Path $clientRoot $_) }) }

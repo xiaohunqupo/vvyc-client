@@ -264,8 +264,8 @@ pub unsafe extern "C" fn pl_apple_video_timeline_submit(
 
 pub const MIN_HOST_HTTP_PORT: u16 = 1029;
 pub const MAX_HOST_HTTP_PORT: u16 = 65514;
-const COMPANION_PORT: u16 = 48011;
-const PRIVATE_COMPANION_PORT: u16 = 48013;
+const COMPANION_PORT: u16 = 58011;
+const PRIVATE_COMPANION_PORT: u16 = 58013;
 
 pub fn host_port_valid(port: u16) -> bool {
     if !(MIN_HOST_HTTP_PORT..=MAX_HOST_HTTP_PORT).contains(&port) {
@@ -650,19 +650,19 @@ mod tests {
             assert!(!host_port_valid(p));
         }
         assert!(host_port_valid(1029));
-        assert!(host_port_valid(48989));
-        assert!(!host_port_valid(48011));
+        assert!(host_port_valid(58989));
+        assert!(!host_port_valid(58011));
         assert!(!host_port_valid(65515));
 
-        assert_eq!(format_manual_address("fd00::1", "49000"), "[fd00::1]:49000");
-        assert_eq!(format_manual_address("[fd00::1]", "49000"), "[fd00::1]:49000");
-        assert_eq!(format_manual_address("192.168.1.10", "49000"), "192.168.1.10:49000");
+        assert_eq!(format_manual_address("fd00::1", "59000"), "[fd00::1]:59000");
+        assert_eq!(format_manual_address("[fd00::1]", "59000"), "[fd00::1]:59000");
+        assert_eq!(format_manual_address("192.168.1.10", "59000"), "192.168.1.10:59000");
 
         assert_eq!(format_ssh_url("fd00::1").as_deref(), Some("ssh://[fd00::1]"));
-        assert_eq!(format_ssh_url("[fd00::1]:48989").as_deref(), Some("ssh://[fd00::1]"));
+        assert_eq!(format_ssh_url("[fd00::1]:58989").as_deref(), Some("ssh://[fd00::1]"));
         assert_eq!(format_ssh_url("fe80::1%5").as_deref(), Some("ssh://[fe80::1]"));
         assert_eq!(format_ssh_url("192.168.1.50").as_deref(), Some("ssh://192.168.1.50"));
-        assert_eq!(format_ssh_url("192.168.1.50:48989").as_deref(), Some("ssh://192.168.1.50"));
+        assert_eq!(format_ssh_url("192.168.1.50:58989").as_deref(), Some("ssh://192.168.1.50"));
         assert!(format_ssh_url("https://atipiu.org/piulink/join#abc").is_none());
         assert!(format_ssh_url("127.0.0.1").is_none());
         assert!(format_ssh_url("::1").is_none());
@@ -683,8 +683,8 @@ mod tests {
         assert!(valid_qr_invite_url_prefix("HTTPS://atipiu.org:8443/piulink/join"));
         assert!(!valid_qr_invite_url_prefix("https://user@evil.example/piulink/join"));
 
-        assert!(route_recovery_candidate_allowed("192.168.1.10", 48989, "192.168.1.42", 48989));
-        assert!(!route_recovery_candidate_allowed("192.168.1.10", 48989, "192.168.1.10", 48989));
+        assert!(route_recovery_candidate_allowed("192.168.1.10", 58989, "192.168.1.42", 58989));
+        assert!(!route_recovery_candidate_allowed("192.168.1.10", 58989, "192.168.1.10", 58989));
     }
 
     #[test]

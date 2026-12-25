@@ -219,12 +219,12 @@ fn http_header_parser_rejects_transfer_encoding_and_bad_content_length() {
 
 #[test]
 fn configured_port_validates_collisions_handles_bom_and_uses_last_wins() {
-    for valid in [48989, 47989, 1024, 65514] {
+    for valid in [58989, 47989, 1024, 65514] {
         assert!(is_valid_configured_port(valid), "expected valid port {valid}");
     }
     for invalid in [
-        0, 1023, 65515, 47990, 47992, 48000, 48001, 48003, 48004, 48010, 48011, 48012,
-        48013, 48016, 48018,
+        0, 1023, 65515, 47990, 47992, 48000, 48001, 48003, 48004, 48010, 58011, 58012,
+        58013, 48016, 48018,
     ] {
         assert!(
             !is_valid_configured_port(invalid),
@@ -236,18 +236,18 @@ fn configured_port_validates_collisions_handles_bom_and_uses_last_wins() {
     assert_eq!(parse_configured_port("\u{feff}port = 49100\n"), Some(49100));
 
     // Last-wins across multiple valid entries while skipping comments, invalid, and colliding lines.
-    let conf = "\u{feff}# comment\nport = 47989\n; ignored\nport = 48011\nport = bogus\nport = 49200\nport = 47990\nport = 48016\n";
+    let conf = "\u{feff}# comment\nport = 47989\n; ignored\nport = 58011\nport = bogus\nport = 49200\nport = 47990\nport = 48016\n";
     assert_eq!(parse_configured_port(conf), Some(49200));
 
     // Only colliding/invalid ports yields None.
-    assert_eq!(parse_configured_port("port = 48011\nport = 48018\n"), None);
+    assert_eq!(parse_configured_port("port = 58011\nport = 48018\n"), None);
 
     // Migrating legacy port 47989 preserves all other settings and comments.
     let migrated = rewrite_host_conf_port_text(
         "\u{feff}# user comment\ncapture = wgc\nport = 47989\nmin_threads = 2\n",
-        48989,
+        58989,
     );
-    assert_eq!(parse_configured_port(&migrated), Some(48989));
+    assert_eq!(parse_configured_port(&migrated), Some(58989));
     assert!(migrated.contains("# user comment"));
     assert!(migrated.contains("capture = wgc"));
     assert!(migrated.contains("min_threads = 2"));

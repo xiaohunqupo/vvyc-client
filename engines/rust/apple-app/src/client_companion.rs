@@ -265,9 +265,9 @@ pub struct ParsedClientInvite {
     pub local_hints: Vec<(String, u16)>,
 }
 
-const DEFAULT_GAMESTREAM_HTTP_PORT: u16 = 48989;
-const TUNNEL_TCP_PORTS: [u16; 5] = [48984, 48989, 49010, 48011, 48012];
-const TUNNEL_UDP_PORTS: [u16; 4] = [48998, 48999, 49000, 49010];
+const DEFAULT_GAMESTREAM_HTTP_PORT: u16 = 58989;
+const TUNNEL_TCP_PORTS: [u16; 5] = [58984, 58989, 59010, 58011, 58012];
+const TUNNEL_UDP_PORTS: [u16; 4] = [58998, 58999, 59000, 59010];
 
 fn parse_local_invite_hint(hint: &str) -> Result<(String, u16), String> {
     if hint.is_empty() || hint.contains('%') {
@@ -2198,7 +2198,7 @@ mod tests {
         assert!(parsed2.local_hints.is_empty());
 
         let five_part = format!(
-            "https://atipiu.org:8443/piulink/join#{room}.{id}.{key}.{sec}.192.168.1.4~100.64.2.9:49010~[fd00::7]:49010"
+            "https://atipiu.org:8443/piulink/join#{room}.{id}.{key}.{sec}.192.168.1.4~100.64.2.9:59010~[fd00::7]:59010"
         );
         let parsed5 = parse_client_invite_url(&five_part).unwrap();
         assert_eq!(parsed5.host_key.as_deref(), Some(key.as_str()));
@@ -2209,15 +2209,15 @@ mod tests {
         assert_eq!(
             parsed5.local_hints,
             vec![
-                ("192.168.1.4".into(), 48989),
-                ("100.64.2.9".into(), 49010),
-                ("fd00::7".into(), 49010),
+                ("192.168.1.4".into(), 58989),
+                ("100.64.2.9".into(), 59010),
+                ("fd00::7".into(), 59010),
             ]
         );
 
         assert!(parse_client_invite_url(&two_part.replace("https://", "http://")).is_err());
         assert!(parse_client_invite_url(&five_part.replace("192.168.1.4", "8.8.8.8")).is_err());
-        assert!(parse_client_invite_url(&five_part.replace(":49010", ":80")).is_err());
+        assert!(parse_client_invite_url(&five_part.replace(":59010", ":80")).is_err());
     }
 
     #[test]

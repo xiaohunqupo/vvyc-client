@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-pub const DEFAULT_HTTP_PORT: u16 = 48989;
+pub const DEFAULT_HTTP_PORT: u16 = 58989;
 pub const MIN_CUSTOM_PORT: u16 = 1024;
 pub const MAX_CUSTOM_PORT: u16 = 65514;
-pub const COMPANION_PORT: u16 = 48011;
-pub const FILE_TRANSFER_PORT: u16 = 48012;
+pub const COMPANION_PORT: u16 = 58011;
+pub const FILE_TRANSFER_PORT: u16 = 58012;
 pub const DEFAULT_SSH_PORT: u16 = 22;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,8 +49,8 @@ impl DerivedPorts {
 }
 
 /// Validates a custom HTTP port against the Linux Host port range (`1024..=65514`)
-/// and ensures none of the Sunshine/stream derived ports collide with Companion (48011)
-/// or File Transfer (48012).
+/// and ensures none of the Sunshine/stream derived ports collide with Companion (58011)
+/// or File Transfer (58012).
 pub fn is_valid_custom_port(port: u16) -> bool {
     if !(MIN_CUSTOM_PORT..=MAX_CUSTOM_PORT).contains(&port) {
         return false;
@@ -571,8 +571,8 @@ pub fn compute_cert_sha256_fingerprint(cert_der: &[u8]) -> String {
 /// its canonical SPKI SHA-256 fingerprint.
 ///
 /// Using RSA-2048 ensures the same identity can be shared across:
-/// - TCP `48011` Companion/Device Access TLS + Marker `0x02` fingerprint
-/// - TCP `48984` `piulink-stream-host` (`sunshine_dir/host.pem` / `host-key.pem`)
+/// - TCP `58011` Companion/Device Access TLS + Marker `0x02` fingerprint
+/// - TCP `58984` `piulink-stream-host` (`sunshine_dir/host.pem` / `host-key.pem`)
 /// - P2P Direct Invite offer unwrapping (`RsaPrivateKey`) and `hostKey`
 pub fn generate_host_tls_identity() -> Result<HostTlsIdentity> {
     use rsa::pkcs8::{EncodePrivateKey, LineEnding};
@@ -647,8 +647,8 @@ pub fn try_load_host_tls_identity(cert_path: &Path, key_path: &Path) -> Result<H
 
 /// Loads the persisted self-signed Host X.509 cert + private key from `paths`,
 /// preferring `paths.stream_host_cert_file()` (`sunshine_dir/host.pem`) /
-/// `paths.stream_host_key_file()` (`sunshine_dir/host-key.pem`) so TCP 48011,
-/// TCP 48984 (`piulink-stream-host`), and Direct Invite always share one identity.
+/// `paths.stream_host_key_file()` (`sunshine_dir/host-key.pem`) so TCP 58011,
+/// TCP 58984 (`piulink-stream-host`), and Direct Invite always share one identity.
 ///
 /// If missing or invalid, generates a fresh RSA-2048 identity and atomically
 /// persists it (`0600` on Unix) to `sunshine_dir/host.pem` + `host-key.pem`

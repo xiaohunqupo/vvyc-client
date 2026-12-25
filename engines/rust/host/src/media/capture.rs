@@ -476,7 +476,7 @@ impl Capture {
                 matches!(m.encoder, Backend::Nvenc | Backend::AmdVce),
                 "native capture requires NVENC or AMF"
             );
-            let helper = executable.with_file_name("piulink-dxgi-sdr.exe");
+            let helper = crate::product::dxgi_sdr_beside(&executable);
             let shared = if let EncoderInput::Shared(registry) = input {
                 let output = crate::shared_capture::Output { method, index: *index, monitor: *monitor };
                 let start_limit = Instant::now() + CAPTURE_START_TIMEOUT;

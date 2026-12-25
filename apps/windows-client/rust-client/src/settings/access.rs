@@ -58,13 +58,23 @@ impl Target {
     fn from_host_dir(host_dir: PathBuf) -> Self {
         Self {
             host_exe: host_dir.join("vvyc-host.exe"),
-            engine_exe: host_dir.join("engine").join("piulink-stream-host.exe"),
+            engine_exe: piulink_host_core::product::stream_host_exe(&host_dir.join("engine")),
         }
     }
 
     pub fn beside(executable: &Path) -> Option<Self> {
-        let sibling = executable
-            .parent()
+        let client_dir = executable.parent();
+        if let Some(dir) = client_dir {
+            let portable = Self::from_host_dir(dir.to_path_buf());
+            if portable.is_installed() {
+                return Some(portable);
+            }
+            let nested = Self::from_host_dir(dir.join("VVRemote Host"));
+            if nested.is_installed() {
+                return Some(nested);
+            }
+        }
+        let sibling = client_dir
             .and_then(Path::parent)
             .map(|root| Self::from_host_dir(root.join("VVRemote Host")));
         if sibling.as_ref().is_some_and(Self::is_installed) {
@@ -915,6 +925,18 @@ mod tests {
     }
 
     #[test]
+    fn beside_finds_a_portable_host_next_to_the_client() {
+        let root = std::env::temp_dir().join(format!("vvyc-host-portable-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let host = root.join("vvyc-host.exe");
+        std::fs::write(&host, b"host").unwrap();
+        let target = Target::beside(&root.join("vvyc.exe")).unwrap();
+        assert!(target.is_installed());
+        assert!(same_path(target.host_exe(), &host));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn accepts_the_hosts_language_catalog_and_checks_selection_codes() {
         let result = decode(
             br#"{"version":1,"state":{"ready":false,"enabled":false,"languages":{"selected":"en-US","options":[{"code":"system","displayName":"System"},{"code":"en-US","displayName":"English"}]}}}"#,
@@ -1177,14 +1199,14 @@ mod tests {
 
         let port_custom: serde_json::Value = serde_json::from_slice(
             &encode(&Command::SetHostPort {
-                port: Some(48999),
+                port: Some(58999),
                 password: pwd.clone(),
             })
             .unwrap(),
         )
         .unwrap();
         assert_eq!(port_custom["command"], "setHostPort");
-        assert_eq!(port_custom["hostPort"], 48999);
+        assert_eq!(port_custom["hostPort"], 58999);
 
         let port_default: serde_json::Value = serde_json::from_slice(
             &encode(&Command::SetHostPort {

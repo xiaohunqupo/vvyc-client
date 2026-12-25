@@ -624,9 +624,9 @@ async fn punch_v3_quic_and_raw_end_to_end_over_sym_hard() {
 
     let (sender, _) = raw::pair(&secret, id, Role::Source, &raw::DEFAULT_PORTS, Arc::new(raw::Counters::default()));
     let (_, mut receiver) = raw::pair(&secret, id, Role::Host, &raw::DEFAULT_PORTS, Arc::new(raw::Counters::default()));
-    let frames = sender.encode(48998, b"video-frame").unwrap();
+    let frames = sender.encode(58998, b"video-frame").unwrap();
     let decoded = receiver.decode(&frames[0]);
-    assert_eq!(decoded, Some((48998, b"video-frame".to_vec())));
+    assert_eq!(decoded, Some((58998, b"video-frame".to_vec())));
     let _: Stats = raw::Counters::default().snapshot(0);
 
     s_r.abort();

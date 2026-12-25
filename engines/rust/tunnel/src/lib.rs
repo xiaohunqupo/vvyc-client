@@ -39,11 +39,11 @@ use tokio::sync::{mpsc as asynchronous, oneshot};
 use webrtc_util::Conn;
 use zeroize::{Zeroize, Zeroizing};
 
-pub const FILE_TRANSFER_PORT: u16 = 48012;
-pub const DESKTOP_FILE_RECEIVE_PORT: u16 = 48013;
-const COMPANION_PORT: u16 = 48011;
-pub const DEFAULT_TCP_PORTS: [u16; 4] = [48984, 48989, 49010, 48011];
-pub const DEFAULT_UDP_PORTS: [u16; 4] = [48998, 48999, 49000, 49010];
+pub const FILE_TRANSFER_PORT: u16 = 58012;
+pub const DESKTOP_FILE_RECEIVE_PORT: u16 = 58013;
+const COMPANION_PORT: u16 = 58011;
+pub const DEFAULT_TCP_PORTS: [u16; 4] = [58984, 58989, 59010, 58011];
+pub const DEFAULT_UDP_PORTS: [u16; 4] = [58998, 58999, 59000, 59010];
 
 const QUIC_QUEUE: usize = 512;
 const MEDIA_IN_QUEUE: usize = 2048;
@@ -325,7 +325,7 @@ impl Config {
             && (self.role != Role::Source || !self.tcp_ports.contains(&FILE_TRANSFER_PORT))
         {
             return Err(
-                "ephemeral file forwarding requires virtual TCP port 48012 on the source".into(),
+                "ephemeral file forwarding requires virtual TCP port 58012 on the source".into(),
             );
         }
         if (self.private_companion || self.private_file_transfer_port != 0)
@@ -338,7 +338,7 @@ impl Config {
                 || self.tcp_ports.contains(&DESKTOP_FILE_RECEIVE_PORT))
         {
             return Err(
-                "private companion forwarding requires virtual TCP port 48011 and excludes 48013"
+                "private companion forwarding requires virtual TCP port 58011 and excludes 58013"
                     .into(),
             );
         }
@@ -350,7 +350,7 @@ impl Config {
                 || self.tcp_ports.contains(&file_port)
                 || DEFAULT_TCP_PORTS.contains(&file_port))
         {
-            return Err("private file forwarding requires virtual TCP port 48012 and a distinct local endpoint".into());
+            return Err("private file forwarding requires virtual TCP port 58012 and a distinct local endpoint".into());
         }
         let base = service_base(&self.lease.service_base, self.allow_loopback_test)?;
         Ok((base, secret))

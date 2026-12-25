@@ -114,7 +114,7 @@ impl DesktopSource {
         ];
         let mut worker = DesktopWorker(
             spawn_dxgi_sdr_helper(
-                &executable.with_file_name("piulink-dxgi-sdr.exe"),
+                &crate::product::dxgi_sdr_beside(&executable),
                 &args,
                 &env,
                 secure_desktop,

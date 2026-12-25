@@ -1,4 +1,4 @@
-//! Display Companion & Device Access TCP server (port 48011).
+//! Display Companion & Device Access TCP server (port 58011).
 //!
 //! Protocol markers:
 //! - `0x02`: Returns the 64-byte uppercase ASCII SHA-256 host fingerprint

@@ -698,7 +698,7 @@ fn file_transfer_pair_response_includes_transport_and_client_fields() {
             "deviceId": "windows-0123456789abcdef",
             "deviceName": "Test Desktop",
             "transport": "tls-v2",
-            "receiverPort": 48013
+            "receiverPort": 58013
         })),
     );
     assert_eq!(st, 200);
@@ -707,7 +707,7 @@ fn file_transfer_pair_response_includes_transport_and_client_fields() {
     assert_eq!(resp["protocol"], "tls-v2");
     assert_eq!(resp["tls"], true);
     assert_eq!(resp["port"], crate::config::FILE_TRANSFER_PORT);
-    assert_eq!(resp["receiverPort"], 48013);
+    assert_eq!(resp["receiverPort"], 58013);
     assert_eq!(resp["directoryV1"], true);
     assert_eq!(resp["paired"], true);
     assert_eq!(
@@ -717,7 +717,7 @@ fn file_transfer_pair_response_includes_transport_and_client_fields() {
     let token = resp["token"].as_str().expect("token string");
     assert!((32..=128).contains(&token.len()));
 
-    // Send-only pair omitting receiverPort must preserve previously registered 48013.
+    // Send-only pair omitting receiverPort must preserve previously registered 58013.
     let (st2, resp2) = send_mtls_http(
         server.local_addr(),
         &client_id,
@@ -732,12 +732,12 @@ fn file_transfer_pair_response_includes_transport_and_client_fields() {
     assert_eq!(st2, 200);
     assert_eq!(resp2["status"], "ready");
     assert_eq!(resp2["directoryV1"], true);
-    assert_eq!(resp2["receiverPort"], 48013);
+    assert_eq!(resp2["receiverPort"], 58013);
     let peers = FileTransferManager::new(dir.join("file-transfer.json"), dir.join("staging"))
         .list_peers()
         .unwrap();
     assert_eq!(peers.len(), 1);
-    assert_eq!(peers[0].port, 48013);
+    assert_eq!(peers[0].port, 58013);
 
     server.stop();
 
@@ -769,7 +769,7 @@ fn file_transfer_pair_response_includes_transport_and_client_fields() {
             "deviceId": "windows-0123456789abcdef",
             "deviceName": "Test Desktop",
             "transport": "tls-v2",
-            "receiverPort": 48013
+            "receiverPort": 58013
         })),
     );
     assert_eq!(st_err, 503);

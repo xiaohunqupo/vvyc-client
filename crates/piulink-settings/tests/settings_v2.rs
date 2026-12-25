@@ -345,8 +345,8 @@ fn legacy_migration_all_sources_and_secret_extraction() {
                 "name": "Linux Dev Box",
                 "remark": "Office",
                 "localAddress": "10.0.0.12",
-                "httpPort": 48989,
-                "httpsPort": 48984,
+                "httpPort": 58989,
+                "httpsPort": 58984,
                 "pairState": "paired",
                 "serverCertPem": "-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----",
                 "lastSeenEpochMs": 1700000000000

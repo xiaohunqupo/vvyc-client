@@ -47,7 +47,7 @@ $hostCli = "$env:ProgramFiles\VVRemote\VVRemote Host\vvyc-host-cli.exe"
 | `check [--json] [--pipe-name <name>]` | 运行无状态完整连接自检（端口、监听、服务、本地管道与设备状态）。 |
 | `status [--json] [--pipe-name <name>]` | 通过本地管道查看当前运行中的 Host 就绪状态、邀请开关、端口、活动串流数与指纹。 |
 | `port [--json]` | 查看当前基础 HTTP 端口及全部派生端口。 |
-| `set-port <1024-65514\|default>` | 修改基础 HTTP 端口或恢复默认值（`48989`）。 |
+| `set-port <1024-65514\|default>` | 修改基础 HTTP 端口或恢复默认值（`58989`）。 |
 | `probe <host[:port]> [--json]` | 探测目标 Host 的 TCP 端口与 `/serverinfo` 可达性。 |
 | `logs [--lines <n>] [--json]` | 查看最近的 Host 本地诊断日志。 |
 | `end-stream [--pipe-name <name>]` | 结束当前 PiuLink 应用和串流。 |

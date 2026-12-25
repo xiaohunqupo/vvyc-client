@@ -67,11 +67,11 @@ pub(super) fn authorize(
                 cancelled(cancel)?;
                 if crate::native_session::identity::paired_host_fingerprint(&host.host_id).is_err()
                 {
-                    return Err("对方主机未启用 PiuLink 设备授权（TCP 48011），请升级对方 PiuLink 或开启设备授权后再连接。".into());
+                    return Err("对方主机未启用 PiuLink 设备授权（TCP 58011），请升级对方 PiuLink 或开启设备授权后再连接。".into());
                 }
                 return Ok(None);
             }
-            Err(_) => return Err("已找到电脑，但无法联系主机授权服务。请在对方电脑打开 PiuLink，检查 TCP 48011 后重新连接。".into()),
+            Err(_) => return Err("已找到电脑，但无法联系主机授权服务。请在对方电脑打开 PiuLink，检查 TCP 58011 后重新连接。".into()),
         },
     };
     if !is_fingerprint(&pin) || saved.as_ref().is_some_and(|saved| !same(saved, &pin)) {
@@ -389,7 +389,7 @@ impl AuthClient {
         let mut addr = host.peer;
         addr.set_port(port);
         let socket = DeadlineSocket::connect(addr, Instant::now() + Duration::from_secs(5))
-            .map_err(|_| "无法连接主机授权服务。请检查对方电脑的 PiuLink 和 TCP 48011。")?;
+            .map_err(|_| "无法连接主机授权服务。请检查对方电脑的 PiuLink 和 TCP 58011。")?;
         let approval = explicit_approval;
         let deadline = Instant::now() + Duration::from_secs(if approval { 32 } else { 8 });
         let mut socket = socket.with_cancel(Some(cancel));

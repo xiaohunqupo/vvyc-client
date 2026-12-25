@@ -321,9 +321,9 @@ pub(super) fn InWindowSettingsCockpit(mut state: Signal<MatteUiState>) -> Elemen
                             } else if !host.installed {
                                 span { "未检测到本机被控组件 · :{port_now}" }
                             } else if host.stream_service_state.as_deref() == Some("NotInstalled") {
-                                span { "系统服务 VVRemoteStream 未注册 · :{port_now}" }
+                                span { "系统服务 vvyc-host 未注册 · :{port_now}" }
                             } else if host.service_stopped {
-                                span { "串流服务已停止 (VVRemoteStream) · :{port_now}" }
+                                span { "串流服务已停止 (vvyc-host) · :{port_now}" }
                             } else if host.stream_service_running && !host.stream_port_listening {
                                 if let Some(ref issue) = host.stream_engine_issue {
                                     span { "{issue}" }

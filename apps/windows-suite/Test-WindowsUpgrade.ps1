@@ -19,9 +19,9 @@ function Get-JsonDigest($Value) {
 
 function Get-ExecutableDigests($HostRoot, $ClientRoot) {
     $paths = [ordered]@{
-        RustHost = (Join-Path $HostRoot 'engine/piulink-stream-host.exe')
-        RustService = (Join-Path $HostRoot 'engine/piulink-stream-service.exe')
-        CaptureHelper = (Join-Path $HostRoot 'engine/codecs/piulink-dxgi-sdr.exe')
+        RustHost = (Join-Path $HostRoot 'engine/vvyc-stream-host.exe')
+        RustService = (Join-Path $HostRoot 'engine/vvyc-stream-service.exe')
+        CaptureHelper = (Join-Path $HostRoot 'engine/codecs/vvyc-dxgi-sdr.exe')
     }
     if (Test-Path -LiteralPath (Join-Path $ClientRoot 'vvyc-stream.exe') -PathType Leaf) {
         $paths.NativeController = Join-Path $ClientRoot 'vvyc.exe'
@@ -99,12 +99,12 @@ function Get-LocalState {
     foreach ($name in $legacyFiles) {
         if (Test-Path -LiteralPath (Join-Path $engineRoot $name)) { throw "Legacy engine file still installed: $name." }
     }
-    $service = Get-CimInstance Win32_Service -Filter "Name='VVRemoteStream'"
+    $service = Get-CimInstance Win32_Service -Filter "Name='vvyc-host'"
     if ($null -eq $service -or $service.State -ne 'Running' -or $service.StartMode -ne 'Auto') {
         throw 'The Rust service must be running with automatic startup.'
     }
-    $worker = @(Get-CimInstance Win32_Process -Filter "Name='piulink-stream-host.exe'" |
-        Where-Object { $_.ExecutablePath -eq (Join-Path $hostRoot 'engine/piulink-stream-host.exe') })
+    $worker = @(Get-CimInstance Win32_Process -Filter "Name='vvyc-stream-host.exe'" |
+        Where-Object { $_.ExecutablePath -eq (Join-Path $hostRoot 'engine/vvyc-stream-host.exe') })
     if ($worker.Count -ne 1 -or $worker[0].ParentProcessId -ne $service.ProcessId) {
         throw 'Expected one installed worker started by the Rust service.'
     }

@@ -1148,7 +1148,7 @@ mod tests {
 
     #[test]
     fn sanitize_app_only_description_redacts_ips_urls_paths_and_secrets() {
-        let raw = r"connect failed 192.168.1.40:48989 via piulink://join#secret and C:\Users\Alice\test.txt token=abc123 [fe80::1]:48989";
+        let raw = r"connect failed 192.168.1.40:58989 via piulink://join#secret and C:\Users\Alice\test.txt token=abc123 [fe80::1]:58989";
         let sanitized = sanitize_app_only_description(raw);
         assert!(!sanitized.contains("192.168.1.40"));
         assert!(!sanitized.contains("piulink://"));

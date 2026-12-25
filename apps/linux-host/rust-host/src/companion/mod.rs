@@ -1,4 +1,4 @@
-//! Real TCP 48011 Companion server for PiuLink Linux Host.
+//! Real TCP 58011 Companion server for PiuLink Linux Host.
 //!
 //! Supports the pure-Rust binary Companion protocol, real `rustls` TLS/mTLS
 //! interception on byte `0x16`, and HTTP/1.1 JSON routes:

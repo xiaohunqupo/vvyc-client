@@ -143,7 +143,7 @@ impl AndroidAppEngine {
                 let port = params
                     .get("port")
                     .and_then(|v| v.as_u64())
-                    .unwrap_or(48011) as u16;
+                    .unwrap_or(58011) as u16;
                 let host_key = req_str(params, "hostKey")?;
                 let pub_key = req_str(params, "devicePubKeyB64")?;
                 let sig = req_str(params, "signatureB64")?;
@@ -182,14 +182,14 @@ impl AndroidAppEngine {
 
             "deviceAccessDiscoverKey" => {
                 let host = req_str(params, "host")?;
-                let port = params.get("port").and_then(|v| v.as_u64()).unwrap_or(48011) as u16;
+                let port = params.get("port").and_then(|v| v.as_u64()).unwrap_or(58011) as u16;
                 let key = device_access::discover_key(host, port)?;
                 Ok(json!({ "hostKey": key }))
             }
 
             "deviceAccessOpen" => {
                 let host = req_str(params, "host")?;
-                let port = params.get("port").and_then(|v| v.as_u64()).unwrap_or(48011) as u16;
+                let port = params.get("port").and_then(|v| v.as_u64()).unwrap_or(58011) as u16;
                 let host_key = req_str(params, "hostKey")?;
                 let opened = device_access::open_session(host, port, host_key, &self.identity)?;
                 Ok(serde_json::to_value(opened)?)
@@ -234,7 +234,7 @@ impl AndroidAppEngine {
 
             "transferSendFile" => {
                 let host = req_str(params, "host")?;
-                let port = params.get("port").and_then(|v| v.as_u64()).unwrap_or(48012) as u16;
+                let port = params.get("port").and_then(|v| v.as_u64()).unwrap_or(58012) as u16;
                 let cert_b64 = req_str(params, "serverCertDerB64")?;
                 let cert_der = base64::Engine::decode(
                     &base64::engine::general_purpose::STANDARD,
@@ -259,7 +259,7 @@ impl AndroidAppEngine {
 
             "micStart" => {
                 let host = req_str(params, "host")?.to_string();
-                let port = params.get("port").and_then(|v| v.as_u64()).unwrap_or(48011) as u16;
+                let port = params.get("port").and_then(|v| v.as_u64()).unwrap_or(58011) as u16;
                 let session_uuid = req_str(params, "session")?.to_string();
                 let cert_b64 = req_str(params, "serverCertDerB64")?;
                 let cert_der = base64::Engine::decode(
@@ -309,7 +309,7 @@ impl AndroidAppEngine {
 
             "companionTermConnect" => {
                 let host = req_str(params, "host")?;
-                let port = params.get("port").and_then(|v| v.as_u64()).unwrap_or(48011) as u16;
+                let port = params.get("port").and_then(|v| v.as_u64()).unwrap_or(58011) as u16;
                 let session_id = req_str(params, "sessionId")?;
                 let cols = params.get("cols").and_then(|v| v.as_u64()).unwrap_or(80) as u16;
                 let rows = params.get("rows").and_then(|v| v.as_u64()).unwrap_or(24) as u16;
@@ -766,7 +766,7 @@ impl AndroidAppEngine {
                 let port = params
                     .get("port")
                     .and_then(|v| v.as_u64())
-                    .unwrap_or(if scheme == "https" { 48984 } else { 48989 }) as u16;
+                    .unwrap_or(if scheme == "https" { 58984 } else { 58989 }) as u16;
                 let path = req_str(params, "path")?;
                 let server_cert = params
                     .get("serverCertDerB64")
@@ -811,7 +811,7 @@ impl AndroidAppEngine {
                 let port = params
                     .get("port")
                     .and_then(|v| v.as_u64())
-                    .unwrap_or(if scheme == "https" { 48984 } else { 48989 }) as u16;
+                    .unwrap_or(if scheme == "https" { 58984 } else { 58989 }) as u16;
                 let path = req_str(params, "path")?;
                 let server_cert = params
                     .get("serverCertDerB64")
@@ -859,7 +859,7 @@ impl AndroidAppEngine {
                 let port = params
                     .get("port")
                     .and_then(|v| v.as_u64())
-                    .unwrap_or(48011) as u16;
+                    .unwrap_or(58011) as u16;
                 let http_method = params
                     .get("method")
                     .and_then(|v| v.as_str())

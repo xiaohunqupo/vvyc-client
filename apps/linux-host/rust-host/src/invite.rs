@@ -639,7 +639,7 @@ mod tests {
         store.set_allow_public_direct(true).unwrap();
 
         // Simulate active_port still on default while user configured a custom port.
-        store.set_active_port(Some(48989)).unwrap();
+        store.set_active_port(Some(58989)).unwrap();
         store.set_custom_port(Some(50123)).unwrap();
 
         let (link1, payload) = InviteManager::enable(&mut store).unwrap();

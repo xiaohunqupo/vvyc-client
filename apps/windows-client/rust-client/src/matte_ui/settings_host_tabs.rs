@@ -531,7 +531,7 @@ pub(super) fn render_host_network_tab(mut state: Signal<MatteUiState>) -> Elemen
                                         };
                                         if !is_valid_host_base_port(port) {
                                             state.write().host_port_error = format!(
-                                                "被控端口须在 {} 到 {} 之间，且派生端口不能与保留端口 48011-48013 冲突。",
+                                                "被控端口须在 {} 到 {} 之间，且派生端口不能与保留端口 58011-58013 冲突。",
                                                 crate::devices::MIN_CUSTOM_PORT,
                                                 crate::devices::MAX_CUSTOM_PORT
                                             );
@@ -812,12 +812,12 @@ pub(super) fn render_host_files_service_sections(mut state: Signal<MatteUiState>
                 div { class: "v6-card-rows",
                     div { class: "v6-field-block",
                         p { class: "p-note", style: "margin: 0;",
-                            "串流服务(VVRemoteStream)：{svc_label} · 端口({svc_port})：{port_label} · 宿主守护：{daemon_label}"
+                            "串流服务(vvyc-host)：{svc_label} · 端口({svc_port})：{port_label} · 宿主守护：{daemon_label}"
                         }
                         p { class: "p-note", style: "margin: 4px 0 0;",
-                            "伴随服务(48011)：",
+                            "伴随服务(58011)：",
                             if host.companion_listening { "监听中" } else { "待机" },
-                            " · 文件传输(48012)：",
+                            " · 文件传输(58012)：",
                             if host.file_transfer_listening { "监听中" } else { "待机" }
                         }
                         label { class: "p-form-field", "自定义收件目录 (file_inbox)" }

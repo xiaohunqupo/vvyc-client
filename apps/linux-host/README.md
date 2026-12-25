@@ -7,7 +7,7 @@
 ## 核心组件
 
 - **`piulink-linux-host`**（`apps/linux-host/rust-host`）：
-  - TCP `48011` Companion 服务端（`0x02` 指纹、`0x03` 显示清单、`0x16` `rustls` TLS/mTLS、显示选择与租约、锁屏状态与 GDM/loginctl 解锁、SSH 授权、虚拟麦克风状态）
+  - TCP `58011` Companion 服务端（`0x02` 指纹、`0x03` 显示清单、`0x16` `rustls` TLS/mTLS、显示选择与租约、锁屏状态与 GDM/loginctl 解锁、SSH 授权、虚拟麦克风状态）
   - P2P 直连邀请（`invite` / `DirectInviteRunner`）
   - 统一 JSON CLI（供 `piulink-linux-client` Matte Glass GUI「本机被控端」面板与 `piulink-suite` 调度）
   - 内置无 `ffmpeg` CLI 时的纯 Rust / GStreamer / `libopus.so.0` + `libpulse-simple.so.0` 音视频采集回退
@@ -19,8 +19,8 @@
 
 | 命令 | 说明 |
 | --- | --- |
-| `piulink-linux-host run` | 启动 `piulink-stream-host` + Companion TCP 48011 + 直连邀请轮询（`piulink-host.service` 入口） |
-| `piulink-linux-host serve` | 仅启动 Companion TCP 48011 与直连邀请服务 |
+| `piulink-linux-host run` | 启动 `piulink-stream-host` + Companion TCP 58011 + 直连邀请轮询（`piulink-host.service` 入口） |
+| `piulink-linux-host serve` | 仅启动 Companion TCP 58011 与直连邀请服务 |
 | `piulink-linux-host setup [desktop\|niri\|headless]` | 持久化会话模式并初始化默认 `host.conf` 与 `apps.json` |
 | `piulink-linux-host status --json` | 输出主机身份、指纹、端口、会话模式、邀请与已配对设备数 |
 | `piulink-linux-host doctor --json` | 诊断 X11/Wayland、PipeWire、VA-API、GStreamer/FFmpeg、输入权限与引擎可用性 |

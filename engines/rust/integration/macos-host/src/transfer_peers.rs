@@ -22,7 +22,7 @@ pub(super) const TRANSPORT: &str = "tls-v2";
 const MAX_ADDRESSES: usize = 8;
 const MAX_PEERS: usize = 256;
 const MAX_STATE_BYTES: u64 = 4 * 1024 * 1024;
-const DESKTOP_RECEIVER_PORT: u16 = 48013;
+const DESKTOP_RECEIVER_PORT: u16 = 58013;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

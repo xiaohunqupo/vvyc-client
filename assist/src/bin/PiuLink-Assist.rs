@@ -54,7 +54,7 @@ fn collect() -> Report {
             })
         });
     let stream_service = match std::process::Command::new(r"C:\Windows\System32\sc.exe")
-        .args(["query", "VVRemoteStream"])
+        .args(["query", "vvyc-host"])
         .output()
     {
         Ok(o) if o.status.code() == Some(1060) => Service::Missing,

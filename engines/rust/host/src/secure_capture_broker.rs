@@ -334,14 +334,7 @@ impl Drop for BrokeredChild {
 }
 
 fn resolve_capture_helper(current_exe: &Path) -> std::path::PathBuf {
-    let packaged = current_exe
-        .with_file_name("codecs")
-        .join("piulink-dxgi-sdr.exe");
-    if packaged.is_file() {
-        packaged
-    } else {
-        current_exe.with_file_name("piulink-dxgi-sdr.exe")
-    }
+    crate::product::dxgi_sdr_beside(current_exe)
 }
 
 fn active_input_desktop_name() -> Option<String> {

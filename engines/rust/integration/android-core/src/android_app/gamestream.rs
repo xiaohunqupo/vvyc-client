@@ -271,7 +271,7 @@ pub fn fetch_server_info(
         .unwrap_or(if https_port > 0 { https_port } else { http_port.saturating_sub(5) });
     let companion_port = xml_text(&doc, "PiuLinkCompanionPort")
         .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(48011);
+        .unwrap_or(58011);
     let paired = xml_text(&doc, "PairStatus")
         .map(|s| s == "1" || s.eq_ignore_ascii_case("true"))
         .unwrap_or(false);

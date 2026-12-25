@@ -100,7 +100,7 @@ pub(super) fn authorize_http_route_with_transport(
             if is_tls || !canonical_peer_ip(peer.ip()).is_loopback() {
                 return Err((403, "Forbidden", "loopback_only"));
             }
-            // P2P direct-invite tunnels forward remote TCP 48011 streams to 127.0.0.1:48011,
+            // P2P direct-invite tunnels forward remote TCP 58011 streams to 127.0.0.1:58011,
             // so loopback peer IP alone cannot authenticate approval endpoints. Require the
             // host's local 0600 approval token (unless dev --allow-insecure-loopback is set
             // with no token configured).

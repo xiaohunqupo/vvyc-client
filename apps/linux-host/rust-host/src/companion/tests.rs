@@ -377,9 +377,9 @@ fn post_expiry_renewal_is_rejected_and_cannot_hijack_newer_session_or_owner() {
 
 #[test]
 fn lock_state_auto_unlock_transfer_pair_input_status_and_clash_filter() {
-    assert!(!is_local("198.18.0.1:48011".parse().unwrap()));
-    assert!(!is_local("198.19.255.254:48011".parse().unwrap()));
-    assert!(!is_local("[::ffff:198.18.1.5]:48011".parse().unwrap()));
+    assert!(!is_local("198.18.0.1:58011".parse().unwrap()));
+    assert!(!is_local("198.19.255.254:58011".parse().unwrap()));
+    assert!(!is_local("[::ffff:198.18.1.5]:58011".parse().unwrap()));
 
     let dir = std::env::temp_dir().join(format!("piulink-companion-routes-{}", Uuid::new_v4()));
     let paths = crate::host_state::XdgPaths::from_root(dir.clone());
@@ -474,7 +474,7 @@ fn lock_state_auto_unlock_transfer_pair_input_status_and_clash_filter() {
     );
     assert!(r6.starts_with("HTTP/1.1 200 OK"), "r6={r6}");
     assert!(r6.contains("\"status\":\"ready\""), "r6={r6}");
-    assert!(r6.contains("\"port\":48012"), "r6={r6}");
+    assert!(r6.contains("\"port\":58012"), "r6={r6}");
 
     // POST /v1/displays/input-status -> 200 for virtualMicrophoneUse, 501 for unknown action
     let mic_body = format!(

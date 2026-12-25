@@ -669,7 +669,7 @@ fn launch_in_session_ex(
     let mut desktop = wide(OsStr::new(desktop_name));
     let redirect_stream_host = executable
         .file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case("piulink-stream-host.exe"));
+        .is_some_and(product::is_stream_host_file_name);
     unsafe {
         let mut env = null_mut();
         checked(CreateEnvironmentBlock(&mut env, token.as_raw_handle(), 0))?;
@@ -966,7 +966,7 @@ fn prelogin_worker_has_active_stream() -> bool {
     use std::io::{Read, Write};
     use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 
-    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 48989));
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 58989));
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(150)) else {
         return false;
     };
@@ -1319,7 +1319,7 @@ struct Child {
 #[cfg(windows)]
 impl Child {
     fn start(token: &OwnedHandle, arguments: &str) -> io::Result<Self> {
-        let executable = std::env::current_exe()?.with_file_name("piulink-stream-host.exe");
+        let executable = product::stream_host_beside(&std::env::current_exe()?);
         Self::start_executable(token, &executable, arguments)
     }
 
@@ -1498,7 +1498,7 @@ impl Worker {
         let handoff_event_name = format!("Global\\PiuLinkPreloginHandoff-{id}");
         let prelogin_handoff_event = Self::create_named_event(&handoff_event_name).ok();
         let display_pipe = OwnedDisplayPipe::bind(&id.to_string(), &token, Some("S-1-5-18"));
-        let host_exe = std::env::current_exe()?.with_file_name("piulink-stream-host.exe");
+        let host_exe = product::stream_host_beside(&std::env::current_exe()?);
         let prelogin_token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
         let extra_env = [
             ("LOCALAPPDATA", local_app_data.as_os_str()),
@@ -1781,7 +1781,7 @@ impl Worker {
             self.pending_broker_reanchor = false;
             self.restart_secure_input_helper();
         }
-        // Signal the pre-login WAN invite bridge to release TCP 48011 and stop polling
+        // Signal the pre-login WAN invite bridge to release TCP 58011 and stop polling
         // rendezvous for new offers, while keeping any active P2P tunnel alive across
         // the Winlogon -> user desktop sign-in transition so live streams do not freeze.
         if self.prelogin_bridge.is_some() {
@@ -1924,7 +1924,7 @@ impl Drop for Worker {
                 ];
                 std::env::current_exe()
                     .ok()
-                    .map(|exe| exe.with_file_name("piulink-stream-host.exe"))
+                    .map(|exe| product::stream_host_beside(&exe))
                     .and_then(|exe| {
                         Child::start_ex(
                             &self.token,
@@ -1969,7 +1969,7 @@ unsafe extern "system" fn control(
 }
 #[cfg(windows)]
 unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
-    let name = wide(OsStr::new("VVRemoteStream"));
+    let name = wide(OsStr::new("vvyc-host"));
     let handle = unsafe { RegisterServiceCtrlHandlerExW(name.as_ptr(), Some(control), null_mut()) };
     if handle.is_null() {
         return;
@@ -2069,7 +2069,7 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
         if let Some(session) =
             session.filter(|_| worker.is_none() && std::time::Instant::now() >= retry)
         {
-            // PiuLink Rust Host uses its dedicated 48984-49010 port block and can run
+            // PiuLink Rust Host uses its dedicated 58984-59010 port block and can run
             // side-by-side with an independent Sunshine installation on 47984-48010.
             worker = match Worker::start(session) {
                 Ok(started) => {
@@ -2246,7 +2246,7 @@ fn main() -> io::Result<()> {
             .any(|arg| arg == "--allow-single-active-wts"),
         Ordering::Release,
     );
-    let mut name = wide(OsStr::new("VVRemoteStream"));
+    let mut name = wide(OsStr::new("vvyc-host"));
     let table = [
         SERVICE_TABLE_ENTRYW {
             lpServiceName: name.as_mut_ptr(),

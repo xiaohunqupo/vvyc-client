@@ -21,7 +21,7 @@ pub(super) fn render_script_wiring() -> String {
         await api('hosts/save', {{
           name: document.getElementById('host-name').value.trim(),
           address: document.getElementById('host-address').value.trim(),
-          port: Number(document.getElementById('host-port').value) || 48989,
+          port: Number(document.getElementById('host-port').value) || 58989,
           mac: document.getElementById('host-mac').value.trim() || null
         }});
         document.getElementById('modal-add-host').style.display = 'none';
@@ -560,7 +560,7 @@ pub(super) fn render_script_wiring() -> String {
       }} else if (s === 1) {{
         html = obCard('为什么先试局域网（同 Wi-Fi）连接？', '手机和电脑连在同一个路由器/Wi-Fi 下延迟最低、最稳，建议首次使用先在局域网跑通，再试异地 P2P。') +
           obCard('第 1 步：启动「本机被控」并选择会话模式', '进入「设置 → 本机被控」，按当前桌面环境选择 Desktop / Niri / Headless，并点击「启动被控端」。') +
-          obCard('第 2 步：在客户端连接本机', '在手机、平板或另一台电脑打开 PiuLink，同一局域网会自动发现本机，或手动输入本机 IP（默认端口 48989）。') +
+          obCard('第 2 步：在客户端连接本机', '在手机、平板或另一台电脑打开 PiuLink，同一局域网会自动发现本机，或手动输入本机 IP（默认端口 58989）。') +
           obCard('第 3 步：完成访问密码或弹窗授权', '输入在本机设置的连接密码，或在「待确认设备连接」点击批准，即可选择 Desktop 开始串流。');
       }} else {{
         html = obCard('出门在外怎么连回这台 Linux？用 P2P 打洞直连！', '无需公网 IP，也不需要路由器端口映射，通过 P2P 邀请链接即可跨网加密直连。') +
@@ -687,7 +687,7 @@ pub(super) fn render_script_wiring() -> String {
             clickEl(document.getElementById('btn-open-add-host'));
             document.getElementById('host-name').value = 'Live-Loopback-Host';
             document.getElementById('host-address').value = '127.0.0.1';
-            document.getElementById('host-port').value = '48989';
+            document.getElementById('host-port').value = '58989';
             document.getElementById('host-mac').value = 'AA:BB:CC:DD:EE:FF';
             clickEl(document.getElementById('btn-submit-add-host'));
             const addedCard = await waitFor(() => document.querySelector('#hosts-grid .pl-host-card'));
@@ -696,7 +696,7 @@ pub(super) fn render_script_wiring() -> String {
             // 6. Import invite link via Invite modal
             clickEl(document.getElementById('btn-open-invite'));
             document.getElementById('invite-name').value = 'Invite-Test-Host';
-            document.getElementById('invite-url').value = 'https://atipiu.org:8443/piulink/join#' + 'a'.repeat(64) + '.11111111-2222-3333-4444-555555555555.' + 'B'.repeat(64) + '.' + 'C'.repeat(64) + '.127.0.0.1:48989';
+            document.getElementById('invite-url').value = 'https://atipiu.org:8443/piulink/join#' + 'a'.repeat(64) + '.11111111-2222-3333-4444-555555555555.' + 'B'.repeat(64) + '.' + 'C'.repeat(64) + '.127.0.0.1:58989';
             clickEl(document.getElementById('btn-submit-invite'));
             const twoCards = await waitFor(() => document.querySelectorAll('#hosts-grid .pl-host-card').length >= 2);
             rec('btn-submit-invite', !!twoCards, `cards=${{document.querySelectorAll('#hosts-grid .pl-host-card').length}}`);
@@ -761,7 +761,7 @@ pub(super) fn render_script_wiring() -> String {
             await waitFor(() => document.getElementById('lh-status-badges').textContent.includes('Host Binary'));
             clickEl(document.getElementById('btn-lh-refresh'));
             await sleep(300);
-            rec('btn-lh-refresh', document.getElementById('lh-status-badges').textContent.includes('Companion 48011: Online'), document.getElementById('lh-status-badges').textContent.trim());
+            rec('btn-lh-refresh', document.getElementById('lh-status-badges').textContent.includes('Companion 58011: Online'), document.getElementById('lh-status-badges').textContent.trim());
 
             for (const m of ['headless', 'niri', 'desktop']) {{
               clickEl(document.querySelector(`[data-lh-mode="${{m}}"]`));

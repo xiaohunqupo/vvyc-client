@@ -107,7 +107,7 @@ fn pending_display_recovery_journal_exists() -> bool {
 
 /// Probes whether `vvyc-host.exe` is actually alive by checking its LocalAccess
 /// named pipe (`\\.\pipe\VVRemote.Host.LocalAccess.v1`) or companion
-/// TCP port (`127.0.0.1:48011`).
+/// TCP port (`127.0.0.1:58011`).
 fn is_companion_host_alive() -> bool {
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_SEM_TIMEOUT};
     use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
@@ -123,7 +123,7 @@ fn is_companion_host_alive() -> bool {
         // Pipe exists and is currently busy handling a client -> vvyc-host.exe is alive.
         return true;
     }
-    let probe_addr = std::net::SocketAddr::from(([127, 0, 0, 1], 48011));
+    let probe_addr = std::net::SocketAddr::from(([127, 0, 0, 1], 58011));
     TcpStream::connect_timeout(&probe_addr, Duration::from_millis(250)).is_ok()
 }
 
@@ -239,7 +239,8 @@ fn recover_orphaned_display_after_session_end(owned_vdd: Option<&owned_vdd_clien
     }
 }
 
-const DEFAULT_INSTALLED_HTTP_PORT: u16 = 48989;
+const DEFAULT_INSTALLED_HTTP_PORT: u16 = 58989;
+const PIULINK_INSTALLED_HTTP_PORT: u16 = 48989;
 const LEGACY_INSTALLED_HTTP_PORT: u16 = 47989;
 
 fn is_external_sunshine_image_path(image_path: &str) -> bool {
@@ -248,7 +249,10 @@ fn is_external_sunshine_image_path(image_path: &str) -> bool {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
-    !lower.contains("piulink host") && !lower.contains("piulink-stream-service")
+    !lower.contains("piulink host")
+        && !lower.contains("piulink-stream-service")
+        && !lower.contains("vvremote host")
+        && !lower.contains("vvyc-stream-service")
 }
 
 fn is_external_sunshine_service_installed() -> bool {
@@ -357,7 +361,9 @@ pub(crate) fn is_valid_configured_port(port: u16) -> bool {
         port + 11,
         port + 21,
     ];
-    !derived.iter().any(|p| (48011..=48013).contains(p))
+    !derived
+        .iter()
+        .any(|p| (48011..=48013).contains(p) || (58011..=58013).contains(p))
 }
 
 pub(crate) fn parse_configured_port(config: &str) -> Option<u16> {
@@ -451,11 +457,11 @@ fn spawn_companion_host_watchdog(stop: Arc<AtomicBool>) {
     if let Err(error) = std::thread::Builder::new()
         .name("companion-host-watchdog".to_string())
         .spawn(move || {
-            // Give the service-launched user tray (--sign-in / WaitForShellAsync) time to bind 48011.
+            // Give the service-launched user tray (--sign-in / WaitForShellAsync) time to bind 58011.
             if sleep_interruptible(Duration::from_secs(15), &stop) {
                 return;
             }
-            let probe_addr = std::net::SocketAddr::from(([127, 0, 0, 1], 48011));
+            let probe_addr = std::net::SocketAddr::from(([127, 0, 0, 1], 58011));
             let mut state = CompanionWatchdogState::default();
             while !stop.load(Ordering::Acquire) {
                 let alive = TcpStream::connect_timeout(&probe_addr, Duration::from_millis(400)).is_ok();
@@ -567,17 +573,17 @@ pub(crate) fn run() -> Result<()> {
             spawn_companion_host_watchdog(watchdog_stop);
         }
         let mut port = configured_installed_port(&profile);
-        if port == LEGACY_INSTALLED_HTTP_PORT && is_external_sunshine_service_installed() {
+        if port == LEGACY_INSTALLED_HTTP_PORT || port == PIULINK_INSTALLED_HTTP_PORT {
             match migrate_host_conf_port(&profile, DEFAULT_INSTALLED_HTTP_PORT) {
                 Ok(()) => {
                     eprintln!(
-                        "PiuLink Rust Host: detected standalone SunshineService while host.conf used legacy port {LEGACY_INSTALLED_HTTP_PORT}; migrated to {DEFAULT_INSTALLED_HTTP_PORT}."
+                        "VVRemote Host: host.conf used port {port}, which belongs to Sunshine or PiuLink; migrated to {DEFAULT_INSTALLED_HTTP_PORT}."
                     );
                     port = DEFAULT_INSTALLED_HTTP_PORT;
                 }
                 Err(err) => {
                     eprintln!(
-                        "PiuLink Rust Host: failed to migrate legacy port {LEGACY_INSTALLED_HTTP_PORT} to {DEFAULT_INSTALLED_HTTP_PORT}: {err}"
+                        "VVRemote Host: failed to migrate port {port} to {DEFAULT_INSTALLED_HTTP_PORT}: {err}"
                     );
                 }
             }
@@ -635,7 +641,7 @@ pub(crate) fn run() -> Result<()> {
         (Ok(http), Ok(https)) => (http, https),
         (http_res, https_res)
             if installed
-                && port == LEGACY_INSTALLED_HTTP_PORT
+                && (port == LEGACY_INSTALLED_HTTP_PORT || port == PIULINK_INSTALLED_HTTP_PORT)
                 && (http_res
                     .as_ref()
                     .is_err_and(|e| e.kind() == std::io::ErrorKind::AddrInUse)

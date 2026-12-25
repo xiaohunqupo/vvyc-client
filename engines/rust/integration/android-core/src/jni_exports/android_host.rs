@@ -60,7 +60,7 @@ pub extern "system" fn Java_com_limelight_piulink_host_HostNativeBridge_nativeHo
 ) -> jstring {
     let dir = jstr_opt(&mut env, &data_dir).unwrap_or_default();
     let name = jstr_opt(&mut env, &device_name).unwrap_or_else(|| "PiuLink Android".to_string());
-    let port = u16::try_from(base_port).unwrap_or(48989);
+    let port = u16::try_from(base_port).unwrap_or(58989);
     let width = u32::try_from(screen_width.max(16)).unwrap_or(1080);
     let height = u32::try_from(screen_height.max(16)).unwrap_or(1920);
     let hz = u32::try_from(refresh_hz.max(1)).unwrap_or(60);

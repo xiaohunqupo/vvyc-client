@@ -46,7 +46,7 @@ $files = @()
 while ($record = $view.Fetch()) { $files += ($record.StringData(1) -split '\|')[-1] }
 $view.Close()
 $requiredFiles = @('PiuLink.Engine.exe', 'PiuLink.Engine.Service.exe', 'dxgi-info.exe', 'piulink-engine.json', 'vvyc-share-target.exe', 'PiuLink.Share.msix', 'Register-ShareTarget.ps1')
-$rust = 'piulink-stream-service.exe' -in $files
+$rust = 'vvyc-stream-service.exe' -in $files
 $view = $database.OpenView('SELECT `Value` FROM `Property` WHERE `Property` = ''PIULINK_RUST_SUNSHINE_COEXISTENCE''')
 $view.Execute()
 $record = $view.Fetch()
@@ -64,7 +64,7 @@ if ($rust -or $RequireEngineRuntime -or $PublicPreview -or $WithVirtualDisplay) 
         $locations[$name] = @($locations[$name]) + $record.StringData(2)
     }
     $view.Close()
-    $engineName = if ($rust) { 'piulink-stream-host.exe' } else { 'PiuLink.Engine.exe' }
+    $engineName = if ($rust) { 'vvyc-stream-host.exe' } else { 'PiuLink.Engine.exe' }
     $engineDirectory = $locations[$engineName][-1]
     if ($PublicPreview -and $engineDirectory -notin @($locations['piulink-device-access.required'])) { throw 'Missing device access marker in the engine directory' }
     if ($rust -and (!$engineDirectory -or $engineDirectory -notin @($locations['vcruntime140.dll']))) {
@@ -79,7 +79,7 @@ if ($rust -or $RequireEngineRuntime -or $PublicPreview -or $WithVirtualDisplay) 
 if ($rust) {
     if (@($files | Where-Object { $_ -in @('PiuLink.Engine.exe','PiuLink.Engine.Service.exe','sunshine.exe','sunshinesvc.exe','piulink_nvenc_rate.dll') }).Count) { throw 'Mixed Rust and Sunshine engine payloads.' }
     $isPureRust = @($files | Where-Object { $_ -eq 'coreclr.dll' }).Count -eq 0 -and @($files | Where-Object { $_ -eq 'piulink.host.dll' }).Count -eq 0
-    $requiredFiles = @('piulink-stream-host.exe','piulink-stream-service.exe','piulink-dxgi-sdr.exe','ffmpeg.exe','opus.dll','piulink-device-access.required','vvyc-share-target.exe')
+    $requiredFiles = @('vvyc-stream-host.exe','vvyc-stream-service.exe','vvyc-dxgi-sdr.exe','ffmpeg.exe','opus.dll','piulink-device-access.required','vvyc-share-target.exe')
     if (!$isPureRust) {
         $requiredFiles += @('PiuLink.Share.msix','Register-ShareTarget.ps1')
     }
@@ -176,7 +176,7 @@ $view.Execute()
 $found = $false
 while ($record = $view.Fetch()) {
     if ($rust -and $record.StringData(1) -eq 'SunshineService') { throw 'Unexpected Sunshine service in Rust package.' }
-    if ($rust -and $record.StringData(1) -eq 'VVRemoteStream' -and $record.StringData(2) -eq 'VV远程 Streaming Service') { $found = $true }
+    if ($rust -and $record.StringData(1) -eq 'vvyc-host' -and $record.StringData(2) -eq 'VV远程 Streaming Service') { $found = $true }
     if (!$rust -and $record.StringData(1) -eq 'SunshineService'  -and $record.StringData(2) -eq 'PiuLink Streaming Engine') { $found = $true }
 }
 $view.Close()
@@ -335,13 +335,13 @@ if ($rust) {
     $fwView.Execute()
     $hasDirectFirewall = $false
     while ($row = $fwView.Fetch()) {
-        if ($row.StringData(1) -eq 'PiuLink direct P2P tunnel' -and $row.StringData(2) -like '*piulink-direct.exe*') {
+        if ($row.StringData(1) -eq 'PiuLink direct P2P tunnel' -and $row.StringData(2) -like '*vvyc-direct.exe*') {
             $hasDirectFirewall = $true
         }
     }
     $fwView.Close()
     if (!$hasDirectFirewall) {
-        throw "Host MSI is missing required inbound UDP firewall rule 'PiuLink direct P2P tunnel' for piulink-direct.exe."
+        throw "Host MSI is missing required inbound UDP firewall rule 'PiuLink direct P2P tunnel' for vvyc-direct.exe."
     }
 }
 Write-Output 'PASS embedded engine, share target, service registration, migration guard, persistent identity, no nested installer or runtime config'

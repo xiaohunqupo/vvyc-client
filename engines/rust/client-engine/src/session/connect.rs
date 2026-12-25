@@ -53,10 +53,10 @@ fn resolve_peer_addrs(host: &str) -> io::Result<Vec<SocketAddr>> {
         if let Ok(v6) = format!("[{trimmed}]:0").parse::<std::net::SocketAddrV6>() {
             vec![SocketAddr::V6(v6)]
         } else {
-            (trimmed, 48989u16).to_socket_addrs()?.collect()
+            (trimmed, 58989u16).to_socket_addrs()?.collect()
         }
     } else {
-        (trimmed, 48989u16).to_socket_addrs()?.collect()
+        (trimmed, 58989u16).to_socket_addrs()?.collect()
     };
     let mut addrs = Vec::with_capacity(resolved.len());
     for mut addr in resolved {

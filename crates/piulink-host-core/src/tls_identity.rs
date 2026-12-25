@@ -1,6 +1,6 @@
 //! Shared `rustls` mTLS server configuration and persisted Host TLS identity.
 //!
-//! Used by both the TCP 48011 Display Companion server and the TCP 48012 File
+//! Used by both the TCP 58011 Display Companion server and the TCP 58012 File
 //! Transfer TLS server so client certificate verification and fingerprint
 //! matching follow one consistent path.
 
@@ -71,7 +71,7 @@ impl HostTlsIdentity {
 
     /// Loads or creates a persisted Host TLS identity inside `dir`.
     /// Prefers `host.pem` / `host-key.pem` (shared with `piulink-stream-host`)
-    /// so port 48011 and port 48984 present the exact same TLS certificate.
+    /// so port 58011 and port 58984 present the exact same TLS certificate.
     pub fn load_or_create(dir: &Path) -> Result<Self> {
         for (cert_name, key_name) in [
             ("host.pem", "host-key.pem"),

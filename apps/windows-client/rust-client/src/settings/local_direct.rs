@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const RUN_VALUE: &str = piulink_host_core::local_access::CLIENT_AUTOSTART_VALUE_NAME;
-const DEFAULT_HOST_PORT: u16 = 48989;
+const DEFAULT_HOST_PORT: u16 = piulink_host_core::config::DEFAULT_HTTP_PORT;
 
 #[derive(Deserialize, Serialize)]
 struct TrayPrefs {
@@ -109,7 +109,7 @@ pub(super) fn handle(command: &Command) -> Result<State, String> {
                         *value,
                     ) {
                         eprintln!(
-                            "[piulink-client] WARN: failed to update VVRemoteStream StartType(auto={value}): {err}"
+                            "[piulink-client] WARN: failed to update vvyc-host StartType(auto={value}): {err}"
                         );
                     }
                     if *value {
@@ -150,21 +150,21 @@ pub(super) fn handle(command: &Command) -> Result<State, String> {
                 "start" => {
                     let port = HostConfig::default().get_configured_http_port();
                     piulink_host_core::service_control::start_service_with_fallback(
-                        "VVRemoteStream",
+                        "vvyc-host",
                         Some(port),
                     )
                     .map_err(|e| format!("启动串流服务失败：{e}"))?;
                 }
                 "stop" => {
                     piulink_host_core::service_control::stop_service_with_fallback(
-                        "VVRemoteStream",
+                        "vvyc-host",
                     )
                     .map_err(|e| format!("停止串流服务失败：{e}"))?;
                 }
                 "restart" | "restartEngine" => {
                     let port = HostConfig::default().get_configured_http_port();
                     piulink_host_core::service_control::restart_service_with_fallback(
-                        "VVRemoteStream",
+                        "vvyc-host",
                         Some(port),
                     )
                     .map_err(|e| format!("重启串流服务失败：{e}"))?;
@@ -355,6 +355,7 @@ pub(super) fn is_stream_host_listening(port: u16) -> bool {
 
 fn build_state() -> State {
     let cfg = HostConfig::default();
+    let _ = cfg.migrate_conflicting_default_port();
     let host_port = cfg.get_configured_http_port();
     let host_prefs = cfg.load_preferences();
     let expected_host_id = cfg.read_host_unique_id();
@@ -364,18 +365,21 @@ fn build_state() -> State {
     );
     let stream_port_listening = engine_probe.verified;
     let svc_snap = piulink_host_core::service_control::guardian_check();
-    let stream_service_running = svc_snap.installed
-        && svc_snap.state == piulink_host_core::service_control::ServiceRunState::Running;
+    let stream_service_running = (svc_snap.installed
+        && svc_snap.state == piulink_host_core::service_control::ServiceRunState::Running)
+        || (!svc_snap.installed && stream_port_listening);
     let stream_engine_issue = engine_probe.conflict_detail.or_else(|| {
         if stream_service_running && !engine_probe.verified && !engine_probe.worker_process_running
         {
-            Some("串流引擎进程 piulink-stream-host.exe 未启动".to_string())
+            Some("串流引擎进程 vvyc-stream-host.exe 未启动".to_string())
         } else {
             None
         }
     });
     let stream_service_state = Some(if svc_snap.installed {
         format!("{:?}", svc_snap.state)
+    } else if stream_port_listening {
+        "Running".to_string()
     } else {
         "NotInstalled".to_string()
     });
@@ -632,8 +636,16 @@ fn ensure_invite_runner_started(authority: &Arc<Mutex<DeviceAccessAuthority>>) {
             };
             let direct_exe = std::env::current_exe()
                 .ok()
-                .and_then(|exe| exe.parent()?.parent().map(|r| r.join("VVRemote Host").join("piulink-direct.exe")))
-                .unwrap_or_else(|| PathBuf::from("piulink-direct.exe"));
+                .and_then(|exe| {
+                    let dir = exe.parent()?;
+                    let portable = piulink_host_core::product::direct_exe(dir);
+                    if portable.is_file() {
+                        return Some(portable);
+                    }
+                    dir.parent()
+                        .map(|root| piulink_host_core::product::direct_exe(&root.join("VVRemote Host")))
+                })
+                .unwrap_or_else(|| PathBuf::from(piulink_host_core::product::DIRECT_EXE));
             *guard = Some(DirectInviteRunner::spawn(
                 authority.clone(),
                 root_dir,

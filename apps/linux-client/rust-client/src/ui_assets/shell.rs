@@ -637,7 +637,7 @@ pub(super) fn render_shell_html(
       <div class="pl-form-stack">
         <input id="host-name" class="pl-input" placeholder="主机名称 (如 My-Desktop)" />
         <input id="host-address" class="pl-input" placeholder="IP 或域名 (如 192.168.1.50)" />
-        <input id="host-port" class="pl-input" type="number" value="48989" placeholder="HTTP 端口 (默认 48989)" />
+        <input id="host-port" class="pl-input" type="number" value="58989" placeholder="HTTP 端口 (默认 58989)" />
         <input id="host-mac" class="pl-input" placeholder="MAC 地址 (可选，用于 WoL)" />
       </div>
       <div id="add-host-status" class="pl-status-pill" style="display:none;margin-top:12px;">

@@ -697,7 +697,7 @@ use super::tests_helpers::*;
         let mut state = MatteUiState::new(PathBuf::new(), tx, false);
         state.local_host.host_port = 50200;
         state.host_port_custom_enabled = false;
-        state.host_port_input = "48989".to_string();
+        state.host_port_input = "58989".to_string();
         state.host_port_dirty = true;
         let rev_before = state.host_port_toggle_rev;
 
@@ -726,7 +726,7 @@ use super::tests_helpers::*;
         crate::vvyc::CloudHost {
             id: id.to_string(),
             name: name.to_string(),
-            host_port: 48989,
+            host_port: 58989,
             lan_addresses: vec![address.to_string()],
             invite_url: None,
             invite_urls: Vec::new(),
@@ -870,12 +870,12 @@ use super::tests_helpers::*;
     }
 
     #[test]
-    fn host_base_port_validation_rejects_reserved_48011_to_48013_collisions() {
-        for valid in [1024u16, 47989, 48989, 65514] {
+    fn host_base_port_validation_rejects_reserved_58011_to_58013_collisions() {
+        for valid in [1024u16, 47989, 58989, 65514] {
             assert!(is_valid_host_base_port(valid), "expected valid port {valid}");
         }
         for invalid in [
-            1023u16, 65515, 47990, 47992, 48000, 48001, 48003, 48004, 48010, 48011, 48012, 48013,
+            1023u16, 65515, 47990, 47992, 48000, 48001, 48003, 48004, 48010, 58011, 58012, 58013,
             48016, 48018,
         ] {
             assert!(

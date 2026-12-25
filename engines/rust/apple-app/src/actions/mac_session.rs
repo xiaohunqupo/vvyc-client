@@ -895,7 +895,7 @@ impl AppleAppController {
                             return Some(DispatchResult::err(action, err));
                         }
                     }
-                    return Some(DispatchResult::ok(action, "已恢复默认发现端口 48989。"));
+                    return Some(DispatchResult::ok(action, "已恢复默认发现端口 58989。"));
                 }
                 let port_val = payload.get("port");
                 if enabled.is_none() && (port_val.is_none() || matches!(port_val, Some(Value::Null))) {
@@ -907,7 +907,7 @@ impl AppleAppController {
                             return Some(DispatchResult::err(action, err));
                         }
                     }
-                    return Some(DispatchResult::ok(action, "已恢复默认发现端口 48989。"));
+                    return Some(DispatchResult::ok(action, "已恢复默认发现端口 58989。"));
                 }
                 let port_opt = port_val.and_then(|v| {
                     v.as_u64()

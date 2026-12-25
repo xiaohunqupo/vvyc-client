@@ -15,7 +15,7 @@ impl AppleAppController {
         }
         let https = port - 5;
         let rtsp = port + 21;
-        let is_svc = |p: u16| (48011..=48013).contains(&p);
+        let is_svc = |p: u16| (58011..=58013).contains(&p);
         !is_svc(port) && !is_svc(https) && !is_svc(rtsp)
     }
 

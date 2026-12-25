@@ -42,7 +42,7 @@ pub fn print_help(bin_name: &str) {
                                      Launch unified Matte Glass desktop GUI (GTK3 + WebKit2GTK)\n\
            hosts                     List saved PiuLink hosts\n\
            save-host                 Save or update a host (--uuid <id> --name <n> --address <ip> [--port <p>] [--mac <m>])\n\
-           authorize-connect <uuid>  Authorize & connect a first-time host ([--port <48011>] [--password-stdin] or PIULINK_ACCESS_PASSWORD)\n\
+           authorize-connect <uuid>  Authorize & connect a first-time host ([--port <58011>] [--password-stdin] or PIULINK_ACCESS_PASSWORD)\n\
            pair <uuid>               Alias for authorize-connect\n\
            remove-host <uuid>        Remove a saved host by UUID\n\
            apps <uuid>               Fetch remote app list from an authorized host\n\
@@ -50,8 +50,8 @@ pub fn print_help(bin_name: &str) {
            stream <uuid> <app-id>    Alias for launch\n\
            quit <uuid>               Quit the currently running app on a paired host\n\
            wake <uuid-or-mac>        Send Wake-on-LAN magic packet ([--address <255.255.255.255>] [--port <9>])\n\
-           probe <host>              Query Companion TCP Marker 0x02 host fingerprint ([--port <48011>])\n\
-           displays <host>           Query Companion TCP Marker 0x03 display inventory ([--port <48011>])\n\
+           probe <host>              Query Companion TCP Marker 0x02 host fingerprint ([--port <58011>])\n\
+           displays <host>           Query Companion TCP Marker 0x03 display inventory ([--port <58011>])\n\
            prefs [show|set|reset]    View or update streaming preferences\n\
            local-host [status|start|stop|mode <desktop|niri|headless>|invite <...>]\n\
                                      Control the built-in Linux Integrated Suite local host\n\

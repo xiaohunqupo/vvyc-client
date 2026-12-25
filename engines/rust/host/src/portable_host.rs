@@ -1013,7 +1013,7 @@ mod tests {
             identity,
             platform: platform::active_backend(),
             name: "PortableTest".into(),
-            port: 48989,
+            port: 58989,
             connections: Arc::new(AtomicUsize::new(0)),
             peers: PeerLimiter::new(PORTABLE_MAX_CONNECTIONS_PER_PEER),
             network: MediaUdp::default(),
@@ -1053,9 +1053,9 @@ mod tests {
                 assert!(rtsp_record::open(&key, true, &mut rec));
                 String::from_utf8(rec.split_off(rtsp_record::HEADER)).unwrap()
             };
-            let r1 = send_req(1, "OPTIONS rtsp://127.0.0.1:49010 RTSP/1.0\r\nCSeq: 1\r\n\r\n");
+            let r1 = send_req(1, "OPTIONS rtsp://127.0.0.1:59010 RTSP/1.0\r\nCSeq: 1\r\n\r\n");
             assert!(r1.starts_with("RTSP/1.0 200 OK\r\n"), "r1={r1}");
-            let r2 = send_req(2, "DESCRIBE rtsp://127.0.0.1:49010 RTSP/1.0\r\nCSeq: 2\r\n\r\n");
+            let r2 = send_req(2, "DESCRIBE rtsp://127.0.0.1:59010 RTSP/1.0\r\nCSeq: 2\r\n\r\n");
             assert!(r2.starts_with("RTSP/1.0 200 OK\r\n"), "r2={r2}");
         });
 
@@ -1066,12 +1066,12 @@ mod tests {
 
     #[test]
     fn canonicalizes_ipv4_mapped_ipv6_for_local_ip_and_session_url() {
-        let mapped: SocketAddr = "[::ffff:192.168.1.5]:48989".parse().unwrap();
+        let mapped: SocketAddr = "[::ffff:192.168.1.5]:58989".parse().unwrap();
         assert_eq!(canonical_local_ip(mapped), IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5)));
-        assert_eq!(format_rtsp_authority(mapped, 49010), "192.168.1.5:49010");
+        assert_eq!(format_rtsp_authority(mapped, 59010), "192.168.1.5:59010");
 
-        let native_v6: SocketAddr = "[2001:db8::1]:48989".parse().unwrap();
+        let native_v6: SocketAddr = "[2001:db8::1]:58989".parse().unwrap();
         assert_eq!(canonical_local_ip(native_v6), "2001:db8::1".parse::<IpAddr>().unwrap());
-        assert_eq!(format_rtsp_authority(native_v6, 49010), "[2001:db8::1]:49010");
+        assert_eq!(format_rtsp_authority(native_v6, 59010), "[2001:db8::1]:59010");
     }
 }

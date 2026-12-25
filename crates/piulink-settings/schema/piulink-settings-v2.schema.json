@@ -67,7 +67,7 @@
         "backgroundImageType": { "type": "string", "enum": ["default", "custom", "api"], "default": "default" },
         "backgroundImageUrl": { "type": "string", "default": "" },
         "traySilentStart": { "type": "boolean", "default": true },
-        "defaultHttpPort": { "type": "integer", "minimum": 1024, "maximum": 65514, "default": 48989 },
+        "defaultHttpPort": { "type": "integer", "minimum": 1024, "maximum": 65514, "default": 58989 },
         "rendezvousServers": {
           "type": "array",
           "items": { "type": "string", "format": "uri" },
@@ -177,10 +177,10 @@
             "preferredRoute": { "type": "string", "enum": ["auto", "lan", "wan", "manual", "ipv6", "p2p"], "default": "auto" },
             "savedRoutes": { "type": "array", "items": { "type": "string" }, "default": [] },
             "macAddress": { "type": ["string", "null"], "default": null },
-            "httpPort": { "type": "integer", "minimum": 1024, "maximum": 65514, "default": 48989 },
-            "httpsPort": { "type": "integer", "minimum": 1024, "maximum": 65514, "default": 48984 },
-            "companionPort": { "type": "integer", "minimum": 1024, "maximum": 65535, "default": 48011 },
-            "fileTransferPort": { "type": "integer", "minimum": 1024, "maximum": 65535, "default": 48012 }
+            "httpPort": { "type": "integer", "minimum": 1024, "maximum": 65514, "default": 58989 },
+            "httpsPort": { "type": "integer", "minimum": 1024, "maximum": 65514, "default": 58984 },
+            "companionPort": { "type": "integer", "minimum": 1024, "maximum": 65535, "default": 58011 },
+            "fileTransferPort": { "type": "integer", "minimum": 1024, "maximum": 65535, "default": 58012 }
           }
         },
         "vaultRefs": {
@@ -418,9 +418,9 @@
           "additionalProperties": false,
           "properties": {
             "hostName": { "type": "string", "default": "VVRemote Host" },
-            "httpPort": { "type": "integer", "minimum": 1024, "maximum": 65514, "default": 48989 },
-            "companionPort": { "type": "integer", "default": 48011 },
-            "fileTransferPort": { "type": "integer", "default": 48012 },
+            "httpPort": { "type": "integer", "minimum": 1024, "maximum": 65514, "default": 58989 },
+            "companionPort": { "type": "integer", "default": 58011 },
+            "fileTransferPort": { "type": "integer", "default": 58012 },
             "sshPort": { "type": "integer", "default": 22 },
             "addressFamily": { "type": "string", "enum": ["ipv4", "both"], "default": "ipv4" },
             "bindAddress": { "type": ["string", "null"], "default": null },

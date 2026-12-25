@@ -1856,7 +1856,9 @@ pub(crate) fn valid_host_port(port: u16) -> bool {
     }
     let p = i32::from(port);
     let derived = [p, p - 5, p + 1, p + 9, p + 10, p + 11, p + 21];
-    !derived.iter().any(|&d| (48011..=48013).contains(&d))
+    !derived
+        .iter()
+        .any(|&d| (48011..=48013).contains(&d) || (58011..=58013).contains(&d))
 }
 
 pub(crate) fn device_address_matches(device_address: &str, needle: &str) -> bool {
@@ -1896,8 +1898,8 @@ mod address_tests {
 
     #[test]
     fn address_match_requires_the_same_host() {
-        assert!(device_address_matches("192.168.1.10:48989", "192.168.1.10"));
-        assert!(device_address_matches("192.168.1.10", "192.168.1.10:48989"));
+        assert!(device_address_matches("192.168.1.10:58989", "192.168.1.10"));
+        assert!(device_address_matches("192.168.1.10", "192.168.1.10:58989"));
         assert!(!device_address_matches("110.0.0.1", "10.0.0.1"));
         assert!(!device_address_matches("", "10.0.0.1"));
     }

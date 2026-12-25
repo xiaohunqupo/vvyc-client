@@ -922,8 +922,8 @@ impl AppleAppController {
                     }
                     self.state.host_settings.custom_port_enabled = false;
                     self.state.host_settings.custom_port = None;
-                    self.state.host_settings.port = 48989;
-                    return DispatchResult::ok(cmd, "已恢复默认主机端口 48989。");
+                    self.state.host_settings.port = 58989;
+                    return DispatchResult::ok(cmd, "已恢复默认主机端口 58989。");
                 }
                 let port = payload
                     .get("port")
@@ -950,15 +950,15 @@ impl AppleAppController {
                     }
                     if let Err(err) = crate::mac_runtime::write_host_port(
                         &crate::mac_runtime::host_profile_dir(),
-                        (p != 48989).then_some(p),
+                        (p != 58989).then_some(p),
                     ) {
                         self.state.form_error = Some(err.clone());
                         return DispatchResult::err(cmd, err);
                     }
                 }
                 self.state.host_settings.port = p;
-                self.state.host_settings.custom_port_enabled = p != 48989;
-                self.state.host_settings.custom_port = (p != 48989).then_some(p);
+                self.state.host_settings.custom_port_enabled = p != 58989;
+                self.state.host_settings.custom_port = (p != 58989).then_some(p);
                 DispatchResult::ok(cmd, format!("已应用主机端口 {port}。"))
             }
             "set-password" => {

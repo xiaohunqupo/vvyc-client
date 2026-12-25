@@ -20,9 +20,9 @@
 ## 二、各端首次安装与权限设置
 
 ### 1. Windows（`0.7.0`）
-- **安装**：运行 `PiuLink-v0.7.0-win-x64.exe` 按向导完成。整合包已默认使用独立服务名 **`VVRemoteStream`** 与基础端口 **`48989`**，**默认与本机独立 Sunshine 共存**（避开 `47989`）。
+- **安装**：运行 `PiuLink-v0.7.0-win-x64.exe` 按向导完成。整合包已默认使用独立服务名 **`vvyc-host`** 与基础端口 **`58989`**，**默认与本机独立 Sunshine 共存**（避开 `47989`）。
 - **WebView2 运行时要求**：
-  - 控制端图形界面（`vvyc.exe`，Dioxus Desktop Matte UI）**仍依赖 Microsoft Edge WebView2 Runtime**；被控端守护进程/服务（`vvyc-host.exe` / `VVRemoteStream`）及两端 CLI **不依赖** WebView2。
+  - 控制端图形界面（`vvyc.exe`，Dioxus Desktop Matte UI）**仍依赖 Microsoft Edge WebView2 Runtime**；被控端守护进程/服务（`vvyc-host.exe` / `vvyc-host`）及两端 CLI **不依赖** WebView2。
   - 首次启动若缺失 WebView2，客户端会弹窗提示自动下载安装（静默参数 `/silent /install`）。
   - **离线或下载失败时**：请手动前往微软官方下载 Evergreen WebView2 Runtime 离线安装器（`MicrosoftEdgeWebview2Setup.exe` 或 Standalone Installer）完成安装后再启动。
 - **开启被控**：打开应用首页右侧 **「接收连接」** 卡片，开启 **「开启邀请」**；如需管理本机服务、编码、虚拟屏或高级网络，点击底栏 **「本机被控中心」**（或点击顶部设置后切换到 **「本机被控中心」**）。

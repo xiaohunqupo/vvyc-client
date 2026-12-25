@@ -218,15 +218,15 @@ fn mac_capture_rejects_invalid_session_or_address_before_transport() {
     let session = "12345678-1234-1234-1234-123456789abc";
     for (address, id) in [
         ("8.8.8.8", session),
-        ("192.168.1.2:48011", session),
+        ("192.168.1.2:58011", session),
         ("public.example", session),
         ("192.168.1.2", "00000000-0000-0000-0000-000000000000"),
         ("192.168.1.2", "12345678123412341234123456789abc"),
     ] {
-        let failed = mac_session_displays(address, 48011, "invalid pin", &[], &[], id, "", "");
+        let failed = mac_session_displays(address, 58011, "invalid pin", &[], &[], id, "", "");
         assert_eq!(failed.unwrap_err(), "invalid Mac Host session route or selection");
     }
-    let failed = mac_session_displays("192.168.1.2", 48011, "invalid pin", &[], &[], session, "", "macos:2");
+    let failed = mac_session_displays("192.168.1.2", 58011, "invalid pin", &[], &[], session, "", "macos:2");
     assert_eq!(failed.unwrap_err(), "invalid Mac Host session route or selection");
 }
 
