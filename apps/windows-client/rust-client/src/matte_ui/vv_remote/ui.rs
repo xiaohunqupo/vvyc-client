@@ -702,15 +702,13 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                 div { class: "vv-assist-title",
                                 h1 { "开始协助" }
                                     div { class: "vv-assist-title-actions",
-                                        if assist_access {
-                                            label { class: "vv-assist-toggle",
-                                                span { "局域网隐身" }
-                                                input {
-                                                    class: "vv-switch",
-                                                    r#type: "checkbox",
-                                                    checked: lan_stealth,
-                                                    onchange: move |e| spawn_set_lan_stealth(state, e.checked()),
-                                                }
+                                        label { class: "vv-assist-toggle",
+                                            span { "局域网隐身" }
+                                            input {
+                                                class: "vv-switch",
+                                                r#type: "checkbox",
+                                                checked: lan_stealth,
+                                                onchange: move |e| spawn_set_lan_stealth(state, e.checked()),
                                             }
                                         }
                                         label { class: "vv-assist-toggle",

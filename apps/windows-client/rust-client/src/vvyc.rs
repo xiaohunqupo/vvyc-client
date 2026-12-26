@@ -824,13 +824,12 @@ fn generate_assist_code() -> String {
 }
 
 pub fn assist_access_enabled() -> bool {
-    let Some(path) = assist_access_path() else {
-        return true;
-    };
-    match fs::read_to_string(path) {
-        Ok(text) => text.trim() != "0",
-        Err(_) => true,
-    }
+    let saved = assist_access_path().and_then(|path| fs::read_to_string(path).ok());
+    assist_access_from_saved(saved.as_deref())
+}
+
+fn assist_access_from_saved(saved: Option<&str>) -> bool {
+    saved.is_some_and(|text| text.trim() == "1")
 }
 
 pub fn set_assist_access_enabled(enabled: bool) {
@@ -1058,5 +1057,19 @@ fn write_local_host_id(id: &str) {
             let _ = fs::create_dir_all(parent);
         }
         let _ = fs::write(path, id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::assist_access_from_saved;
+
+    #[test]
+    fn assist_access_defaults_off_until_explicitly_enabled() {
+        assert!(!assist_access_from_saved(None));
+        assert!(!assist_access_from_saved(Some("")));
+        assert!(!assist_access_from_saved(Some("0")));
+        assert!(assist_access_from_saved(Some("1")));
+        assert!(assist_access_from_saved(Some(" 1\n")));
     }
 }

@@ -475,6 +475,7 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         let cfg = HostConfig::new(dir.clone());
+        assert!(cfg.load_preferences().lan_stealth);
         fs::write(cfg.preferences_path(), r#"{"sessionGuardian":false}"#).unwrap();
         assert!(cfg.load_preferences().lan_stealth);
 
