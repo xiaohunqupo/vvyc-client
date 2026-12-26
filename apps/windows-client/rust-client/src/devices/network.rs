@@ -49,7 +49,13 @@ pub(super) fn discover(cancelled: &AtomicBool) -> Result<Vec<Device>, String> {
                             host: ip.clone(),
                             port: scan_port,
                         };
-                        let info = server_info(agent, &endpoint, parse_discovery_info, "");
+                        // Directed uniqueid queries still answer when LAN stealth hides undirected probes.
+                        let info = server_info(
+                            agent,
+                            &endpoint,
+                            parse_discovery_info,
+                            "?uniqueid=0123456789ABCDEF",
+                        );
                         if let Some(info) = info {
                             let name = info.name.unwrap_or_else(|| ip.clone());
                             let saved_address = endpoint.moonlight_target();
@@ -160,13 +166,19 @@ fn candidates(interfaces: &[Interface]) -> Vec<Ipv4Addr> {
         .collect();
     let mut addresses = BTreeSet::new();
     for interface in interfaces {
-        if !interface.active
-            || !interface.address.is_private()
-            || !(24..=30).contains(&interface.prefix)
-        {
+        if !interface.active || !interface.address.is_private() {
             continue;
         }
-        let mask = subnet_mask(interface.prefix);
+        // A /16 is too large to scan host-by-host. Keep the scan on the local /24,
+        // which is the range these LAN searches can finish in a few seconds.
+        let prefix = if (8..=23).contains(&interface.prefix) {
+            24
+        } else if (24..=30).contains(&interface.prefix) {
+            interface.prefix
+        } else {
+            continue;
+        };
+        let mask = subnet_mask(prefix);
         let network = u32::from(interface.address) & mask;
         let broadcast = network | !mask;
         addresses.extend((network + 1..broadcast).filter(|candidate| !local.contains(candidate)));
@@ -1130,13 +1142,21 @@ mod tests {
             interface("192.168.10.2", 29, true),
             interface("192.168.10.3", 29, false),
             interface("192.168.20.1", 23, true),
+            interface("10.0.0.47", 16, true),
             interface("192.168.40.1", 31, true),
             interface("100.64.24.1", 24, true),
         ]);
-        assert_eq!(
-            addresses,
-            [4, 5, 6].map(|last| Ipv4Addr::new(192, 168, 10, last))
+        let mut expected: Vec<_> = [4, 5, 6]
+            .map(|last| Ipv4Addr::new(192, 168, 10, last))
+            .into();
+        expected.extend((2..=254).map(|last| Ipv4Addr::new(192, 168, 20, last)));
+        expected.extend(
+            (1..=254)
+                .filter(|last| *last != 47)
+                .map(|last| Ipv4Addr::new(10, 0, 0, last)),
         );
+        expected.sort();
+        assert_eq!(addresses, expected);
     }
 
     #[test]

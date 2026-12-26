@@ -156,10 +156,8 @@ pub(super) fn handle(command: &Command) -> Result<State, String> {
                     .map_err(|e| format!("启动串流服务失败：{e}"))?;
                 }
                 "stop" => {
-                    piulink_host_core::service_control::stop_service_with_fallback(
-                        "vvyc-host",
-                    )
-                    .map_err(|e| format!("停止串流服务失败：{e}"))?;
+                    crate::tray::stop_host_stack()
+                        .map_err(|e| format!("停止串流服务失败：{e}"))?;
                 }
                 "restart" | "restartEngine" => {
                     let port = HostConfig::default().get_configured_http_port();

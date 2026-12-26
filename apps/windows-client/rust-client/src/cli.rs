@@ -804,30 +804,58 @@ fn diagnose(options: &[&str], trailing_json: bool, cancel: &AtomicBool) -> Resul
     let saved_count = profiles::hosts().map(|list| list.len()).unwrap_or(0);
     let custom_port = crate::devices::extra_connect_ports();
     let events = settings::diagnostic_events_json();
+    let session_displays: Vec<serde_json::Value> = piulink_host_core::companion::enumerate_displays()
+        .into_iter()
+        .map(|display| {
+            json!({
+                "name": display.name,
+                "adapterHint": display.windows_name,
+                "deviceId": display.device_id,
+                "virtual": display.is_virtual,
+                "width": display.width,
+                "height": display.height,
+            })
+        })
+        .collect();
+    let present_monitors = piulink_host_core::companion::present_physical_monitor_ids();
+    let local_physical = piulink_host_core::companion::has_active_physical_display();
+    let local_vdd = piulink_host_core::virtual_devices::inspect_vdd(None).installed;
     let local_host = match settings::query_local_access_summary(&exe, cancel) {
         settings::LocalHostPoll::Ready(summary) => json!({
+            "hostPoll": "ready",
             "installed": summary.installed,
             "ready": summary.ready,
             "enabled": summary.enabled,
             "hasPhysicalDisplay": summary.has_physical_display,
             "displayReady": summary.display_ready,
             "vddInstalled": summary.vdd_installed,
+            "localHasPhysicalDisplay": local_physical,
+            "presentMonitors": present_monitors,
+            "sessionDisplays": session_displays,
         }),
         settings::LocalHostPoll::Offline(summary) => json!({
+            "hostPoll": "offline",
             "installed": summary.installed,
             "ready": false,
             "enabled": false,
-            "hasPhysicalDisplay": false,
-            "displayReady": false,
-            "vddInstalled": false,
+            "hasPhysicalDisplay": local_physical,
+            "displayReady": piulink_host_core::companion::is_host_display_ready(local_physical, local_vdd),
+            "vddInstalled": local_vdd,
+            "localHasPhysicalDisplay": local_physical,
+            "presentMonitors": present_monitors,
+            "sessionDisplays": session_displays,
         }),
         settings::LocalHostPoll::TransientBusy => json!({
+            "hostPoll": "busy",
             "installed": settings::local_host_installed(&exe),
             "ready": false,
             "enabled": false,
-            "hasPhysicalDisplay": false,
-            "displayReady": false,
-            "vddInstalled": false,
+            "hasPhysicalDisplay": local_physical,
+            "displayReady": piulink_host_core::companion::is_host_display_ready(local_physical, local_vdd),
+            "vddInstalled": local_vdd,
+            "localHasPhysicalDisplay": local_physical,
+            "presentMonitors": present_monitors,
+            "sessionDisplays": session_displays,
         }),
     };
     let report = json!({

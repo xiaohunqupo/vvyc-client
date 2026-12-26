@@ -38,7 +38,10 @@ impl HostRuntimeState {
         self.lock_authority().reload_from_disk();
 
         match req.command.as_str() {
-            "status" => WireReply::ok(self.snapshot_state(false, false, None, false)),
+            "status" => {
+                self.refresh_display_readiness();
+                WireReply::ok(self.snapshot_state(false, false, None, false))
+            }
             "revealPassword" => {
                 if !self.lock_authority().has_password() {
                     return WireReply::err("No host password is configured.");

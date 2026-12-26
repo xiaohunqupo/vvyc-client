@@ -25,7 +25,7 @@ $view.Close()
 foreach ($file in @(
     'vvyc.exe', 'vvyc-stream.exe', 'vvyc-cli.exe', 'vvyc-host.exe', 'vvyc-host-cli.exe',
     'vvyc-agent.exe', 'vvyc-direct.exe', 'vvyc-web-host.exe', 'vvyc-stream-host.exe',
-    'vvyc-stream-service.exe', 'vvyc-dxgi-sdr.exe', 'LICENSE-vvyc.md',
+    'vvyc-stream-service.exe', 'vvyc-dxgi-sdr.exe', 'ffmpeg.exe', 'LICENSE-vvyc.md',
     'MttVDD.inf', 'MttVDD.dll', 'MttVDD.cat', 'vdd_settings.xml'
 )) {
     if ($file -notin $files) { throw "Client MSI is missing $file." }
@@ -80,4 +80,14 @@ foreach ($required in $requiredRules) {
         throw "Client MSI is missing inbound firewall rule '$($required.Name)' for $($required.Program) port '$($required.Port)'."
     }
 }
-Write-Output 'PASS client files and inbound firewall rules.'
+$serviceView = $database.OpenView('SELECT `Name`, `DisplayName` FROM `ServiceInstall`')
+$serviceView.Execute()
+$services = @()
+while ($row = $serviceView.Fetch()) {
+    $services += [pscustomobject]@{ Name = $row.StringData(1); DisplayName = $row.StringData(2) }
+}
+$serviceView.Close()
+if (@($services | Where-Object { $_.Name -eq 'vvyc-host' -and $_.DisplayName -eq 'VV远程 Streaming Service' }).Count -ne 1) {
+    throw 'Client MSI does not install the vvyc-host streaming service.'
+}
+Write-Output 'PASS client files, inbound firewall rules, and streaming service.'

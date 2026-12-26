@@ -1,5 +1,5 @@
 use dioxus::prelude::*;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -38,7 +38,12 @@ pub(crate) enum VvRemoteEvent {
     },
     PiuDiscovered {
         devices: Vec<crate::commands::Device>,
+        reachable: Vec<String>,
         error: Option<String>,
+    },
+    LanPresence {
+        discovered: Vec<crate::commands::Device>,
+        reachable: Vec<String>,
     },
     PasswordRevealed {
         password: Option<String>,
@@ -50,6 +55,9 @@ pub(crate) enum VvRemoteEvent {
     SelfPublished {
         device_code: String,
         error: Option<String>,
+    },
+    HostsRefreshed {
+        hosts: Vec<crate::vvyc::CloudHost>,
     },
     AssistCodeRotated {
         code: String,
@@ -554,17 +562,15 @@ pub(crate) fn spawn_piu_discover(mut state: Signal<MatteUiState>) {
         (st.tx.clone(), cancel)
     };
     std::thread::spawn(move || {
-        let event = match Backend::call(Action::Discover, &cancel, |_, _| {}) {
-            Ok(Reply::Discovered(devices)) => VvRemoteEvent::PiuDiscovered {
+        let event = match scan_lan_presence(&cancel) {
+            Ok((devices, reachable)) => VvRemoteEvent::PiuDiscovered {
                 devices,
+                reachable,
                 error: None,
-            },
-            Ok(_) => VvRemoteEvent::PiuDiscovered {
-                devices: Vec::new(),
-                error: Some("局域网搜索失败。".into()),
             },
             Err(err) => VvRemoteEvent::PiuDiscovered {
                 devices: Vec::new(),
+                reachable: Vec::new(),
                 error: Some(err),
             },
         };
@@ -583,6 +589,10 @@ pub(crate) fn spawn_publish_self(state: Signal<MatteUiState>) {
                 match crate::vvyc::publish_self(&session) {
                     Ok(host) => VvRemoteEvent::SelfPublished {
                         device_code: host.device_code,
+                        error: None,
+                    },
+                    Err(err) if err.contains("本机被控服务未运行") => VvRemoteEvent::SelfPublished {
+                        device_code: String::new(),
                         error: None,
                     },
                     Err(err) => VvRemoteEvent::SelfPublished {
@@ -608,8 +618,18 @@ pub(crate) fn ensure_presence_loop(state: Signal<MatteUiState>) {
     std::thread::spawn(move || {
         let mut session_busy = false;
         let mut last_publish = std::time::Instant::now();
+        let mut last_lan = std::time::Instant::now()
+            .checked_sub(Duration::from_secs(15))
+            .unwrap_or_else(std::time::Instant::now);
+        publish_lan_presence(&tx);
         loop {
             std::thread::sleep(Duration::from_secs(2));
+            if last_lan.elapsed() >= Duration::from_secs(15) {
+                last_lan = std::time::Instant::now();
+                if !publish_lan_presence(&tx) {
+                    break;
+                }
+            }
             super::state::reconcile_client_lock();
             if let Some(busy) = crate::vvyc::local_assist_session_busy() {
                 if tx
@@ -639,21 +659,36 @@ pub(crate) fn ensure_presence_loop(state: Signal<MatteUiState>) {
                 continue;
             }
             last_publish = std::time::Instant::now();
-            let event = match crate::vvyc::load_session() {
-                Some(session) => match crate::vvyc::publish_self(&session) {
-                    Ok(host) => VvRemoteEvent::SelfPublished {
-                        device_code: host.device_code,
-                        error: None,
-                    },
-                    Err(err) => VvRemoteEvent::SelfPublished {
-                        device_code: String::new(),
-                        error: Some(err),
-                    },
-                },
+            let session = match crate::vvyc::load_session() {
+                Some(session) => session,
                 None => continue,
+            };
+            let event = match crate::vvyc::publish_self(&session) {
+                Ok(host) => VvRemoteEvent::SelfPublished {
+                    device_code: host.device_code,
+                    error: None,
+                },
+                Err(err) if err.contains("本机被控服务未运行") => VvRemoteEvent::SelfPublished {
+                    device_code: String::new(),
+                    error: None,
+                },
+                Err(err) => VvRemoteEvent::SelfPublished {
+                    device_code: String::new(),
+                    error: Some(err),
+                },
             };
             if tx.send(super::super::types::UiEvent::Vv(event)).is_err() {
                 break;
+            }
+            if let Ok(hosts) = crate::vvyc::list_hosts(&session) {
+                if tx
+                    .send(super::super::types::UiEvent::Vv(VvRemoteEvent::HostsRefreshed {
+                        hosts,
+                    }))
+                    .is_err()
+                {
+                    break;
+                }
             }
         }
     });
@@ -1596,6 +1631,29 @@ pub(crate) fn handle_event(mut state: Signal<MatteUiState>, event: VvRemoteEvent
             st.vv.local_assist_code = code;
             st.vv.assist_code_visible = false;
         }
+        VvRemoteEvent::HostsRefreshed { hosts } => {
+            let mut s = state.write();
+            let local_id = crate::vvyc::local_registered_host_id();
+            let kept_live = s
+                .vv
+                .cloud_hosts
+                .iter()
+                .filter(|host| host_has_live_stream(&s, &host.id))
+                .cloned()
+                .collect::<Vec<_>>();
+            s.vv.cloud_hosts = hosts
+                .into_iter()
+                .filter(|host| local_id.as_deref() != Some(host.id.as_str()))
+                .collect();
+            for host in kept_live {
+                if local_id.as_deref() != Some(host.id.as_str())
+                    && !s.vv.cloud_hosts.iter().any(|item| item.id == host.id)
+                {
+                    s.vv.cloud_hosts.push(host);
+                }
+            }
+            s.vv.sync_selection();
+        }
         VvRemoteEvent::SelfPublished { device_code, error } => {
             let mut st = state.write();
             if let Some(err) = error {
@@ -1612,7 +1670,7 @@ pub(crate) fn handle_event(mut state: Signal<MatteUiState>, event: VvRemoteEvent
                 }
             }
         }
-        VvRemoteEvent::PiuDiscovered { devices, error } => {
+        VvRemoteEvent::PiuDiscovered { devices, reachable, error } => {
             let mut st = state.write();
             st.busy = false;
             st.vv.busy = false;
@@ -1623,9 +1681,20 @@ pub(crate) fn handle_event(mut state: Signal<MatteUiState>, event: VvRemoteEvent
             } else {
                 let count = devices.len();
                 st.discovered = devices;
+                st.vv.lan_reachable = reachable;
+                st.vv.lan_checked = true;
                 st.vv.status = format!("已找到 {count} 台局域网设备。");
                 st.error.clear();
             }
+        }
+        VvRemoteEvent::LanPresence { discovered, reachable } => {
+            let mut st = state.write();
+            if st.vv.busy || st.busy {
+                return;
+            }
+            st.discovered = discovered;
+            st.vv.lan_reachable = reachable;
+            st.vv.lan_checked = true;
         }
     }
 }
@@ -1875,6 +1944,106 @@ pub(crate) fn valid_host_port(port: u16) -> bool {
         .any(|&d| (48011..=48013).contains(&d) || (58011..=58013).contains(&d))
 }
 
+pub(crate) fn lan_device_online(
+    checked: bool,
+    reachable: &[String],
+    discovered: &[crate::commands::Device],
+    address: &str,
+    target: &str,
+) -> bool {
+    let matches = |candidate: &str| {
+        device_address_matches(address, candidate) || device_address_matches(target, candidate)
+    };
+    if checked {
+        reachable.iter().any(|item| matches(item))
+    } else {
+        discovered
+            .iter()
+            .any(|item| item.target() == target || matches(&item.address))
+    }
+}
+
+fn publish_lan_presence(tx: &tokio::sync::mpsc::UnboundedSender<UiEvent>) -> bool {
+    let cancel = AtomicBool::new(false);
+    let Ok((discovered, reachable)) = scan_lan_presence(&cancel) else {
+        return true;
+    };
+    tx.send(UiEvent::Vv(VvRemoteEvent::LanPresence {
+        discovered,
+        reachable,
+    }))
+    .is_ok()
+}
+
+fn scan_lan_presence(
+    cancel: &AtomicBool,
+) -> Result<(Vec<crate::commands::Device>, Vec<String>), String> {
+    let discovered = match Backend::call(Action::Discover, cancel, |_, _| {}) {
+        Ok(Reply::Discovered(devices)) => devices,
+        Ok(Reply::Cancelled) => return Err("操作已取消。".into()),
+        Ok(_) => return Err("局域网搜索失败。".into()),
+        Err(err) => return Err(err),
+    };
+    let saved = match Backend::call(Action::LoadDevices, cancel, |_, _| {}) {
+        Ok(Reply::Devices(devices)) => devices,
+        _ => Vec::new(),
+    };
+    let mut reachable = discovered
+        .iter()
+        .map(|device| device.address.clone())
+        .collect::<Vec<_>>();
+    let missing = saved
+        .iter()
+        .filter(|device| {
+            !discovered.iter().any(|item| {
+                item.target() == device.target()
+                    || device_address_matches(&device.address, &item.address)
+            })
+        })
+        .map(|device| {
+            if device.address.trim().is_empty() {
+                device.target().to_string()
+            } else {
+                device.address.clone()
+            }
+        })
+        .collect::<Vec<_>>();
+    reachable.extend(probe_lan_addresses(missing));
+    for device in &saved {
+        if reachable.iter().any(|item| {
+            device_address_matches(&device.address, item) || device_address_matches(device.target(), item)
+        }) && !reachable.iter().any(|item| item == &device.address)
+        {
+            reachable.push(device.address.clone());
+        }
+    }
+    Ok((discovered, reachable))
+}
+
+fn probe_lan_addresses(addresses: Vec<String>) -> Vec<String> {
+    if addresses.is_empty() {
+        return Vec::new();
+    }
+    let next = AtomicUsize::new(0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        for _ in 0..addresses.len().min(16) {
+            let next = &next;
+            let addresses = &addresses;
+            let tx = tx.clone();
+            scope.spawn(move || {
+                while let Some(address) = addresses.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    if crate::native_session::probe_port(address, Duration::from_millis(700)).is_ok() {
+                        let _ = tx.send(address.clone());
+                    }
+                }
+            });
+        }
+    });
+    drop(tx);
+    rx.into_iter().collect()
+}
+
 pub(crate) fn device_address_matches(device_address: &str, needle: &str) -> bool {
     let device_address = device_address.trim();
     let needle = needle.trim();
@@ -1916,6 +2085,25 @@ mod address_tests {
         assert!(device_address_matches("192.168.1.10", "192.168.1.10:58989"));
         assert!(!device_address_matches("110.0.0.1", "10.0.0.1"));
         assert!(!device_address_matches("", "10.0.0.1"));
+    }
+
+    #[test]
+    fn checked_lan_device_stays_offline_when_probe_misses_it() {
+        let discovered = Vec::new();
+        assert!(!super::lan_device_online(
+            true,
+            &[],
+            &discovered,
+            "10.0.0.6",
+            "10.0.0.6",
+        ));
+        assert!(super::lan_device_online(
+            true,
+            &["10.0.0.6:58989".into()],
+            &discovered,
+            "10.0.0.6",
+            "10.0.0.6",
+        ));
     }
 }
 

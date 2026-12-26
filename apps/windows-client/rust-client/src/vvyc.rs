@@ -604,6 +604,10 @@ pub fn hash_assist_code(code: &str) -> String {
 }
 
 pub fn publish_self(session: &Session) -> Result<CloudHost, String> {
+    if !local_host_ready_for_presence() {
+        mark_self_offline(session)?;
+        return Err("本机被控服务未运行。".into());
+    }
     let access_on = assist_access_enabled();
     ensure_local_invite_for_account();
     let summary = local_publish_snapshot();
@@ -638,6 +642,27 @@ pub fn publish_self(session: &Session) -> Result<CloudHost, String> {
         write_local_host_id(&host.id);
     }
     Ok(host)
+}
+
+pub fn mark_self_offline(session: &Session) -> Result<(), String> {
+    let Some(host_id) = read_local_host_id() else {
+        return Ok(());
+    };
+    let _: CloudHost = authed_post_json(
+        session,
+        "/v1/hosts/self/offline",
+        &serde_json::json!({ "hostId": host_id }),
+    )?;
+    Ok(())
+}
+
+fn local_host_ready_for_presence() -> bool {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let stop = AtomicBool::new(false);
+    matches!(
+        crate::settings::query_local_access_summary(&exe, &stop),
+        crate::settings::LocalHostPoll::Ready(_) | crate::settings::LocalHostPoll::TransientBusy
+    )
 }
 
 pub fn lookup_assist(session: &Session, device_code: &str, assist_code: &str) -> Result<CloudHost, String> {

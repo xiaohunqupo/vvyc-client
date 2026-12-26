@@ -6,7 +6,10 @@ use anyhow::Result;
 
 use std::time::Duration;
 
-/// Returns `true` when at least one active non-virtual (physical) display is attached on Windows.
+/// Returns `true` when this machine has a usable physical display.
+/// The current session is checked first. A Remote Desktop session often exposes
+/// only `Microsoft Remote Display Adapter`, so a present non-default PnP monitor
+/// still counts even when that session has no physical output.
 /// On non-Windows targets, returns `true` so cross-platform host-core checks stay unaffected.
 pub fn has_active_physical_display() -> bool {
     #[cfg(windows)]
@@ -14,11 +17,174 @@ pub fn has_active_physical_display() -> bool {
         enumerate_windows_displays()
             .into_iter()
             .any(|d| !d.is_virtual)
+            || has_present_physical_monitor()
     }
     #[cfg(not(windows))]
     {
         true
     }
+}
+
+/// Monitor instance IDs currently present on the machine, excluding the
+/// headless `DEFAULT_MONITOR` stub and monitors parented by remote or virtual adapters.
+pub fn present_physical_monitor_ids() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        present_physical_monitor_ids_windows()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+pub(super) fn monitor_parent_is_unusable_display(parent_id: &str) -> bool {
+    let lower = parent_id.to_ascii_lowercase();
+    [
+        "rdpudd",
+        "remote display",
+        "remotedisplay",
+        "mttvdd",
+        "gameviewer",
+        "piulink",
+        "indirect display",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+pub(super) fn present_monitor_counts_as_physical(instance_id: &str, parent_id: &str) -> bool {
+    let id = instance_id.to_ascii_lowercase();
+    if !id.starts_with(r"display\") || id.contains("default_monitor") {
+        return false;
+    }
+    if parent_id.trim().is_empty() || monitor_parent_is_unusable_display(parent_id) {
+        return false;
+    }
+    true
+}
+
+#[cfg(windows)]
+fn has_present_physical_monitor() -> bool {
+    !present_physical_monitor_ids_windows().is_empty()
+}
+
+#[cfg(windows)]
+fn present_physical_monitor_ids_windows() -> Vec<String> {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
+    };
+
+    #[link(name = "cfgmgr32")]
+    extern "system" {
+        fn CM_Locate_DevNodeW(pdn_dev_inst: *mut u32, p_device_id: *const u16, ul_flags: u32) -> u32;
+        fn CM_Get_Parent(pdn_dev_inst: *mut u32, dn_dev_inst: u32, ul_flags: u32) -> u32;
+        fn CM_Get_Device_IDW(
+            dn_dev_inst: u32,
+            buffer: *mut u16,
+            buffer_len: u32,
+            ul_flags: u32,
+        ) -> u32;
+    }
+
+    const CR_SUCCESS: u32 = 0;
+    let root_path = wide_z(r"SYSTEM\CurrentControlSet\Enum\DISPLAY");
+    let mut root: HKEY = null_mut();
+    if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, root_path.as_ptr(), 0, KEY_READ, &mut root) }
+        != ERROR_SUCCESS
+    {
+        return Vec::new();
+    }
+
+    let mut found = Vec::new();
+    let mut hardware_index = 0u32;
+    loop {
+        let mut hardware_buf = [0u16; 256];
+        let mut hardware_len = hardware_buf.len() as u32;
+        if unsafe {
+            RegEnumKeyExW(
+                root,
+                hardware_index,
+                hardware_buf.as_mut_ptr(),
+                &mut hardware_len,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        } != ERROR_SUCCESS
+        {
+            break;
+        }
+        hardware_index += 1;
+        let hardware = String::from_utf16_lossy(&hardware_buf[..hardware_len as usize]);
+        if hardware.to_ascii_lowercase().contains("default_monitor") {
+            continue;
+        }
+
+        let hardware_wide = wide_z(&hardware);
+        let mut hardware_key: HKEY = null_mut();
+        if unsafe { RegOpenKeyExW(root, hardware_wide.as_ptr(), 0, KEY_READ, &mut hardware_key) }
+            != ERROR_SUCCESS
+        {
+            continue;
+        }
+
+        let mut instance_index = 0u32;
+        loop {
+            let mut instance_buf = [0u16; 256];
+            let mut instance_len = instance_buf.len() as u32;
+            if unsafe {
+                RegEnumKeyExW(
+                    hardware_key,
+                    instance_index,
+                    instance_buf.as_mut_ptr(),
+                    &mut instance_len,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                )
+            } != ERROR_SUCCESS
+            {
+                break;
+            }
+            instance_index += 1;
+            let instance = String::from_utf16_lossy(&instance_buf[..instance_len as usize]);
+            let instance_id = format!(r"DISPLAY\{hardware}\{instance}");
+            let instance_wide = wide_z(&instance_id);
+            let mut dev = 0u32;
+            if unsafe { CM_Locate_DevNodeW(&mut dev, instance_wide.as_ptr(), 0) } != CR_SUCCESS {
+                continue;
+            }
+            let mut parent = 0u32;
+            let parent_id = if unsafe { CM_Get_Parent(&mut parent, dev, 0) } == CR_SUCCESS {
+                let mut id_buf = [0u16; 256];
+                if unsafe { CM_Get_Device_IDW(parent, id_buf.as_mut_ptr(), id_buf.len() as u32, 0) }
+                    == CR_SUCCESS
+                {
+                    wide_buf_to_string(&id_buf)
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            };
+            if present_monitor_counts_as_physical(&instance_id, &parent_id) {
+                found.push(instance_id);
+            }
+        }
+        unsafe { RegCloseKey(hardware_key) };
+    }
+    unsafe { RegCloseKey(root) };
+    found
+}
+
+#[cfg(windows)]
+fn wide_z(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// A Host is display-ready only when it has an active physical display OR PiuLink's
@@ -266,6 +432,27 @@ pub(super) fn detect_preexisting_virtual_display(
         || displays.iter().any(|d| d.is_virtual)
 }
 
+pub(super) fn is_microsoft_basic_display_adapter(adapter: &str) -> bool {
+    let lower = adapter.to_ascii_lowercase();
+    lower.contains("microsoft basic display")
+        || lower.contains("basic display adapter")
+        || adapter.contains("基本显示适配器")
+}
+
+/// Basic Display is the inbox driver that often drives a real monitor on Windows
+/// Server. Count it as physical only when a PnP monitor is actually attached.
+pub(super) fn basic_display_output_is_physical(
+    has_monitor: bool,
+    monitor_active: bool,
+    monitor_device_id: &str,
+) -> bool {
+    if !has_monitor || !monitor_active {
+        return false;
+    }
+    let id = monitor_device_id.to_ascii_lowercase();
+    id.contains(r"monitor\") && !id.contains("default_monitor")
+}
+
 pub(super) fn is_virtual_display_descriptor(adapter: &str, monitor: &str, device_id: &str) -> bool {
     let combined = format!(
         "{} {} {}",
@@ -285,9 +472,6 @@ pub(super) fn is_virtual_display_descriptor(adapter: &str, monitor: &str, device
         "gameviewer",
         "microsoft remote display",
         "rdpudd",
-        "microsoft basic display",
-        "basic display adapter",
-        "基本显示适配器",
     ]
     .iter()
     .any(|kw| combined.contains(kw))
@@ -362,9 +546,10 @@ fn enumerate_windows_displays() -> Vec<CompanionDisplay> {
         } else {
             String::new()
         };
+        let monitor_active = has_monitor && (monitor.StateFlags & DISPLAY_DEVICE_ACTIVE) != 0;
 
         let device_id = if !monitor_device_id.is_empty() {
-            monitor_device_id
+            monitor_device_id.clone()
         } else if !adapter_device_id.is_empty() {
             adapter_device_id
         } else {
@@ -388,7 +573,11 @@ fn enumerate_windows_displays() -> Vec<CompanionDisplay> {
             .map(|(_, fname)| fname.as_str())
             .filter(|s| !is_generic_monitor(s));
         let is_primary = (flags & DISPLAY_DEVICE_PRIMARY_DEVICE) != 0;
-        let is_virtual = is_virtual_display_descriptor(&adapter_name, &monitor_name, &device_id);
+        let is_virtual = if is_microsoft_basic_display_adapter(&adapter_name) {
+            !basic_display_output_is_physical(has_monitor, monitor_active, &monitor_device_id)
+        } else {
+            is_virtual_display_descriptor(&adapter_name, &monitor_name, &device_id)
+        };
         let name = if let Some(friendly) = ccd_friendly {
             friendly.to_string()
         } else if !is_generic_monitor(&monitor_name) {
@@ -488,21 +677,11 @@ mod virtual_display_descriptor_tests {
     use super::*;
 
     #[test]
-    fn remote_and_basic_display_adapters_are_not_treated_as_physical() {
+    fn remote_display_adapter_is_not_treated_as_physical() {
         assert!(is_virtual_display_descriptor(
             "Microsoft Remote Display Adapter",
             "Generic Non-PnP Monitor",
             "RDPUDD\\0000"
-        ));
-        assert!(is_virtual_display_descriptor(
-            "Microsoft 基本显示适配器",
-            "",
-            ""
-        ));
-        assert!(is_virtual_display_descriptor(
-            "Microsoft Basic Display Adapter",
-            "",
-            ""
         ));
         assert!(!is_virtual_display_descriptor(
             "NVIDIA GeForce RTX 3060 Ti",
@@ -512,5 +691,69 @@ mod virtual_display_descriptor_tests {
         assert!(!is_host_display_ready(false, false));
         assert!(is_host_display_ready(false, true));
         assert!(is_host_display_ready(true, false));
+    }
+
+    #[test]
+    fn basic_display_adapter_counts_as_physical_only_with_attached_monitor() {
+        assert!(is_microsoft_basic_display_adapter(
+            "Microsoft Basic Display Adapter"
+        ));
+        assert!(is_microsoft_basic_display_adapter("Microsoft 基本显示适配器"));
+        assert!(!is_virtual_display_descriptor(
+            "Microsoft Basic Display Adapter",
+            "Generic PnP Monitor",
+            "MONITOR\\GSM59F1\\1"
+        ));
+        assert!(basic_display_output_is_physical(
+            true,
+            true,
+            "MONITOR\\GSM59F1\\5&F100C8A&0&UID4357"
+        ));
+        assert!(!basic_display_output_is_physical(false, false, ""));
+        assert!(!basic_display_output_is_physical(
+            true,
+            true,
+            "MONITOR\\DEFAULT_MONITOR\\1&2&3"
+        ));
+        assert!(!basic_display_output_is_physical(
+            true,
+            false,
+            "MONITOR\\GSM59F1\\1"
+        ));
+    }
+
+    #[test]
+    fn present_monitor_counts_only_when_parent_is_a_real_adapter() {
+        assert!(present_monitor_counts_as_physical(
+            r"DISPLAY\GSM59F1\5&F100C8A&0&UID4357",
+            r"PCI\VEN_10DE&DEV_2482"
+        ));
+        assert!(present_monitor_counts_as_physical(
+            r"DISPLAY\GSM59F1\5&F100C8A&0&UID4357",
+            r"PCI\CC_0300"
+        ));
+        assert!(!present_monitor_counts_as_physical(
+            r"DISPLAY\DEFAULT_MONITOR\1&2&3",
+            r"PCI\CC_0300"
+        ));
+        assert!(!present_monitor_counts_as_physical(
+            r"DISPLAY\GSM59F1\5&F100C8A&0&UID4357",
+            r"SWD\REMOTEDISPLAY\RDPUDD"
+        ));
+        assert!(!present_monitor_counts_as_physical(
+            r"DISPLAY\GSM59F1\5&F100C8A&0&UID4357",
+            ""
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn present_physical_monitors_can_be_enumerated() {
+        let ids = present_physical_monitor_ids();
+        eprintln!("present physical monitors: {ids:?}");
+        assert!(ids.iter().all(|id| {
+            let lower = id.to_ascii_lowercase();
+            lower.starts_with(r"display\") && !lower.contains("default_monitor")
+        }));
     }
 }

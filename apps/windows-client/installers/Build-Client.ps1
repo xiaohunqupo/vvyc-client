@@ -75,6 +75,33 @@ Copy-Item -LiteralPath (Join-Path $repoRoot 'assets\brand\exports\windows\vv-rem
 Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE.md') -Destination $resolvedOutput
 Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE-vvyc.md') -Destination $resolvedOutput
 
+function Copy-HostCodecs {
+    param([Parameter(Mandatory)][string]$CodecDir)
+
+    $cache = Join-Path $repoRoot 'artifacts\windows-codecs'
+    $official = Join-Path ${env:ProgramFiles} 'ATIPiu Labs\PiuLink Host\engine\codecs'
+    if (!(Test-Path -LiteralPath (Join-Path $cache 'ffmpeg.exe') -PathType Leaf)) {
+        if (!(Test-Path -LiteralPath (Join-Path $official 'ffmpeg.exe') -PathType Leaf)) {
+            throw "Host codec payload is missing ffmpeg.exe. Place the built codec runtime in $cache."
+        }
+        New-Item -ItemType Directory -Path $cache -Force | Out-Null
+        Get-ChildItem -LiteralPath $official -Force |
+            Where-Object { $_.Name -notin @('piulink-dxgi-sdr.exe', 'vvyc-dxgi-sdr.exe') } |
+            ForEach-Object {
+                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $cache $_.Name) -Recurse -Force
+            }
+    }
+    foreach ($required in @('ffmpeg.exe', 'opus.dll', 'libx264-164.dll', 'vendor\ffmpeg-vendor.exe')) {
+        if (!(Test-Path -LiteralPath (Join-Path $cache $required) -PathType Leaf)) {
+            throw "Host codec payload is missing $required in $cache."
+        }
+    }
+    New-Item -ItemType Directory -Path $CodecDir -Force | Out-Null
+    Get-ChildItem -LiteralPath $cache -Force | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $CodecDir $_.Name) -Recurse -Force
+    }
+}
+
 if (!$ClientOnly) {
     $hostStage = Join-Path $repoRoot 'apps\windows-host\installers\staging\vvyc.Host.Rust'
     $hostExe = Join-Path $hostStage 'vvyc-host.exe'
@@ -97,6 +124,7 @@ if (!$ClientOnly) {
     $engineDir = Join-Path $hostStage 'engine'
     $codecDir = Join-Path $engineDir 'codecs'
     New-Item -ItemType Directory -Path $codecDir -Force | Out-Null
+    Copy-HostCodecs -CodecDir $codecDir
     foreach ($name in 'vvyc-stream-host.exe', 'vvyc-stream-service.exe') {
         $rootFile = Join-Path $hostStage $name
         if (Test-Path -LiteralPath $rootFile -PathType Leaf) {

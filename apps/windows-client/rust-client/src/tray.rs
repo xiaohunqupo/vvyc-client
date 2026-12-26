@@ -245,6 +245,9 @@ unsafe extern "system" fn tray_wnd_proc(
                                 }
                             }
                             let _guard = ResetGuard;
+                            if let Some(session) = crate::vvyc::load_session() {
+                                let _ = crate::vvyc::mark_self_offline(&session);
+                            }
                             let outcome = stop_host_and_service();
                             // Always clear the in-progress latch BEFORE showing any modal dialog,
                             // so dismissing or retrying never gets stuck ignoring clicks.
@@ -779,6 +782,16 @@ fn wait_for_service_stopped(max_polls: usize) -> bool {
     )
 }
 
+pub(crate) fn stop_host_stack() -> Result<(), String> {
+    match stop_host_and_service() {
+        StopServiceOutcome::Stopped => Ok(()),
+        StopServiceOutcome::UacCancelled => {
+            Err("已取消管理员权限授权，被控服务仍在运行。".into())
+        }
+        StopServiceOutcome::Failed => Err("未能停止后台被控服务。".into()),
+    }
+}
+
 fn stop_host_and_service() -> StopServiceOutcome {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
@@ -834,13 +847,65 @@ fn stop_host_and_service() -> StopServiceOutcome {
         return StopServiceOutcome::Failed;
     }
 
-    // 3. Service is confirmed stopped (or not installed); clean up remaining user-session Host processes.
-    let _ = Command::new("taskkill")
-        .args(["/F", "/IM", "vvyc-host.exe", "/IM", "vvyc-direct.exe"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
+    // 3. Service is stopped or was never installed. The client package can still
+    // leave the user-session host and stream engine running, and those processes
+    // are what keep the machine reachable.
+    if !stop_install_host_processes() {
+        return StopServiceOutcome::Failed;
+    }
 
     StopServiceOutcome::Stopped
+}
+
+fn stop_install_host_processes() -> bool {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let Some(root) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()))
+    else {
+        return false;
+    };
+    let root_text = root.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$root = '{root_text}'.TrimEnd('\\') + '\\'; Get-Process -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -and $_.Path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) -and $_.ProcessName -ne 'vvyc' }} | Stop-Process -Force -ErrorAction SilentlyContinue"
+    );
+    let _ = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    for _ in 0..20 {
+        if !install_host_processes_running(&root) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    !install_host_processes_running(&root)
+}
+
+fn install_host_processes_running(root: &std::path::Path) -> bool {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let root_text = root.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$root = '{root_text}'.TrimEnd('\\') + '\\'; @(Get-Process -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -and $_.Path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) -and $_.ProcessName -in @('vvyc-host','vvyc-stream-host','vvyc-stream-service','vvyc-direct','vvyc-web-host') }}).Count"
+    );
+    let Ok(output) = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    else {
+        return true;
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse::<u32>()
+        .unwrap_or(1)
+        > 0
 }
 
 unsafe fn build_notify_data(hwnd: HWND, icon: HICON) -> NOTIFYICONDATAW {

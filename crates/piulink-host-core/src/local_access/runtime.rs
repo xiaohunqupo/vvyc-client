@@ -124,9 +124,13 @@ impl HostRuntimeState {
         (ts_health.state == ComponentState::Ready, ts_ip)
     }
 
-    pub fn refresh_probes(&mut self) {
+    pub fn refresh_display_readiness(&mut self) {
         self.cached_vdev = self.virtual_devices.probe();
         self.cached_has_physical_display = crate::companion::has_active_physical_display();
+    }
+
+    pub fn refresh_probes(&mut self) {
+        self.refresh_display_readiness();
         self.cached_ssh = self.ssh.probe_status();
         let (ts_health, ts_ip) = probe_tailscale();
         self.cached_tailscale_ready = ts_health.state == ComponentState::Ready;

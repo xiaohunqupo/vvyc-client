@@ -13,7 +13,7 @@ use super::actions::{
     spawn_rotate_piu_invite, spawn_add_client_port, spawn_remove_client_port, spawn_save_engine_network,
     spawn_save_host_port, spawn_save_rendezvous, spawn_set_assist_access, spawn_set_lan_stealth,
     spawn_set_host_password, spawn_set_public_access, spawn_shared_autostart,
-    set_shared_theme, spawn_vv_action, switch_product_mode, device_address_matches,
+    set_shared_theme, spawn_vv_action, switch_product_mode, device_address_matches, lan_device_online,
     disconnect_all_vv_streams, disconnect_vv_target, show_vv_remote_window, vv_id_stream_target,
 };
 use super::state::{
@@ -63,6 +63,7 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
     let login_gate = s.vv.login_gate;
     let entered = logged_in || login_skipped;
     let busy = s.vv.busy || s.busy || s.connecting;
+    let searching_lan = s.vv.status.starts_with("正在搜索局域网");
     let qr_import_busy = s.qr_import_busy;
     let email = s.vv.email.clone();
     let server = s.vv.server.clone();
@@ -104,6 +105,8 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
     let selected_host = s.vv.selected_host().cloned();
     let piu_devices = s.devices.clone();
     let discovered = s.discovered.clone();
+    let lan_checked = s.vv.lan_checked;
+    let lan_reachable = s.vv.lan_reachable.clone();
     let selected_piu = piu_target(&selected_id).and_then(|target| {
         piu_devices
             .iter()
@@ -303,15 +306,17 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                 }
                                 button {
                                     r#type: "button",
-                                    class: "vv-icon-btn",
-                                    title: "搜索局域网",
+                                    class: if searching_lan { "vv-icon-btn is-searching" } else { "vv-icon-btn" },
+                                    title: if searching_lan { "正在搜索局域网" } else { "搜索局域网" },
                                     disabled: busy,
                                     onclick: move |_| spawn_piu_discover(state),
                                     Icon { kind: IconKind::RefreshCw, size: 14 }
                                 }
                             }
                             if piulink_open {
-                                if piu_devices.is_empty() && discovered.is_empty() {
+                                if searching_lan {
+                                    p { class: "vv-side-empty", "正在搜索局域网…" }
+                                } else if piu_devices.is_empty() && discovered.is_empty() {
                                     p { class: "vv-side-empty", "还没有 PiuLink 设备" }
                                 }
                                 for device in piu_devices.clone() {
@@ -323,10 +328,13 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                         let click_target = target.clone();
                                         let controlling = controlling_piu.iter().any(|item| item == &target);
                                         let online = controlling
-                                            || discovered.iter().any(|item| {
-                                                item.target() == device.target()
-                                                    || device_address_matches(&device.address, &item.address)
-                                            });
+                                            || lan_device_online(
+                                                lan_checked,
+                                                &lan_reachable,
+                                                &discovered,
+                                                &device.address,
+                                                device.target(),
+                                            );
                                         rsx! {
                                             button {
                                                 r#type: "button",
@@ -1277,7 +1285,7 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                                         } else if online {
                                                             "{detail}"
                                                         } else {
-                                                            "确认被控端已运行 vvyc-agent 后再刷新。"
+                                                            "被控端服务已停止，刷新后会显示为离线。"
                                                         }
                                                     }
                                                 }
@@ -1357,12 +1365,20 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                     .unwrap_or_else(|| target.clone());
                                 let any_live = !live_sessions.is_empty();
                                 let live_view = live.as_ref().is_some_and(|session| session.view_only);
+                                let online = live.is_some()
+                                    || lan_device_online(
+                                        lan_checked,
+                                        &lan_reachable,
+                                        &discovered,
+                                        &address,
+                                        &target,
+                                    );
                                 rsx! {
                                     div { class: "vv-stage",
                                         div { class: "vv-stage-head",
-                                            span { class: "vv-pill is-on",
-                                                i { class: "vv-dot is-on" }
-                                                "PiuLink"
+                                            span { class: if online { "vv-pill is-on" } else { "vv-pill" },
+                                                i { class: if online { "vv-dot is-on" } else { "vv-dot" } }
+                                                if online { "PiuLink" } else { "离线" }
                                             }
                                             h1 { "{name}" }
                                             button {
@@ -1388,8 +1404,8 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                         } else {
                                             button {
                                                 r#type: "button",
-                                                class: "vv-preview",
-                                                disabled: busy,
+                                                class: if online { "vv-preview" } else { "vv-preview is-offline" },
+                                                disabled: busy || !online,
                                                 onclick: move |_| {
                                                     if saved {
                                                         super::super::actions::start_stream(state, control_target.clone(), "Desktop".to_string(), None, None);
@@ -1398,8 +1414,8 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                                     }
                                                 },
                                                 div { class: "vv-preview-copy",
-                                                    strong { if live.is_some() { "正在建立远程连接" } else { "点击开始远程控制" } }
-                                                    p { "{address}" }
+                                                    strong { if live.is_some() { "正在建立远程连接" } else if online { "点击开始远程控制" } else { "设备当前离线" } }
+                                                    p { if online { "{address}" } else { "被控端服务已停止，刷新后会显示为离线。" } }
                                                 }
                                             }
                                         }
@@ -1407,7 +1423,7 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                             button {
                                                 r#type: "button",
                                                 class: "vv-action",
-                                                disabled: busy || !saved,
+                                                disabled: busy || !saved || !online,
                                                 onclick: move |_| open_piu_files(state, files_target.clone()),
                                                 Icon { kind: IconKind::Folder, size: 16 }
                                                 span { "文件传输" }
@@ -1415,7 +1431,7 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                             button {
                                                 r#type: "button",
                                                 class: "vv-action",
-                                                disabled: busy || !saved,
+                                                disabled: busy || !saved || !online,
                                                 onclick: move |_| open_piu_terminal(state, term_target.clone()),
                                                 Icon { kind: IconKind::Terminal, size: 16 }
                                                 span { "终端" }
@@ -1426,7 +1442,7 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                             button {
                                                 r#type: "button",
                                                 class: "vv-quick-card",
-                                                disabled: if live_ready { false } else { busy },
+                                                disabled: if live_ready { false } else { busy || !online },
                                                 onclick: {
                                                     let target = live_target.clone();
                                                     move |_| {
@@ -3044,6 +3060,7 @@ pub(crate) fn VvOverlay(mut state: Signal<MatteUiState>) -> Element {
     let prepared = state.read().prepared_update.is_some();
     let version = crate::settings::installed_version_label(&state.read().exe_path);
     let vv_version = super::VV_REMOTE_VERSION.trim();
+    let piulink_version = env!("CARGO_PKG_VERSION");
     rsx! {
         if locked {
             div { class: "vv-lock-screen",
@@ -3876,6 +3893,12 @@ pub(crate) const VV_REMOTE_CSS: &str = r#"
     border-top: 1px solid #e7edf3;
 }
 #piulink-demo .vv-icon-btn.is-fav { color: #d97706; }
+#piulink-demo .vv-icon-btn.is-searching svg {
+    animation: vv-search-spin .8s linear infinite;
+}
+@keyframes vv-search-spin {
+    to { transform: rotate(360deg); }
+}
 #piulink-demo .vv-assist { max-width: 720px; }
 #piulink-demo .vv-assist h1 { margin: 0; font-size: 26px; }
 #piulink-demo .vv-assist-title {
@@ -5441,6 +5464,7 @@ pub(crate) const VV_REMOTE_CSS: &str = r#"
 #piulink-demo[data-piu-theme="dark"] .vv-lock-field input { color: #e6edf5; }
 #piulink-demo[data-piu-theme="dark"] .vv-lock-alt { color: #8cb4ff; }
 #piulink-demo[data-piu-theme="dark"] .vv-switch { background: #3b4756; }
+#piulink-demo[data-piu-theme="dark"] .vv-switch:checked { background: #2f6fed; }
 #piulink-demo[data-piu-theme="dark"] .vv-ctrl-mark {
     background: #1d334d;
     border-color: #34527a;

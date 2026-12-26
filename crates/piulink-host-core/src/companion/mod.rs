@@ -22,7 +22,10 @@ mod types;
 mod tests;
 
 pub use context::CompanionContext;
-pub use enumeration::{enumerate_displays, has_active_physical_display, is_host_display_ready};
+pub use enumeration::{
+    enumerate_displays, has_active_physical_display, is_host_display_ready,
+    present_physical_monitor_ids,
+};
 pub use server::DisplayCompanionServer;
 #[allow(unused_imports)]
 pub(crate) use types::{PeerConnectionLimiter, PeerSlotGuard};
