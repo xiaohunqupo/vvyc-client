@@ -354,6 +354,11 @@ fn client_package_wxs_hardens_custom_actions_and_firewall_scope() {
         "SecureClientInstallFolder must run After=\"CreateFolders\""
     );
     assert!(
+        wxs.contains("<Component Id=\"ClientInstallLocation\"")
+            && wxs.contains("<CreateFolder />"),
+        "ClientInstallLocation must create INSTALLFOLDER before SecureClientInstallFolder"
+    );
+    assert!(
         !wxs.contains("NativeClientFileTransferTcp\" Name=\"PiuLink native file transfer\"\n                Program=\"[INSTALLFOLDER]PiuLink.Client.Rust.exe\" Port=\"48012-48013\" Protocol=\"tcp\" Profile=\"all\"")
             && !wxs.contains("Profile=\"all\""),
         "Client firewall exception must not open Profile=\"all\""

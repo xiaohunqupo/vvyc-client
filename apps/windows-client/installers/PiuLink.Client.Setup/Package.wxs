@@ -84,6 +84,7 @@
       <Directory Id="CompanyFolder" Name="vvyc">
         <Directory Id="INSTALLFOLDER" Name="vvyc Client">
           <Component Id="ClientInstallLocation" Guid="1A7C3E90-5B24-4D18-9F61-2C8A0E4B7D13">
+            <CreateFolder />
             <RegistryValue Root="HKLM" Key="Software\vvyc\Client" Name="InstallLocation"
                            Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
           </Component>

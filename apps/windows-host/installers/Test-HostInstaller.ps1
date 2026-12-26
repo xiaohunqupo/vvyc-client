@@ -367,4 +367,14 @@ if ($rust) {
         }
     }
 }
+$view = $database.OpenView("SELECT ``Target`` FROM ``CustomAction`` WHERE ``Action``='CleanupLegacyVvRemoteHostOnUninstall'")
+$view.Execute()
+$cleanup = $view.Fetch()
+if (-not $cleanup) { throw 'Host MSI is missing CleanupLegacyVvRemoteHostOnUninstall.' }
+$cleanupTarget = $cleanup.StringData(1)
+$view.Close()
+if ($cleanupTarget -notlike '*-LiteralPath ''HKLM:\Software\Classes\*\shell\VVRemote.Send''*' -or
+    $cleanupTarget -like '*ri ''HKLM:\Software\Classes\*\shell\VVRemote.Send''*') {
+    throw 'Host cleanup must delete the literal Classes\* shell verb; an unescaped * makes PowerShell enumerate every class key and stall setup.'
+}
 Write-Output 'PASS embedded engine, share target, service registration, migration guard, persistent identity, no nested installer or runtime config'

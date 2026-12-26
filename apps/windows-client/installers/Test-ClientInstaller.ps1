@@ -80,6 +80,25 @@ foreach ($required in $requiredRules) {
         throw "Client MSI is missing inbound firewall rule '$($required.Name)' for $($required.Program) port '$($required.Port)'."
     }
 }
+$sequenceView = $database.OpenView('SELECT `Action`, `Sequence` FROM `InstallExecuteSequence`')
+$sequenceView.Execute()
+$sequence = @{}
+while ($row = $sequenceView.Fetch()) { $sequence[$row.StringData(1)] = [int]$row.StringData(2) }
+$sequenceView.Close()
+foreach ($action in 'CreateFolders', 'SecureClientInstallFolder', 'InstallFiles') {
+    if (-not $sequence.ContainsKey($action)) { throw "Client MSI is missing execute action $action." }
+}
+if (-not ($sequence['CreateFolders'] -lt $sequence['SecureClientInstallFolder'] -and $sequence['SecureClientInstallFolder'] -lt $sequence['InstallFiles'])) {
+    throw 'SecureClientInstallFolder must run after CreateFolders and before InstallFiles.'
+}
+$folderView = $database.OpenView('SELECT `Directory_` FROM `CreateFolder`')
+$folderView.Execute()
+$createFolders = @()
+while ($row = $folderView.Fetch()) { $createFolders += $row.StringData(1) }
+$folderView.Close()
+if ('INSTALLFOLDER' -notin $createFolders) {
+    throw 'Client MSI must create INSTALLFOLDER before SecureClientInstallFolder runs icacls.'
+}
 $serviceView = $database.OpenView('SELECT `Name`, `DisplayName` FROM `ServiceInstall`')
 $serviceView.Execute()
 $services = @()
@@ -90,4 +109,4 @@ $serviceView.Close()
 if (@($services | Where-Object { $_.Name -eq 'vvyc-host' -and $_.DisplayName -eq 'VV远程 Streaming Service' }).Count -ne 1) {
     throw 'Client MSI does not install the vvyc-host streaming service.'
 }
-Write-Output 'PASS client files, inbound firewall rules, and streaming service.'
+Write-Output 'PASS client files, inbound firewall rules, install folder creation, and streaming service.'
