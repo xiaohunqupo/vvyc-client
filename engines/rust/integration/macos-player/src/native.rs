@@ -3,6 +3,7 @@
 
 use piulink_client_engine::playout_ring::AudioPlayoutRing;
 use serde::Serialize;
+#[cfg(target_os = "macos")]
 use std::ffi::CString;
 use std::sync::Arc;
 
@@ -18,6 +19,9 @@ pub const EV_MOUSE_REL: i32 = 5;
 pub const EV_SCROLL: i32 = 6;
 pub const EV_RESIZED: i32 = 7;
 pub const EV_TOOLBAR: i32 = 8;
+pub const EV_FOCUS_LOST: i32 = 9;
+pub const EV_SELECT_DISPLAY: i32 = 10;
+pub const EV_SET_ZOOM: i32 = 11;
 
 pub const TOOLBAR_FULLSCREEN: i32 = 1;
 pub const TOOLBAR_MOUSE_CAPTURE: i32 = 2;
@@ -29,6 +33,15 @@ pub const TOOLBAR_SHORTCUT_CAD: i32 = 7;
 pub const TOOLBAR_SHORTCUT_WIN_D: i32 = 8;
 pub const TOOLBAR_SHORTCUT_ALT_TAB: i32 = 9;
 pub const TOOLBAR_SHORTCUT_TASKMGR: i32 = 10;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct RawDisplayTab {
+    pub index: i32,
+    pub title_utf8: *const std::ffi::c_char,
+    pub is_primary: bool,
+    pub is_current: bool,
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -68,7 +81,7 @@ pub struct CodecProbeReport {
 
 #[cfg(target_os = "macos")]
 mod ffi {
-    use super::{RawGamepadState, RawWindowEvent};
+    use super::{RawDisplayTab, RawGamepadState, RawWindowEvent};
     use std::ffi::c_void;
     use std::os::raw::c_char;
 
@@ -76,6 +89,7 @@ mod ffi {
         pub fn pl_vt_probe(out_h264: *mut bool, out_hevc: *mut bool, out_av1: *mut bool);
         pub fn pl_vt_create(
             codec: i32,
+            video_format: i32,
             width: i32,
             height: i32,
             window: *mut c_void,
@@ -132,8 +146,15 @@ mod ffi {
         pub fn pl_window_toggle_fullscreen(win: *mut c_void);
         pub fn pl_window_toggle_mouse_capture(win: *mut c_void);
         pub fn pl_window_set_view_only(win: *mut c_void, view_only: bool);
+        pub fn pl_window_set_zoom_percent(win: *mut c_void, percent: i32);
         pub fn pl_window_show_toast(win: *mut c_void, text_utf8: *const c_char, duration_secs: f64);
         pub fn pl_window_set_status(win: *mut c_void, text_utf8: *const c_char);
+        pub fn pl_window_set_displays(
+            win: *mut c_void,
+            tabs: *const RawDisplayTab,
+            count: i32,
+            pending_index: i32,
+        );
         pub fn pl_window_destroy(win: *mut c_void);
 
         pub fn pl_gamepads_poll(
@@ -324,6 +345,17 @@ impl NativeWindow {
         }
     }
 
+    pub fn set_zoom_percent(&self, percent: u16) {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            ffi::pl_window_set_zoom_percent(self.raw as *mut std::ffi::c_void, i32::from(percent));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = percent;
+        }
+    }
+
     pub fn show_toast(&self, text: &str, duration_secs: f64) {
         #[cfg(target_os = "macos")]
         {
@@ -357,6 +389,46 @@ impl NativeWindow {
             let _ = text;
         }
     }
+
+    pub fn set_displays(
+        &self,
+        displays: &[crate::ipc::DisplayTabItem],
+        pending_index: Option<u32>,
+    ) {
+        #[cfg(target_os = "macos")]
+        {
+            let c_titles: Vec<CString> = displays
+                .iter()
+                .map(|d| {
+                    let clean = d.title.replace('\0', "");
+                    CString::new(clean).unwrap_or_else(|_| CString::new("屏幕").unwrap())
+                })
+                .collect();
+            let raw_tabs: Vec<RawDisplayTab> = displays
+                .iter()
+                .zip(c_titles.iter())
+                .map(|(d, c_str)| RawDisplayTab {
+                    index: d.index as i32,
+                    title_utf8: c_str.as_ptr(),
+                    is_primary: d.is_primary,
+                    is_current: d.current,
+                })
+                .collect();
+            let pending = pending_index.map_or(-1, |idx| idx as i32);
+            unsafe {
+                ffi::pl_window_set_displays(
+                    self.raw as *mut std::ffi::c_void,
+                    raw_tabs.as_ptr(),
+                    raw_tabs.len() as i32,
+                    pending,
+                );
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (displays, pending_index);
+        }
+    }
 }
 
 impl Drop for NativeWindow {
@@ -376,7 +448,8 @@ pub fn poll_gamepads(swap_face_buttons: bool) -> Vec<RawGamepadState> {
     {
         let mut buf = [RawGamepadState::default(); 4];
         let n = unsafe { ffi::pl_gamepads_poll(buf.as_mut_ptr(), 4, swap_face_buttons) };
-        buf[..(n.max(0) as usize)].to_vec()
+        let count = n.clamp(0, buf.len() as i32) as usize;
+        buf[..count].to_vec()
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -404,7 +477,13 @@ impl VtDecoder {
         #[cfg(target_os = "macos")]
         {
             let ptr = unsafe {
-                ffi::pl_vt_create(codec, width, height, window_handle as *mut std::ffi::c_void)
+                ffi::pl_vt_create(
+                    codec,
+                    video_format,
+                    width,
+                    height,
+                    window_handle as *mut std::ffi::c_void,
+                )
             };
             if ptr.is_null() {
                 return Err(format!("failed to create VideoToolbox decoder for {name}"));

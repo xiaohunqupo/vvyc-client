@@ -26,7 +26,17 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class FileTransferClient implements AutoCloseable {
     private static final ExecutorService pairingRefreshWorker = Executors.newSingleThreadExecutor();
     private static final java.util.concurrent.atomic.AtomicBoolean pairingRefreshRunning = new java.util.concurrent.atomic.AtomicBoolean();
-    private static final ConcurrentHashMap<String, Object> pairingLocks = new ConcurrentHashMap<>();
+    private static final Object[] PAIRING_STRIPES = new Object[32];
+    static {
+        for (int i = 0; i < PAIRING_STRIPES.length; i++) PAIRING_STRIPES[i] = new Object();
+    }
+    private static volatile String cachedDeviceId;
+    private static final int DEFAULT_TRANSFER_SO_TIMEOUT_MS = 30_000;
+
+    private static Object pairingLockFor(String host) {
+        int idx = host == null ? 0 : (host.hashCode() & 0x7fffffff) % PAIRING_STRIPES.length;
+        return PAIRING_STRIPES[idx];
+    }
     private static final ScheduledExecutorService watchdog = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread thread = new Thread(r, "PiuLink transfer timeout"); thread.setDaemon(true); return thread;
     });
@@ -37,6 +47,9 @@ public final class FileTransferClient implements AutoCloseable {
     private final String host;
     private final String deviceId;
     private volatile boolean cancelled;
+    private final Object socketLock = new Object();
+    private final java.util.Set<Socket> inFlightSockets =
+            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     private volatile Socket activeSocket;
     private volatile HttpURLConnection activePairing;
     private String token;
@@ -135,15 +148,28 @@ public final class FileTransferClient implements AutoCloseable {
     }
 
     static String deviceId(Context context) {
-        String androidId = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ANDROID_ID);
-        if (androidId != null && !androidId.isEmpty()) return "android-" + androidId.replaceAll("[^A-Za-z0-9_-]", "");
+        String existing = cachedDeviceId;
+        if (existing != null) return existing;
         synchronized (FileTransferClient.class) {
-            android.content.SharedPreferences saved = context.getSharedPreferences("file_transfer_identity", 0);
+            if (cachedDeviceId != null) return cachedDeviceId;
+            android.content.SharedPreferences saved = context.getApplicationContext()
+                    .getSharedPreferences("file_transfer_identity", Context.MODE_PRIVATE);
             String id = saved.getString("id", null);
-            if (id == null) {
-                id = "android-" + java.util.UUID.randomUUID();
-                if (!saved.edit().putString("id", id).commit()) throw new IllegalStateException("无法保存设备标识");
+            if (id == null || id.isEmpty()) {
+                if (FileTransferTokenStore.hasAnyToken(context)) {
+                    String androidId = Settings.Secure.getString(
+                            context.getContentResolver(), Settings.Secure.ANDROID_ID);
+                    String cleanId = androidId == null ? "" : androidId.replaceAll("[^A-Za-z0-9_-]", "");
+                    if (!cleanId.isEmpty()) {
+                        id = "android-" + cleanId;
+                    }
+                }
+                if (id == null || id.isEmpty()) {
+                    id = "android-" + java.util.UUID.randomUUID();
+                }
+                saved.edit().putString("id", id).apply();
             }
+            cachedDeviceId = id;
             return id;
         }
     }
@@ -180,7 +206,7 @@ public final class FileTransferClient implements AutoCloseable {
         final String operationId = java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         final long started = android.os.SystemClock.elapsedRealtime();
         LimeLog.infoEvent("transfer.android.pair_started", "file-transfer", "file transfer pairing started", operationId, LimeLog.fields("interactive", allowApproval));
-        synchronized (pairingLocks.computeIfAbsent(host, ignored -> new Object())) {
+        synchronized (pairingLockFor(host)) {
             ensureOpen();
             token = knownToken;
             if (computer == null || computer.uuid == null || computer.serverCert == null) throw new IOException("请先完成电脑的串流配对");
@@ -257,11 +283,19 @@ public final class FileTransferClient implements AutoCloseable {
             throw new IOException("文件名或传输授权无效");
         String cleanHost = NetHelper.stripIpv6Zone(host);
         try (Socket socket = openReceiver(cleanHost, operationId)) {
+            synchronized (socketLock) {
+                if (cancelled) {
+                    try { socket.close(); } catch (IOException ignored) { }
+                    throw new InterruptedIOException("传输已取消");
+                }
+                activeSocket = socket;
+            }
             LimeLog.infoEvent("transfer.android.connected", "file-transfer", "connected to file receiver", operationId, LimeLog.fields("port", port));
             socket.setSoTimeout(180000); socket.setTcpNoDelay(true); socket.setKeepAlive(true);
             AtomicLong progress = new AtomicLong(System.nanoTime());
             java.util.concurrent.atomic.AtomicBoolean timedOut = new java.util.concurrent.atomic.AtomicBoolean();
             ScheduledFuture<?> guard = watchdog.scheduleAtFixedRate(() -> {
+                if (cancelled) return;
                 if (System.nanoTime() - progress.get() > TimeUnit.MINUTES.toNanos(2)) {
                     timedOut.set(true);
                     try { socket.close(); } catch (IOException ignored) { }
@@ -290,12 +324,15 @@ public final class FileTransferClient implements AutoCloseable {
                 if (socket.getInputStream().read() != 1) throw new IOException("电脑未返回成功保存确认，请检查 Downloads/PiuLink 后再重试");
                 LimeLog.infoEvent("transfer.android.send_completed", "file-transfer", "outgoing file transfer acknowledged", operationId, LimeLog.fields("size_bytes", size, "elapsed_ms", android.os.SystemClock.elapsedRealtime() - started));
             } catch (IOException error) {
-                LimeLog.errEvent("transfer.android.send_failed", "file-transfer", "outgoing file transfer failed", error, operationId, LimeLog.fields("size_bytes", size, "timed_out", timedOut.get(), "elapsed_ms", android.os.SystemClock.elapsedRealtime() - started));
+                LimeLog.errEvent("transfer.android.send_failed", "file-transfer", "outgoing file transfer failed", error, operationId, LimeLog.fields("size_bytes", size, "timed_out", timedOut.get(), "cancelled", cancelled, "elapsed_ms", android.os.SystemClock.elapsedRealtime() - started));
+                if (cancelled) throw new InterruptedIOException("传输已取消");
                 if (timedOut.get()) throw new IOException("传输连续 2 分钟没有进展，连接已中止", error);
                 throw error;
             } finally { guard.cancel(false); }
         } finally {
-            activeSocket = null;
+            synchronized (socketLock) {
+                activeSocket = null;
+            }
         }
     }
 
@@ -323,19 +360,87 @@ public final class FileTransferClient implements AutoCloseable {
         saved.addAll(ConnectionHistory.savedEndpoints(context, pairedComputer.uuid));
         for (ComputerDetails.AddressTuple address : saved)
             if (address != null && address.address != null) direct.add(NetHelper.stripIpv6Zone(address.address));
-        long deadline = android.os.SystemClock.elapsedRealtime() + 12000;
+        java.util.List<String> candidates = new java.util.ArrayList<>();
         for (String address : direct) {
-            ensureOpen();
-            int remaining = (int)(deadline - android.os.SystemClock.elapsedRealtime());
-            if (remaining <= 0) break;
             try {
                 InetAddress target = InetAddress.getByName(address);
-                if (target.isLoopbackAddress() || target.isAnyLocalAddress()) continue;
-                Socket socket = connectVerified(address, port, Math.min(remaining, 2000));
-                LimeLog.infoEvent("transfer.android.direct_fallback", "file-transfer",
-                        "file receiver authenticated on saved host address", operationId, null);
-                return socket;
+                if (!target.isLoopbackAddress() && !target.isAnyLocalAddress()) {
+                    candidates.add(address);
+                }
             } catch (IOException unavailable) { last = unavailable; }
+        }
+        if (!candidates.isEmpty()) {
+            ExecutorService probePool = Executors.newFixedThreadPool(Math.min(4, candidates.size()));
+            CompletionService<Socket> cs = new ExecutorCompletionService<>(probePool);
+            java.util.List<Future<Socket>> futures = new java.util.ArrayList<>(candidates.size());
+            final Object raceLock = new Object();
+            final java.util.List<Socket> openedSockets = new java.util.ArrayList<>();
+            final boolean[] raceClosed = {false};
+            Socket winner = null;
+            try {
+                for (String address : candidates) {
+                    futures.add(cs.submit(() -> {
+                        ensureOpen();
+                        Socket s = connectVerified(address, port, 2500);
+                        boolean shouldClose;
+                        synchronized (raceLock) {
+                            shouldClose = raceClosed[0];
+                            if (!shouldClose) {
+                                openedSockets.add(s);
+                            }
+                        }
+                        if (shouldClose) {
+                            try { s.close(); } catch (IOException ignored) { }
+                            return null;
+                        }
+                        return s;
+                    }));
+                }
+                long deadline = android.os.SystemClock.elapsedRealtime() + 4000;
+                for (int i = 0; i < futures.size(); i++) {
+                    ensureOpen();
+                    long rem = deadline - android.os.SystemClock.elapsedRealtime();
+                    if (rem <= 0) break;
+                    Future<Socket> done = cs.poll(rem, TimeUnit.MILLISECONDS);
+                    if (done == null) break;
+                    try {
+                        Socket candidate = done.get();
+                        if (candidate == null) continue;
+                        winner = candidate;
+                        synchronized (socketLock) {
+                            if (cancelled) {
+                                try { winner.close(); } catch (IOException ignored) { }
+                                throw new InterruptedIOException("传输已取消");
+                            }
+                            activeSocket = winner;
+                        }
+                        for (Future<Socket> f : futures) {
+                            if (f != done) f.cancel(true);
+                        }
+                        LimeLog.infoEvent("transfer.android.direct_fallback", "file-transfer",
+                                "file receiver authenticated on saved host address", operationId, null);
+                        return winner;
+                    } catch (ExecutionException ex) {
+                        if (ex.getCause() instanceof IOException) {
+                            last = (IOException) ex.getCause();
+                        }
+                    }
+                }
+            } finally {
+                java.util.List<Socket> toClose;
+                synchronized (raceLock) {
+                    raceClosed[0] = true;
+                    toClose = new java.util.ArrayList<>(openedSockets);
+                    openedSockets.clear();
+                }
+                for (Socket s : toClose) {
+                    if (s != winner) {
+                        try { s.close(); } catch (IOException ignored) { }
+                    }
+                }
+                for (Future<Socket> f : futures) f.cancel(true);
+                probePool.shutdownNow();
+            }
         }
         ensureOpen();
         throw new IOException("无法通过直连隧道或已保存地址连接文件接收服务，请更新电脑上的 PiuLink 后重试", last);
@@ -345,20 +450,53 @@ public final class FileTransferClient implements AutoCloseable {
         Network network = NetHelper.getBindableLocalNetworkForAddress(context, address);
         for (;;) {
             Socket transport = new Socket();
-            activeSocket = transport;
+            synchronized (socketLock) {
+                if (cancelled) {
+                    try { transport.close(); } catch (IOException ignored) { }
+                    throw new InterruptedIOException("传输已取消");
+                }
+                inFlightSockets.add(transport);
+            }
+            Socket verified = null;
             try {
                 ensureOpen();
                 if (network != null) network.bindSocket(transport);
                 transport.connect(new InetSocketAddress(address, targetPort), timeout);
                 transport.setSoTimeout(timeout);
-                return FileTransferTls.handshake(context, transport,
+                verified = FileTransferTls.handshake(context, transport,
                         java.util.Collections.singletonList(pairedComputer), true);
+                synchronized (socketLock) {
+                    if (cancelled) {
+                        try { verified.close(); } catch (IOException ignored) { }
+                        try { transport.close(); } catch (IOException ignored) { }
+                        throw new InterruptedIOException("传输已取消");
+                    }
+                    inFlightSockets.add(verified);
+                }
+                verified.setSoTimeout(DEFAULT_TRANSFER_SO_TIMEOUT_MS);
+                return verified;
             } catch (Exception failure) {
+                synchronized (socketLock) {
+                    inFlightSockets.remove(transport);
+                    if (verified != null) {
+                        inFlightSockets.remove(verified);
+                    }
+                }
+                if (verified != null) {
+                    try { verified.close(); } catch (IOException ignored) { }
+                }
                 try { transport.close(); } catch (IOException ignored) { }
                 if (network == null || cancelled || (!(failure instanceof SecurityException)
                         && (!(failure instanceof IOException) || !NetHelper.isNetworkBindingDenied(failure)))) throw failure;
                 NetHelper.noteDirectNetworkBindingDenied(network);
                 network = null;
+            } finally {
+                if (verified != null) {
+                    synchronized (socketLock) {
+                        inFlightSockets.remove(transport);
+                        inFlightSockets.remove(verified);
+                    }
+                }
             }
         }
     }
@@ -368,8 +506,22 @@ public final class FileTransferClient implements AutoCloseable {
     }
     @Override public void close() {
         cancelled = true;
-        Socket socket = activeSocket;
-        if (socket != null) try { socket.close(); } catch (IOException ignored) { }
+        Socket currentActive;
+        java.util.List<Socket> pendingSockets;
+        synchronized (socketLock) {
+            currentActive = activeSocket;
+            activeSocket = null;
+            pendingSockets = new java.util.ArrayList<>(inFlightSockets);
+            inFlightSockets.clear();
+        }
+        if (currentActive != null) {
+            try { currentActive.close(); } catch (IOException ignored) { }
+        }
+        for (Socket s : pendingSockets) {
+            if (s != null && s != currentActive) {
+                try { s.close(); } catch (IOException ignored) { }
+            }
+        }
         HttpURLConnection connection = activePairing;
         if (connection != null) connection.disconnect();
     }

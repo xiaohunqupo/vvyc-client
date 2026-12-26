@@ -10,6 +10,7 @@ const QDC_DATABASE_CURRENT: u32 = 4;
 const DISPLAYCONFIG_PATH_ACTIVE: u32 = 1;
 const DISPLAYCONFIG_PATH_MODE_IDX_INVALID: u32 = u32::MAX;
 const DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE: u32 = 1;
+const DISPLAYCONFIG_MODE_INFO_TYPE_TARGET: u32 = 2;
 
 const SDC_USE_DATABASE_CURRENT: u32 = 0x0F;
 const SDC_TOPOLOGY_SUPPLIED: u32 = 0x10;
@@ -168,13 +169,23 @@ fn utf16_slice_to_string(buf: &[u16]) -> String {
 }
 
 fn read_topology(flags: u32) -> Option<(Vec<PathInfo>, Vec<ModeInfo>)> {
+    const MAX_DISPLAY_PATHS: u32 = 4096;
+    const MAX_DISPLAY_MODES: u32 = 65536;
+
     let mut num_paths: u32 = 0;
     let mut num_modes: u32 = 0;
     if unsafe { GetDisplayConfigBufferSizes(flags, &mut num_paths, &mut num_modes) } != 0 {
         return None;
     }
-    let mut paths: Vec<PathInfo> = unsafe { vec![std::mem::zeroed(); num_paths as usize] };
-    let mut modes: Vec<ModeInfo> = unsafe { vec![std::mem::zeroed(); num_modes as usize] };
+    if num_paths > MAX_DISPLAY_PATHS || num_modes > MAX_DISPLAY_MODES {
+        return None;
+    }
+    let mut paths: Vec<PathInfo> = Vec::new();
+    paths.try_reserve_exact(num_paths as usize).ok()?;
+    paths.resize(num_paths as usize, unsafe { std::mem::zeroed() });
+    let mut modes: Vec<ModeInfo> = Vec::new();
+    modes.try_reserve_exact(num_modes as usize).ok()?;
+    modes.resize(num_modes as usize, unsafe { std::mem::zeroed() });
     let rc = unsafe {
         QueryDisplayConfig(
             flags,
@@ -625,9 +636,7 @@ pub fn activate_exclusive_display_impl(
     windows_name: &str,
     virtual_only: bool,
 ) -> Result<bool> {
-    let active_paths = read_topology(QDC_ONLY_ACTIVE_PATHS)
-        .map(|(paths, _)| paths)
-        .unwrap_or_default();
+    let (active_paths, active_modes) = read_topology(QDC_ONLY_ACTIVE_PATHS).unwrap_or_default();
     if !windows_name.trim().is_empty()
         && active_paths.len() == 1
         && get_source_name(&active_paths[0]).eq_ignore_ascii_case(windows_name)
@@ -638,6 +647,7 @@ pub fn activate_exclusive_display_impl(
         return Ok(false);
     };
 
+    let mut exact_active_match: Option<PathInfo> = None;
     let mut candidates: Vec<PathInfo> = Vec::new();
     if !windows_name.trim().is_empty() {
         // Match the exact currently active path for `windows_name` first so we isolate
@@ -658,6 +668,7 @@ pub fn activate_exclusive_display_impl(
                     .find(|p| get_source_name(p).eq_ignore_ascii_case(windows_name))
             });
         if let Some(exact_active) = exact_active {
+            exact_active_match = Some(*exact_active);
             candidates.push(*exact_active);
             for p in &all_paths {
                 if p.target.target_available != 0
@@ -705,6 +716,67 @@ pub fn activate_exclusive_display_impl(
     }
     if candidates.is_empty() {
         return Ok(false);
+    }
+
+    // Preserve the active monitor's live source/target ModeInfo when isolating it so
+    // Windows CCD does not revert the display to a stale single-monitor fallback mode
+    // (such as 1366x768) in mixed-resolution multi-monitor setups.
+    if let Some(mut preserved) = exact_active_match {
+        let mut preserved_modes: Vec<ModeInfo> = Vec::with_capacity(2);
+        let src_idx = preserved.source.mode_info_idx;
+        let tgt_idx = preserved.target.mode_info_idx;
+        if src_idx != DISPLAYCONFIG_PATH_MODE_IDX_INVALID {
+            if let Some(mut src_mode) = active_modes.get(src_idx as usize).copied() {
+                if src_mode.info_type == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
+                    set_source_mode_position(&mut src_mode, 0, 0);
+                    preserved.source.mode_info_idx = preserved_modes.len() as u32;
+                    preserved_modes.push(src_mode);
+                } else {
+                    preserved.source.mode_info_idx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                }
+            } else {
+                preserved.source.mode_info_idx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            }
+        }
+        if tgt_idx != DISPLAYCONFIG_PATH_MODE_IDX_INVALID {
+            if let Some(tgt_mode) = active_modes.get(tgt_idx as usize).copied() {
+                if tgt_mode.info_type == DISPLAYCONFIG_MODE_INFO_TYPE_TARGET {
+                    preserved.target.mode_info_idx = preserved_modes.len() as u32;
+                    preserved_modes.push(tgt_mode);
+                } else {
+                    preserved.target.mode_info_idx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                }
+            } else {
+                preserved.target.mode_info_idx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            }
+        }
+        if !preserved_modes.is_empty() {
+            preserved.flags |= DISPLAYCONFIG_PATH_ACTIVE;
+            let route = [preserved];
+            let val = unsafe {
+                SetDisplayConfig(
+                    1,
+                    route.as_ptr(),
+                    preserved_modes.len() as u32,
+                    preserved_modes.as_ptr(),
+                    SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_VALIDATE | SDC_ALLOW_CHANGES,
+                )
+            };
+            if val == 0 {
+                let app = unsafe {
+                    SetDisplayConfig(
+                        1,
+                        route.as_ptr(),
+                        preserved_modes.len() as u32,
+                        preserved_modes.as_ptr(),
+                        SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_APPLY | SDC_ALLOW_CHANGES,
+                    )
+                };
+                if app == 0 {
+                    return Ok(true);
+                }
+            }
+        }
     }
 
     let mut last_val_err = None;

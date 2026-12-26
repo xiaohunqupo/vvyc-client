@@ -319,6 +319,51 @@ impl PointerTarget {
             None => Err(InputRejected.into()),
         })
     }
+
+    fn warp_cursor_into_monitor_if_outside(&self, switched_monitor: bool) {
+        #[cfg(test)]
+        {
+            let _ = switched_monitor;
+        }
+        #[cfg(not(test))]
+        {
+            if self.monitor == 0 {
+                return;
+            }
+            use windows_sys::Win32::{
+                Foundation::POINT,
+                Graphics::Gdi::{GetMonitorInfoW, MONITORINFO},
+                UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos, MONITORINFOF_PRIMARY},
+            };
+            with_per_monitor_dpi(|| unsafe {
+                let mut info = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(self.monitor as _, &mut info) == 0 {
+                    return;
+                }
+                let is_secondary = (info.dwFlags & MONITORINFOF_PRIMARY) == 0;
+                if !switched_monitor && !is_secondary {
+                    return;
+                }
+                let mut cursor = POINT::default();
+                if GetCursorPos(&mut cursor) == 0 {
+                    return;
+                }
+                let rc = info.rcMonitor;
+                let inside = cursor.x >= rc.left
+                    && cursor.x < rc.right
+                    && cursor.y >= rc.top
+                    && cursor.y < rc.bottom;
+                if !inside {
+                    let cx = rc.left + (rc.right - rc.left) / 2;
+                    let cy = rc.top + (rc.bottom - rc.top) / 2;
+                    let _ = SetCursorPos(cx, cy);
+                }
+            });
+        }
+    }
 }
 
 fn with_per_monitor_dpi<T>(f: impl FnOnce() -> T) -> T {
@@ -512,8 +557,18 @@ fn is_password_focus() -> bool {
     (style & ES_PASSWORD) != 0
 }
 
+pub(crate) const VK_CAPITAL_CODE: u8 = 0x14;
+
+pub(crate) fn is_caps_lock_on() -> bool {
+    unsafe { (GetKeyState(i32::from(VK_CAPITAL.0)) & 1) != 0 }
+}
+
 fn ascii_char_events(ch: char) -> Option<Vec<INPUT>> {
-    let (vk, need_shift) = match ch {
+    ascii_char_events_with_caps_lock(ch, is_caps_lock_on())
+}
+
+fn ascii_char_events_with_caps_lock(ch: char, caps_lock_on: bool) -> Option<Vec<INPUT>> {
+    let (vk, base_shift) = match ch {
         '\r' | '\n' => (0x0Du8, false),
         '\t' => (0x09u8, false),
         ' '..='~' => {
@@ -529,6 +584,11 @@ fn ascii_char_events(ch: char) -> Option<Vec<INPUT>> {
             (vk, shift_state == 1)
         }
         _ => return None,
+    };
+    let need_shift = if ch.is_ascii_alphabetic() {
+        base_shift ^ caps_lock_on
+    } else {
+        base_shift
     };
     let scan = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) as u16 };
     let mut flags = KEYBD_EVENT_FLAGS::default();
@@ -1219,6 +1279,7 @@ impl SessionInput {
         self.input_result(result)
     }
     pub fn select_target(&mut self, target: PointerTarget) -> Result<()> {
+        let prev_monitor = self.target.as_ref().map(|t| t.monitor);
         if self.target.as_ref() != Some(&target) {
             self.locked_abs_anchor = None;
             if let Some(pointers) = &mut self.pointers {
@@ -1227,11 +1288,19 @@ impl SessionInput {
         }
         // Some receivers suppress repeated absolute coordinates. Preserve the
         // remote pointer location on a new output even when the next event is only a click.
+        let mut warped_by_absolute = false;
         if let Some((point, extent)) = self.absolute {
             self.absolute_position_pending = true;
             if self.input_result(target.send_absolute(point, extent))? {
                 self.absolute_position_pending = false;
+                warped_by_absolute = true;
             }
+        }
+        // When switching to a different monitor (e.g. extending to a virtual display)
+        // or starting on a secondary display while using relative/trackpad input,
+        // ensure the OS cursor is not left stranded on another monitor.
+        if !warped_by_absolute && prev_monitor != Some(target.monitor) {
+            target.warp_cursor_into_monitor_if_outside(prev_monitor.is_some());
         }
         self.target = Some(target);
         Ok(())
@@ -2012,13 +2081,35 @@ mod tests {
     }
     #[test]
     fn ascii_password_chars_map_to_scancode_press_and_release() {
-        let lower = ascii_char_events('a').expect("lowercase ASCII maps to scancodes");
+        let lower = ascii_char_events_with_caps_lock('a', false)
+            .expect("lowercase ASCII maps to scancodes");
         assert_eq!(lower.len(), 2);
-        let upper = ascii_char_events('A').expect("uppercase ASCII maps with Shift");
+        let upper = ascii_char_events_with_caps_lock('A', false)
+            .expect("uppercase ASCII maps with Shift");
         assert_eq!(upper.len(), 4);
-        let enter = ascii_char_events('\n').expect("newline maps to Return");
+        let enter = ascii_char_events_with_caps_lock('\n', false)
+            .expect("newline maps to Return");
         assert_eq!(enter.len(), 2);
-        assert!(ascii_char_events('密').is_none());
+        assert!(ascii_char_events_with_caps_lock('密', false).is_none());
+    }
+
+    #[test]
+    fn ascii_password_chars_invert_shift_for_letters_when_caps_lock_on() {
+        let lower = ascii_char_events_with_caps_lock('a', true)
+            .expect("lowercase ASCII with Caps Lock ON needs Shift");
+        assert_eq!(lower.len(), 4);
+        let upper = ascii_char_events_with_caps_lock('A', true)
+            .expect("uppercase ASCII with Caps Lock ON omits Shift");
+        assert_eq!(upper.len(), 2);
+        let digit = ascii_char_events_with_caps_lock('1', true)
+            .expect("digits unaffected by Caps Lock");
+        assert_eq!(digit.len(), 2);
+        let symbol = ascii_char_events_with_caps_lock('!', true)
+            .expect("shifted symbols unaffected by Caps Lock");
+        assert_eq!(symbol.len(), 4);
+        let enter = ascii_char_events_with_caps_lock('\n', true)
+            .expect("newline unaffected by Caps Lock");
+        assert_eq!(enter.len(), 2);
     }
 
     #[test]

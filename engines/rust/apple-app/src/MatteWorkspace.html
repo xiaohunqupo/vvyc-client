@@ -1047,7 +1047,7 @@ function dualMonitorSvg(isolated) {
       '<path d="M250 102 H284 L288 116 H246 Z" fill="rgba(255,255,255,0.12)"/>' +
       '<rect x="234" y="116" width="66" height="4" rx="2" fill="rgba(255,255,255,0.18)"/>' +
       '<text x="267" y="50" text-anchor="middle" fill="#8DA1B0" font-size="13" font-weight="600" letter-spacing="1">zZ</text>' +
-      '<text x="267" y="70" text-anchor="middle" fill="#8DA1B0" font-size="10.5">' + (isolated ? '实体屏已自动熄灭' : '实体屏保持亮屏') + '</text>' +
+      '<text x="267" y="70" text-anchor="middle" fill="#8DA1B0" font-size="10.5">' + (isolated ? '仅串流虚拟超级屏（物理屏独立）' : '实体屏保持亮屏') + '</text>' +
       '<rect x="34" y="34" width="174" height="100" rx="12" fill="rgba(18,34,42,0.86)" stroke="#8EC5D0" stroke-width="1.8" filter="url(#plSoftGlow)"/>' +
       '<rect x="43" y="43" width="156" height="82" rx="7" fill="url(#plVddGlow)" stroke="rgba(142,197,208,0.42)"/>' +
       '<rect x="52" y="52" width="44" height="62" rx="4" fill="rgba(142,197,208,0.12)" stroke="rgba(142,197,208,0.22)"/>' +
@@ -1219,7 +1219,7 @@ function renderHostSettingsBody() {
         '<div class="p-inline-actions" style="flex-wrap:wrap">' +
           '<button type="button" class="p-btn p-secondary p-compact-pill" data-action="host-settings-cmd" data-cmd="open-inbox">打开接收目录</button>' +
           '<button type="button" class="p-btn p-secondary p-compact-pill" data-action="host-settings-cmd" data-cmd="open-logs">打开日志目录</button>' +
-          '<button type="button" class="p-btn p-secondary p-compact-pill" data-action="export-skill">导出 AI 诊断报告</button>' +
+          '<button type="button" class="p-btn p-secondary p-compact-pill" data-action="export-diagnostics-report">导出 AI 诊断报告</button>' +
         '</div></div>') +
       secRow('音频、输入与系统服务', '配置 macOS 辅助功能输入、音频路由、开机自启与会话守护。',
         '<div class="p-setting-row"><span>音频路由</span><select class="p-field" id="p-host-audio-route">' +
@@ -1728,7 +1728,7 @@ function selfCheckModal() {
   foot(
     withAction('host-settings-cmd', '重置旧版权限记录', 'Shield', 'p-btn p-secondary', 'data-cmd="reset-tcc-permissions"') +
     withAction('host-settings-cmd', '重新自查', 'RefreshCw', 'p-btn p-secondary', 'data-cmd="recheck-permissions"') +
-    withAction('export-skill', '导出诊断报告', 'ArrowDownToLine', 'p-btn p-secondary') +
+    withAction('export-diagnostics-report', '导出诊断报告', 'ArrowDownToLine', 'p-btn p-secondary') +
     withAction('close-local-modal', '完成', null, 'p-btn p-primary')
   );
 }
@@ -2271,7 +2271,12 @@ window.PiuLinkRender = next => {
   }
   lastMenu=nextMenu;
   if(inputRevision!==next.inputRevision) { inputRevision=next.inputRevision; if(next.inputAddress) { newAddress=next.inputAddress; seen.delete($('#p-modal-content')); } }
+  const prevSkippedVer = typeof state.skippedUpdateVersion === 'string' ? state.skippedUpdateVersion : null;
+  const prevDismissedJson = Array.isArray(state.dismissedAnnouncements) ? JSON.stringify(state.dismissedAnnouncements) : null;
   state=next;
+  if (typeof window.__plSyncNoticesFromNative === 'function') {
+    window.__plSyncNoticesFromNative(state, prevSkippedVer, prevDismissedJson);
+  }
   const demo = $('#piulink-demo');
   demo.dataset.piuTheme = state.theme || 'dark';
   demo.className=(state.transparent===false?'p-solid ':'')+(state.reducedMotion?'p-reduced-motion':'');
@@ -2976,12 +2981,15 @@ document.addEventListener('keydown', event => {
   let appleAnnouncements = [];
   let appleUpdate = null;
 
+  const hasNativeBridge = () => Boolean(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.piulink);
+
   function loadDismissed() {
     const out = new Set();
     if (Array.isArray(state.dismissedAnnouncements)) {
       for (const id of state.dismissedAnnouncements) {
         if (typeof id === 'string' && id.trim()) out.add(id.trim());
       }
+      if (hasNativeBridge()) return [...out];
     }
     try {
       const raw = JSON.parse(localStorage.getItem(KEY_DISMISSED) || '[]');
@@ -2998,8 +3006,10 @@ document.addEventListener('keydown', event => {
     try { localStorage.setItem(KEY_DISMISSED, JSON.stringify(list)); } catch (_) {}
   }
   function loadSkipped() {
-    const persisted = typeof state.skippedUpdateVersion === 'string' ? state.skippedUpdateVersion.trim() : '';
-    if (persisted) return persisted;
+    if (typeof state.skippedUpdateVersion === 'string') {
+      const persisted = state.skippedUpdateVersion.trim();
+      if (persisted || hasNativeBridge()) return persisted;
+    }
     try { return String(localStorage.getItem(KEY_SKIPPED) || '').trim(); } catch (_) { return ''; }
   }
   function saveSkipped(ver) {
@@ -3007,6 +3017,26 @@ document.addEventListener('keydown', event => {
     state.skippedUpdateVersion = trimmed;
     try { localStorage.setItem(KEY_SKIPPED, trimmed); } catch (_) {}
   }
+  window.__plSyncNoticesFromNative = function(nextState, prevSkippedVer, prevDismissedJson) {
+    let changed = false;
+    if (nextState && typeof nextState.skippedUpdateVersion === 'string') {
+      const syncedSkip = nextState.skippedUpdateVersion.trim();
+      try { localStorage.setItem(KEY_SKIPPED, syncedSkip); } catch (_) {}
+      if (prevSkippedVer !== null && prevSkippedVer.trim() !== syncedSkip) changed = true;
+    }
+    if (nextState && Array.isArray(nextState.dismissedAnnouncements)) {
+      const cleanList = nextState.dismissedAnnouncements
+        .filter(id => typeof id === 'string' && id.trim())
+        .map(id => id.trim());
+      try { localStorage.setItem(KEY_DISMISSED, JSON.stringify(cleanList)); } catch (_) {}
+      if (prevDismissedJson !== null && prevDismissedJson !== JSON.stringify(nextState.dismissedAnnouncements)) {
+        changed = true;
+      }
+    }
+    if (changed && typeof seen !== 'undefined' && typeof $ === 'function') {
+      seen.delete($('#p-home-content'));
+    }
+  };
   function itemId(t, b) {
     let h = 2166136261;
     const s = String(t) + '\n' + String(b);
@@ -3039,7 +3069,7 @@ document.addEventListener('keydown', event => {
         '</div>'
       );
     }
-    for (const item of appleAnnouncements.filter(a => !dismissed.includes(a.id)).slice(0, 3)) {
+    for (const item of appleAnnouncements.filter(a => !dismissed.includes(a.id)).slice(0, 1)) {
       parts.push(
         '<div class="p-announcement-card" role="note">' +
           '<div class="p-notice-copy">' +
@@ -3061,11 +3091,15 @@ document.addEventListener('keydown', event => {
   document.addEventListener('click', ev => {
     const dismissBtn = ev.target && ev.target.closest ? ev.target.closest('[data-apple-dismiss-ann]') : null;
     if (dismissBtn) {
-      const id = dismissBtn.getAttribute('data-apple-dismiss-ann');
+      const clickedId = dismissBtn.getAttribute('data-apple-dismiss-ann');
       const list = loadDismissed();
-      if (id && !list.includes(id)) { list.push(id); saveDismissed(list); }
-      if (id) msg('dismiss-announcement', { id });
-      appleAnnouncements = appleAnnouncements.filter(a => a.id !== id);
+      const idsToDismiss = new Set(appleAnnouncements.map(a => a && a.id).filter(Boolean));
+      if (clickedId) idsToDismiss.add(clickedId);
+      for (const id of idsToDismiss) {
+        if (!list.includes(id)) list.push(id);
+        msg('dismiss-announcement', { id });
+      }
+      saveDismissed(list);
       repaintHome();
       return;
     }
@@ -3074,7 +3108,6 @@ document.addEventListener('keydown', event => {
       const ver = skipBtn.getAttribute('data-apple-skip-ver');
       saveSkipped(ver);
       if (ver) msg('skip-update-version', { version: ver });
-      appleUpdate = null;
       repaintHome();
       return;
     }
@@ -3092,7 +3125,7 @@ document.addEventListener('keydown', event => {
         const data = await res.json();
         if (!data || data.version !== 1 || !Array.isArray(data.items)) continue;
         const items = [];
-        for (const entry of data.items.slice(0, 3)) {
+        for (const entry of data.items) {
           if (!entry) continue;
           const lang = (navigator.language || 'zh-CN').toLowerCase();
           const isZh = lang.startsWith('zh');
@@ -3126,7 +3159,9 @@ document.addEventListener('keydown', event => {
   }
   async function checkUpdates() {
     if (state.appStore) return;
-    const channel = state.isMac ? 'mac-arm64' : 'ios-client';
+    const channel = (typeof state.updateChannel === 'string' && state.updateChannel.trim())
+      ? state.updateChannel.trim()
+      : (state.isMac ? 'mac-arm64' : 'ios-client');
     const skipped = loadSkipped();
     for (const url of CHANNELS_URLS) {
       try {
@@ -3134,7 +3169,8 @@ document.addEventListener('keydown', event => {
         if (!res.ok) continue;
         const catalog = await res.json();
         const rel = catalog && catalog[channel];
-        if (rel && rel.version && isNewer(rel.version, state.version) && rel.version !== skipped) {
+        if (!rel || !rel.version) continue;
+        if (isNewer(rel.version, state.version) && rel.version !== skipped) {
           appleUpdate = { version: rel.version, tag: rel.tag || ('v' + rel.version) };
           repaintHome();
         }

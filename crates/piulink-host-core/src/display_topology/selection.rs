@@ -244,6 +244,60 @@ pub fn apply_display_selection(
         disable_other_virtual_displays_after_exclusive_focus(None, &target);
     }
 
+    #[cfg(windows)]
+    if req.exclusive_display == Some(true)
+        && !target.is_virtual
+        && target.device_id != "headless-fallback"
+        && target.width > 0
+        && target.height > 0
+    {
+        let after_displays = enumerate_displays();
+        if let Some(cur) = after_displays
+            .iter()
+            .find(|d| d.device_id == target.device_id || d.windows_name == target.windows_name)
+        {
+            if cur.width != target.width
+                || cur.height != target.height
+                || (target.refresh_rate > 0 && cur.refresh_rate != target.refresh_rate)
+            {
+                let hz = (target.refresh_rate > 0).then_some(target.refresh_rate);
+                match apply_win32_display_mode(
+                    &cur.windows_name,
+                    target.width,
+                    target.height,
+                    hz,
+                    false,
+                ) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        eprintln!(
+                            "WARN: post-isolation display mode recovery declined for {} ({}x{}@{:?}Hz, current {}x{}@{}Hz)",
+                            cur.windows_name,
+                            target.width,
+                            target.height,
+                            hz,
+                            cur.width,
+                            cur.height,
+                            cur.refresh_rate
+                        );
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "WARN: post-isolation display mode recovery failed for {} ({}x{}@{:?}Hz, current {}x{}@{}Hz): {err}",
+                            cur.windows_name,
+                            target.width,
+                            target.height,
+                            hz,
+                            cur.width,
+                            cur.height,
+                            cur.refresh_rate
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     let applied_mode = apply_windows_mode_if_requested(&target, req)?;
     let applied_scale_percent = if let Some(scale) = req.scale_percent {
         if target.device_id != "headless-fallback" && set_display_scale(&target.windows_name, scale)? {
@@ -334,8 +388,28 @@ pub(super) fn apply_windows_mode_if_requested(
         if target.device_id == "headless-fallback" {
             return Ok(false);
         }
+        // Physical displays keep their Windows desktop mode during exclusive selection;
+        // guard against legacy mobile clients that mistakenly send a stale per-host
+        // resolution (e.g. 1366x768 from another monitor) on exclusive physical select.
+        if !target.is_virtual && req.exclusive_display == Some(true) {
+            return Ok(false);
+        }
         if target.is_virtual {
-            let _ = ensure_vdd_custom_mode(width, height, req.refresh_rate);
+            let xml_changed = ensure_vdd_custom_mode(width, height, req.refresh_rate).unwrap_or(false);
+            let mode_visible = target.modes.iter().any(|m| {
+                m.width == width
+                    && m.height == height
+                    && req
+                        .refresh_rate
+                        .is_none_or(|hz| (m.fps as i64 - hz as i64).abs() <= 1)
+            });
+            if xml_changed || !mode_visible {
+                let _ = crate::virtual_devices::refresh_and_verify_vdd_mode(
+                    &target.windows_name,
+                    width,
+                    height,
+                );
+            }
         }
         match apply_win32_display_mode(
             &target.windows_name,

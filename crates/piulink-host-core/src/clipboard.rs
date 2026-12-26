@@ -16,7 +16,7 @@ pub fn set_clipboard_text(text: &str) -> Result<()> {
     #[cfg(not(windows))]
     {
         let _ = text;
-        Ok(())
+        bail!("Clipboard write is unsupported on this platform.");
     }
 }
 
@@ -28,15 +28,27 @@ pub fn get_clipboard_text() -> Result<Option<String>> {
     }
     #[cfg(not(windows))]
     {
-        Ok(None)
+        bail!("Clipboard read is unsupported on this platform.")
     }
+}
+
+#[cfg(windows)]
+fn open_clipboard_with_retry() -> bool {
+    use windows_sys::Win32::System::DataExchange::OpenClipboard;
+    for _ in 0..5 {
+        if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    false
 }
 
 #[cfg(windows)]
 fn set_windows_clipboard_text(text: &str) -> Result<()> {
     use windows_sys::Win32::Foundation::GlobalFree;
     use windows_sys::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+        CloseClipboard, EmptyClipboard, SetClipboardData,
     };
     use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 
@@ -58,16 +70,7 @@ fn set_windows_clipboard_text(text: &str) -> Result<()> {
         std::ptr::copy_nonoverlapping(wide.as_ptr(), locked, wide.len());
         GlobalUnlock(hmem);
 
-        // Retry briefly if another process holds the clipboard lock.
-        let mut opened = false;
-        for _ in 0..5 {
-            if OpenClipboard(std::ptr::null_mut()) != 0 {
-                opened = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(15));
-        }
-        if !opened {
+        if !open_clipboard_with_retry() {
             GlobalFree(hmem);
             bail!("Failed to open Windows clipboard.");
         }
@@ -98,7 +101,7 @@ fn bounded_utf16_prefix(units: &[u16]) -> &[u16] {
 fn get_windows_clipboard_text() -> Result<Option<String>> {
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::System::DataExchange::{
-        CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+        CloseClipboard, GetClipboardData, IsClipboardFormatAvailable,
     };
     use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 
@@ -126,7 +129,7 @@ fn get_windows_clipboard_text() -> Result<Option<String>> {
         if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
             return Ok(None);
         }
-        if OpenClipboard(std::ptr::null_mut()) == 0 {
+        if !open_clipboard_with_retry() {
             bail!("Failed to open Windows clipboard.");
         }
         let _close_guard = ClipboardCloseGuard;
@@ -151,7 +154,14 @@ fn get_windows_clipboard_text() -> Result<Option<String>> {
             len += 1;
         }
         let slice = std::slice::from_raw_parts(ptr, len);
-        let text = String::from_utf16_lossy(bounded_utf16_prefix(slice));
+        let mut text = String::from_utf16_lossy(bounded_utf16_prefix(slice));
+        if text.len() > MAX_CLIPBOARD_TEXT_BYTES {
+            let mut end = MAX_CLIPBOARD_TEXT_BYTES;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+        }
         Ok(Some(text))
     }
 }

@@ -122,21 +122,39 @@ fn patterns() -> &'static Patterns {
         receipt: Regex::new(r"^[a-f0-9]{20}$").unwrap(),
         url: Regex::new(r#"(?i)\b(?:https?|piulink|rtsp|ws|wss)://[^\s"'<>]+"#).unwrap(),
         secret_json: Regex::new(
-            r#"(?i)"(password|passwd|pwd|secret|token|access_token|refresh_token|cookie|set-cookie|session|session_id|permit|pin|authorization|bearer|invite|apikey|api_key)"\s*:\s*"(?:\\.|[^"\\])*""#,
+            r#"(?i)"(password|passwd|pwd|secret|secret_key|private_key|token|access_token|refresh_token|cookie|set-cookie|session|session_id|session_key|permit|pin|auth|authorization|x-meshauth|bearer|invite|apikey|api_key|ticket|proof|credential|hmac|signature|jwt)"\s*:\s*"(?:\\.|[^"\\])*""#,
         )
         .unwrap(),
         secret_kv: Regex::new(
-            r#"(?i)\b(password|passwd|pwd|secret|token|access_token|refresh_token|cookie|set-cookie|session|session_id|permit|pin|authorization|bearer|invite|apikey|api_key)\s*([:=])\s*[^\s,;"'&]+"#,
+            r#"(?i)\b(password|passwd|pwd|secret|secret_key|private_key|token|access_token|refresh_token|cookie|set-cookie|session|session_id|session_key|permit|pin|auth|authorization|x-meshauth|bearer|invite|apikey|api_key|ticket|proof|credential|hmac|signature|jwt)\s*([:=])\s*[^\s,;"'&]+"#,
         )
         .unwrap(),
         bearer_hdr: Regex::new(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}").unwrap(),
         email: Regex::new(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b").unwrap(),
-        ipv4: Regex::new(r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b").unwrap(),
+        ipv4: Regex::new(
+            r"\b(?:(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)(?::\d{1,5})?\b",
+        )
+        .unwrap(),
         ipv6: Regex::new(r"(?i)\[?(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?:%[a-z0-9._-]+)?\]?(?::\d{1,5})?").unwrap(),
         win_path: Regex::new(r#"(?i)[a-z]:[\\/](?:users|documents and settings)[\\/][^\s"'<>]+"#).unwrap(),
         unix_path: Regex::new(r#"(?:/Users/|/home/|/root/|/data/user/|/storage/emulated/|/var/mobile/|/private/var/)[^\s"'<>]+"#).unwrap(),
         unc_path: Regex::new(r#"\\\\[^\s"'<>]+"#).unwrap(),
     })
+}
+
+fn has_version_context(text: &str, start: usize) -> bool {
+    let prefix = &text[..start];
+    if prefix.ends_with('v') || prefix.ends_with('V') {
+        let before = prefix[..prefix.len() - 1].chars().next_back();
+        if before.is_none_or(|c| !c.is_ascii_alphanumeric()) {
+            return true;
+        }
+    }
+    let lower = prefix.trim_end_matches([' ', '=', ':']).to_ascii_lowercase();
+    lower.ends_with("version")
+        || lower.ends_with("ver")
+        || lower.ends_with("build")
+        || lower.ends_with("sdk")
 }
 
 fn scrub_sensitive(raw: &str) -> String {
@@ -152,7 +170,15 @@ fn scrub_sensitive(raw: &str) -> String {
     let s = p.win_path.replace_all(&s, "[path]");
     let s = p.unix_path.replace_all(&s, "[path]");
     let s = p.unc_path.replace_all(&s, "[path]");
-    let s = p.ipv4.replace_all(&s, "[ip]");
+    let s_ref = s.as_ref();
+    let s = p.ipv4.replace_all(s_ref, |caps: &regex::Captures<'_>| {
+        let m = caps.get(0).unwrap();
+        if has_version_context(s_ref, m.start()) {
+            m.as_str().to_owned()
+        } else {
+            "[ip]".to_owned()
+        }
+    });
     let s = p.ipv6.replace_all(&s, "[ip]");
     s.into_owned()
 }
@@ -493,6 +519,7 @@ fn infer_event_level(e: &Event) -> &'static str {
         || matches!(
             code,
             "pair.rejected"
+                | "host.crash"
                 | "host.service_stopped"
                 | "host.port_blocked"
                 | "host.credential_missing"
@@ -563,7 +590,7 @@ fn build_query_report(
             "warning" => summary.warning_count += 1,
             _ => {}
         }
-        if e.code.starts_with("crash.") || e.code.starts_with("exit.") {
+        if e.code.starts_with("crash.") || e.code.starts_with("exit.") || e.code == "host.crash" {
             summary.has_crash = true;
         }
         if e.code.starts_with("connect.") || e.code.starts_with("p2p.") || e.code.starts_with("pair.") {
@@ -589,7 +616,7 @@ fn build_query_report(
             }
             summary.top_error = Some(parts.join(" "));
         }
-        if rank >= min_rank || (priority_only && e.code == "diag.snapshot") {
+        if rank >= min_rank || (priority_only && matches!(e.code.as_str(), "diag.snapshot" | "host.health")) {
             filtered.push(e);
         }
     }
@@ -804,7 +831,7 @@ impl Collector {
     }
 
     fn admit(&self, ip: IpAddr, now: SystemTime) -> bool {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let minute = now
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() / 60)
@@ -825,7 +852,7 @@ impl Collector {
     }
 
     fn prune(&self, now: SystemTime) -> io::Result<()> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let cutoff = now
             .checked_sub(Duration::from_secs(RETENTION_SECS))
             .unwrap_or(UNIX_EPOCH);
@@ -852,7 +879,7 @@ impl Collector {
     }
 
     fn reserve(&self, now: SystemTime, mut length: i64) -> io::Result<bool> {
-        let _guard = self.state.lock().unwrap();
+        let _guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let path = self.dir.join(".upload-budget");
         let mut used = match fs::read(&path) {
             Ok(data) => {
@@ -902,7 +929,7 @@ impl Collector {
     }
 
     fn save(&self, r: &Report) -> io::Result<String> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.stored >= MAX_REPORTS {
             return Err(io::Error::new(io::ErrorKind::Other, "report quota"));
         }
@@ -934,11 +961,17 @@ impl Collector {
             return None;
         }
         let full = self.dir.join(format!("{receipt}.json"));
-        let meta = fs::metadata(&full).ok()?;
-        if !meta.is_file() {
+        let file = fs::File::open(&full).ok()?;
+        let meta = file.metadata().ok()?;
+        let max_report_bytes = (MAX_BODY * 2) as u64;
+        if !meta.is_file() || meta.len() > max_report_bytes {
             return None;
         }
-        let data = fs::read(&full).ok()?;
+        let mut data = Vec::with_capacity(meta.len().min(max_report_bytes) as usize);
+        file.take(max_report_bytes + 1).read_to_end(&mut data).ok()?;
+        if data.len() as u64 > max_report_bytes {
+            return None;
+        }
         let rep: Report = serde_json::from_slice(&data).ok()?;
         let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
         Some((rep, mtime))
@@ -1397,7 +1430,13 @@ fn read_http_request<R: Read>(stream: R, remote_ip: IpAddr) -> io::Result<Option
             reader.read_exact(&mut chunk)?;
             body.extend_from_slice(&chunk);
             let mut crlf = [0u8; 2];
-            let _ = reader.read_exact(&mut crlf);
+            reader.read_exact(&mut crlf)?;
+            if crlf != *b"\r\n" {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "missing CRLF after chunk",
+                ));
+            }
         }
     } else if let Some(cl_raw) = headers.get("content-length") {
         let cl: usize = cl_raw
@@ -1424,6 +1463,7 @@ fn read_http_request<R: Read>(stream: R, remote_ip: IpAddr) -> io::Result<Option
 
 #[cfg(unix)]
 fn run_unix_daemon() {
+    use std::os::unix::fs::FileTypeExt;
     use std::os::unix::io::FromRawFd;
     use std::os::unix::net::UnixListener;
 
@@ -1436,6 +1476,15 @@ fn run_unix_daemon() {
     let dir = std::env::var("STATE_DIRECTORY").unwrap_or_default();
     if dir.is_empty() {
         eprintln!("STATE_DIRECTORY required");
+        std::process::exit(1);
+    }
+    let fd_probe = std::mem::ManuallyDrop::new(unsafe { fs::File::from_raw_fd(3) });
+    if !fd_probe
+        .metadata()
+        .map(|m| m.file_type().is_socket())
+        .unwrap_or(false)
+    {
+        eprintln!("systemd fd 3 is not a socket");
         std::process::exit(1);
     }
     let listener = unsafe { UnixListener::from_raw_fd(3) };
@@ -1849,5 +1898,60 @@ mod tests {
         assert!(!scrubbed.contains("/data/user/"));
         assert!(!scrubbed.contains("/storage/emulated/"));
         assert_eq!(scrubbed, "contact [email] [path] [path] [path]");
+    }
+
+    #[test]
+    fn redacts_extended_secrets_preserves_versions_and_rejects_bad_chunk_crlf() {
+        let secret_line = "x-meshauth=topsecret99 ticket=tk_123 proof=pr_abc private_key=pk_999";
+        let scrubbed = scrub_sensitive(secret_line);
+        assert!(!scrubbed.contains("topsecret99"));
+        assert!(!scrubbed.contains("tk_123"));
+        assert!(!scrubbed.contains("pr_abc"));
+        assert!(!scrubbed.contains("pk_999"));
+
+        let ver_and_ip = "version=1.2.3.4 build 10.0.19045.100 peer 192.168.1.42 bad 999.1.2.3";
+        let scrubbed_ip = scrub_sensitive(ver_and_ip);
+        assert!(scrubbed_ip.contains("1.2.3.4"));
+        assert!(scrubbed_ip.contains("10.0.19045.100"));
+        assert!(!scrubbed_ip.contains("192.168.1.42"));
+        assert!(scrubbed_ip.contains("[ip]"));
+        assert!(scrubbed_ip.contains("999.1.2.3"));
+
+        let bad_chunk = b"POST /piulink/v1/diagnostics HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabcXX0\r\n\r\n";
+        let err = read_http_request(&bad_chunk[..], IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)).err();
+        assert!(err.is_some());
+    }
+
+    #[test]
+    fn accepts_host_joint_upload_events_and_preserves_health_in_priority_query() {
+        let raw = r#"{
+            "schema": 1,
+            "platform": "windows-host",
+            "version": "0.7.7",
+            "description": "joint-upload correlation=0123456789abcdef0123 client=windows-client",
+            "events": [
+                {"time": 1766000000, "code": "diag.snapshot", "level": "info", "detail": "joint_upload correlation=0123456789abcdef0123"},
+                {"time": 1766000000, "code": "host.health", "level": "info", "detail": "arch=x86_64 engine=ready display=ready"},
+                {"time": 1766000001, "code": "host.log", "level": "info", "detail": "Video encoder selected: nvenc"},
+                {"time": 1766000002, "code": "host.crash", "detail": "service panic recovered"}
+            ]
+        }"#;
+        let mut report: Report = serde_json::from_str(raw).expect("valid report json");
+        report.normalize_and_validate().expect("host.health/host.log/host.crash should validate");
+
+        let query = build_query_report(
+            "0123456789abcdef0123".to_owned(),
+            SystemTime::UNIX_EPOCH + Duration::from_secs(1_766_000_000),
+            report,
+            "",
+            true,
+        );
+        assert!(query.summary.has_crash);
+        assert_eq!(query.summary.error_count, 1);
+        let codes: Vec<&str> = query.events.iter().map(|e| e.code.as_str()).collect();
+        assert!(codes.contains(&"diag.snapshot"));
+        assert!(codes.contains(&"host.health"));
+        assert!(codes.contains(&"host.crash"));
+        assert!(!codes.contains(&"host.log"));
     }
 }

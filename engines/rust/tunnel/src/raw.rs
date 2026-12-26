@@ -152,11 +152,21 @@ impl Sender {
             .wrapping_add(1);
         (0..count)
             .map(|index| {
-                let seq = self
-                    .sequence
-                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-                    .ok()?
-                    + 1;
+                let seq = {
+                    let mut cur = self.sequence.load(Ordering::Relaxed);
+                    loop {
+                        let next = cur.checked_add(1)?;
+                        match self.sequence.compare_exchange_weak(
+                            cur,
+                            next,
+                            Ordering::Relaxed,
+                            Ordering::Relaxed,
+                        ) {
+                            Ok(_) => break next,
+                            Err(actual) => cur = actual,
+                        }
+                    }
+                };
                 let mut header = [0u8; HEADER_LEN];
                 header[..2].copy_from_slice(&[MAGIC, 1]);
                 header[2..4].copy_from_slice(&port.to_be_bytes());
@@ -208,11 +218,11 @@ impl Receiver {
         {
             return None;
         }
-        let port = u16::from_be_bytes(wire[2..4].try_into().unwrap());
-        let seq = u64::from_be_bytes(wire[4..12].try_into().unwrap());
-        let id = u32::from_be_bytes(wire[12..16].try_into().unwrap());
-        let index = u16::from_be_bytes(wire[16..18].try_into().unwrap()) as usize;
-        let count = u16::from_be_bytes(wire[18..20].try_into().unwrap()) as usize;
+        let port = u16::from_be_bytes(wire[2..4].try_into().ok()?);
+        let seq = u64::from_be_bytes(wire[4..12].try_into().ok()?);
+        let id = u32::from_be_bytes(wire[12..16].try_into().ok()?);
+        let index = u16::from_be_bytes(wire[16..18].try_into().ok()?) as usize;
+        let count = u16::from_be_bytes(wire[18..20].try_into().ok()?) as usize;
         if !self.allowed.contains(&port) || !(1..=MAX_PARTS).contains(&count) || index >= count {
             return None;
         }

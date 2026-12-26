@@ -39,6 +39,19 @@ pub const SET_HUD_MODE: i32 = 19;
 #[allow(dead_code)]
 pub const OPEN_LEGACY_QUALITY_MENU: i32 = 20;
 pub const SET_MOUSE_MODE: i32 = 21;
+pub const SET_VIDEO_CODEC: i32 = 22;
+
+pub const CODEC_H264: u8 = 0;
+pub const CODEC_HEVC: u8 = 1;
+pub const CODEC_AV1: u8 = 2;
+
+pub fn codec_label(code: u8) -> &'static str {
+    match code {
+        CODEC_HEVC => "HEVC",
+        CODEC_AV1 => "AV1",
+        _ => "H.264",
+    }
+}
 
 const BG_PANEL: u32 = rgb(20, 29, 36);
 const BG_CARD: u32 = rgb(28, 41, 50);
@@ -60,9 +73,12 @@ const EMERALD: u32 = rgb(74, 222, 128);
 #[derive(Clone, Debug)]
 pub struct PanelSnapshot {
     pub fullscreen: bool,
+    pub borderless_window: bool,
+    pub zoom_percent: u16,
     pub hud_mode: u8, // 0=Off, 1=Simple, 2=Detailed
     pub muted: bool,
     pub desktop_mouse: bool,
+    pub local_cursor_hidden: bool,
     pub compact: bool,
     pub view_only: bool,
     pub host_screen_off: bool,
@@ -76,6 +92,10 @@ pub struct PanelSnapshot {
     pub ceiling_kbps: i32,
     pub requested_kbps: i32,
     pub auto_active: bool,
+    pub active_codec: u8, // 0=H.264, 1=HEVC, 2=AV1
+    pub hevc_supported: bool,
+    pub av1_supported: bool,
+    pub can_switch_codec: bool,
     pub display_status: i32,
     pub display_items: Vec<stream_bar::DisplayItem>,
     pub status_summary: String,
@@ -102,6 +122,7 @@ pub struct PanelPages {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelItem {
     Fullscreen,
+    BorderlessWindow,
     Mute,
     PrivacyScreen,
     Compact,
@@ -110,6 +131,7 @@ pub enum PanelItem {
     HudDetailed,
     MouseDesktop,
     MouseLocked,
+    LocalCursor,
     Shortcut(usize),
     CustomShortcut(usize),
     CustomShortcutPage(i32),
@@ -126,6 +148,8 @@ pub enum PanelItem {
     SizeEdge(i32),
     FrameRate(i32),
     BitrateChoice(i32),
+    VideoCodec(u8),
+    ViewportZoom(u16),
     RefreshDisplays,
     Minimize,
     Disconnect,
@@ -135,6 +159,10 @@ impl PanelItem {
     pub fn to_action(self) -> MenuAction {
         match self {
             Self::Fullscreen => MenuAction { kind: 1, value: 0 },
+            Self::BorderlessWindow => MenuAction {
+                kind: stream_bar::TOGGLE_BORDERLESS_WINDOW,
+                value: 0,
+            },
             Self::Mute => MenuAction { kind: 3, value: 0 },
             Self::PrivacyScreen => MenuAction {
                 kind: stream_bar::TOGGLE_HOST_SCREEN_OFF,
@@ -164,6 +192,7 @@ impl PanelItem {
                 kind: SET_MOUSE_MODE,
                 value: 0,
             },
+            Self::LocalCursor => MenuAction { kind: 5, value: 0 },
             Self::Shortcut(idx) => MenuAction {
                 kind: stream_bar::SEND_SHORTCUT_PRESET,
                 value: idx as i32,
@@ -213,6 +242,14 @@ impl PanelItem {
                 kind: stream_bar::BITRATE,
                 value: kbps,
             },
+            Self::VideoCodec(code) => MenuAction {
+                kind: SET_VIDEO_CODEC,
+                value: i32::from(code),
+            },
+            Self::ViewportZoom(percent) => MenuAction {
+                kind: stream_bar::SET_VIEWPORT_ZOOM,
+                value: i32::from(percent),
+            },
             Self::RefreshDisplays => MenuAction {
                 kind: stream_bar::DISPLAY_MODE,
                 value: stream_bar::REFRESH_DISPLAY_MENU,
@@ -233,6 +270,8 @@ pub struct PanelLayout {
     pub view: PanelView,
     pub width: i32,
     pub height: i32,
+    /// Top Y coordinate of the pinned footer band in `PanelView::Main` (or `height` when none).
+    pub footer_top: i32,
     header_rect: RECT,
     hud_label_rect: RECT,
     hud_hint_rect: RECT,
@@ -255,6 +294,14 @@ impl PanelLayout {
     }
 
     pub fn is_item_disabled(snap: &PanelSnapshot, item: PanelItem) -> bool {
+        if let PanelItem::VideoCodec(code) = item {
+            let supported = match code {
+                CODEC_HEVC => snap.hevc_supported,
+                CODEC_AV1 => snap.av1_supported,
+                _ => true,
+            };
+            return !snap.can_switch_codec || !supported;
+        }
         snap.display_status == stream_bar::DISPLAY_PENDING
             && matches!(
                 item,
@@ -275,21 +322,21 @@ impl PanelLayout {
             return Self::build_quality(dpi, snap, pages);
         }
         let s = |v: i32| scale(dpi, v);
-        let pad = s(14);
+        let pad = s(12);
         let width = s(388);
         let inner_w = width - pad * 2;
-        let mut y = s(12);
+        let mut y = s(10);
         let mut slots = Vec::with_capacity(24);
         let mut page_indicators = Vec::new();
 
         // Header
-        let header_rect = rect(pad, y, inner_w, s(28));
-        y += s(36);
+        let header_rect = rect(pad, y, inner_w, s(24));
+        y += s(30);
 
         // Row 1: 4 quick action tiles
         let q_gap = s(8);
         let q_w = (inner_w - q_gap * 3) / 4;
-        let q_h = s(44);
+        let q_h = s(38);
         for (idx, item) in [
             PanelItem::Fullscreen,
             PanelItem::Mute,
@@ -305,14 +352,14 @@ impl PanelLayout {
                 bounds: rect(x, y, q_w, q_h),
             });
         }
-        y += q_h + s(14);
+        y += q_h + s(10);
 
         // Row 2: Creative 3-Card Visual Mini-Preview HUD Picker
-        let hud_label_rect = rect(pad, y, inner_w, s(18));
-        y += s(22);
+        let hud_label_rect = rect(pad, y, inner_w, s(16));
+        y += s(18);
         let h_gap = s(8);
         let h_w = (inner_w - h_gap * 2) / 3;
-        let h_h = s(76);
+        let h_h = s(64);
         for (idx, item) in [PanelItem::HudOff, PanelItem::HudSimple, PanelItem::HudDetailed]
             .into_iter()
             .enumerate()
@@ -323,12 +370,12 @@ impl PanelLayout {
                 bounds: rect(x, y, h_w, h_h),
             });
         }
-        y += h_h + s(6);
-        let hud_hint_rect = rect(pad, y, inner_w, s(18));
-        y += s(24);
+        y += h_h + s(4);
+        let hud_hint_rect = rect(pad, y, inner_w, s(16));
+        y += s(20);
 
         // Row 3: Mouse Mode Segmented Pill
-        let m_h = s(32);
+        let m_h = s(28);
         let mouse_track_rect = rect(pad, y, inner_w, m_h);
         let seg_pad = s(3);
         let seg_w = (inner_w - seg_pad * 2) / 2;
@@ -345,17 +392,23 @@ impl PanelLayout {
                 m_h - seg_pad * 2,
             ),
         });
-        y += m_h + s(5);
-        let mouse_hint_rect = rect(pad, y, inner_w, s(18));
-        y += s(24);
+        y += m_h + s(4);
+        let mouse_hint_rect = rect(pad, y, inner_w, s(16));
+        y += s(20);
 
-        // Row 4: Shortcut keycaps (2 rows x 3 cols)
-        let shortcut_label_rect = rect(pad, y, inner_w, s(18));
-        y += s(22);
-        let k_gap = s(6);
+        // Row 4: Shortcut keycaps (3 cols)
+        let shortcut_label_rect = rect(pad, y, inner_w, s(16));
+        y += s(18);
+        let k_gap = s(5);
         let k_w = (inner_w - k_gap * 2) / 3;
-        let k_h = s(28);
-        for idx in 0..6 {
+        let k_h = s(25);
+        let preset_count = if snap.is_macos_host {
+            stream_bar::MACOS_BUILTIN_SHORTCUTS.len()
+        } else {
+            stream_bar::BUILTIN_SHORTCUTS.len()
+        };
+        let b_rows = preset_count.div_ceil(3) as i32;
+        for idx in 0..preset_count {
             let row = (idx / 3) as i32;
             let col = (idx % 3) as i32;
             slots.push(HitSlot {
@@ -363,7 +416,7 @@ impl PanelLayout {
                 bounds: rect(pad + col * (k_w + k_gap), y + row * (k_h + k_gap), k_w, k_h),
             });
         }
-        y += k_h * 2 + k_gap;
+        y += b_rows * k_h + (b_rows.saturating_sub(1)) * k_gap;
         let custom_total = snap.custom_shortcuts.len();
         if custom_total > 0 {
             y += k_gap;
@@ -384,7 +437,7 @@ impl PanelLayout {
             y += c_rows * k_h + (c_rows - 1) * k_gap;
             if total_pages > 1 {
                 y += k_gap;
-                let nav_h = s(24);
+                let nav_h = s(22);
                 let btn_w = s(68);
                 if page > 0 {
                     slots.push(HitSlot {
@@ -405,19 +458,23 @@ impl PanelLayout {
                 y += nav_h;
             }
         }
-        y += s(14);
+        y += s(10);
 
         // Row 5: Toggles & Tools (2 columns)
         let mut section_labels = Vec::new();
         let t_gap = s(8);
         let t_w = (inner_w - t_gap) / 2;
-        let t_h = s(32);
+        let t_h = s(28);
         let mut tool_items = vec![
+            PanelItem::BorderlessWindow,
             PanelItem::ViewOnly,
             PanelItem::LockOnDisconnect,
             PanelItem::SystemKeys,
             PanelItem::FileTransfer,
         ];
+        if snap.desktop_mouse {
+            tool_items.push(PanelItem::LocalCursor);
+        }
         if snap.mic_available {
             tool_items.push(PanelItem::Microphone);
         }
@@ -430,18 +487,40 @@ impl PanelLayout {
             let col = (idx % 2) as i32;
             slots.push(HitSlot {
                 item,
-                bounds: rect(pad + col * (t_w + t_gap), y + row * (t_h + s(6)), t_w, t_h),
+                bounds: rect(pad + col * (t_w + t_gap), y + row * (t_h + s(5)), t_w, t_h),
             });
         }
-        y += rows * (t_h + s(6)) + s(10);
+        y += rows * (t_h + s(5)) + s(6);
+
+        // Row 5b: Viewport Zoom (`画面缩放`: 100% / 125% / 150% / 200%)
+        {
+            let z_gap = s(6);
+            let z_row_h = s(24);
+            let zoom_title = if snap.zoom_percent == 100 {
+                "画面缩放（100% 原始比例）".to_string()
+            } else {
+                format!("画面缩放（当前 {}% · 点 100% 重置）", snap.zoom_percent)
+            };
+            section_labels.push((rect(pad, y, inner_w, s(16)), zoom_title));
+            y += s(18);
+            let levels = stream_bar::VIEWPORT_ZOOM_LEVELS;
+            let z_w = (inner_w - z_gap * (levels.len() as i32 - 1)) / levels.len() as i32;
+            for (idx, &pct) in levels.iter().enumerate() {
+                slots.push(HitSlot {
+                    item: PanelItem::ViewportZoom(pct),
+                    bounds: rect(pad + idx as i32 * (z_w + z_gap), y, z_w, z_row_h),
+                });
+            }
+            y += z_row_h + s(7);
+        }
 
         // Row 6: Inline Quality & Display quick strip (always consistent, no page flip needed)
         if snap.has_quality_submenu {
             let q_gap = s(5);
-            let q_row_h = s(26);
+            let q_row_h = s(24);
             if snap.live_display {
-                section_labels.push((rect(pad, y, inner_w, s(18)), "分辨率（实时切换）".to_string()));
-                y += s(20);
+                section_labels.push((rect(pad, y, inner_w, s(16)), "分辨率（实时切换）".to_string()));
+                y += s(18);
                 const QUICK_EDGES: [i32; 5] = [1280, 1920, 2560, 3840, 5120];
                 let r_w = (inner_w - q_gap * (QUICK_EDGES.len() as i32 - 1)) / QUICK_EDGES.len() as i32;
                 for (idx, edge) in QUICK_EDGES.iter().enumerate() {
@@ -459,10 +538,10 @@ impl PanelLayout {
                         bounds: rect(pad + idx as i32 * (r_w + q_gap), y, r_w, q_row_h),
                     });
                 }
-                y += q_row_h + s(8);
+                y += q_row_h + s(6);
 
-                section_labels.push((rect(pad, y, inner_w, s(18)), "帧率 (FPS)".to_string()));
-                y += s(20);
+                section_labels.push((rect(pad, y, inner_w, s(16)), "帧率 (FPS)".to_string()));
+                y += s(18);
                 const QUICK_FPS: [i32; 6] = [30, 60, 90, 120, 144, 165];
                 let f_w = (inner_w - q_gap * (QUICK_FPS.len() as i32 - 1)) / QUICK_FPS.len() as i32;
                 for (idx, fps) in QUICK_FPS.iter().enumerate() {
@@ -471,11 +550,11 @@ impl PanelLayout {
                         bounds: rect(pad + idx as i32 * (f_w + q_gap), y, f_w, q_row_h),
                     });
                 }
-                y += q_row_h + s(8);
+                y += q_row_h + s(6);
             }
             if snap.ceiling_kbps > 0 {
-                section_labels.push((rect(pad, y, inner_w, s(18)), "码率上限".to_string()));
-                y += s(20);
+                section_labels.push((rect(pad, y, inner_w, s(16)), "码率上限".to_string()));
+                y += s(18);
                 let mut quick_rates: Vec<i32> = vec![0];
                 for &r in &[15000, 35000, 50000, 100000] {
                     if r <= snap.ceiling_kbps {
@@ -489,12 +568,40 @@ impl PanelLayout {
                         bounds: rect(pad + idx as i32 * (b_w + q_gap), y, b_w, q_row_h),
                     });
                 }
-                y += q_row_h + s(10);
+                y += q_row_h + s(7);
             }
+            if snap.can_switch_codec {
+                section_labels.push((rect(pad, y, inner_w, s(16)), "编解码器（切换自动重连）".to_string()));
+                y += s(18);
+                const CODECS: [u8; 3] = [CODEC_H264, CODEC_HEVC, CODEC_AV1];
+                let c_w = (inner_w - q_gap * (CODECS.len() as i32 - 1)) / CODECS.len() as i32;
+                for (idx, code) in CODECS.iter().enumerate() {
+                    slots.push(HitSlot {
+                        item: PanelItem::VideoCodec(*code),
+                        bounds: rect(pad + idx as i32 * (c_w + q_gap), y, c_w, q_row_h),
+                    });
+                }
+                y += q_row_h + s(7);
+            }
+        } else if snap.can_switch_codec {
+            let q_gap = s(5);
+            let q_row_h = s(24);
+            section_labels.push((rect(pad, y, inner_w, s(16)), "编解码器（切换自动重连）".to_string()));
+            y += s(18);
+            const CODECS: [u8; 3] = [CODEC_H264, CODEC_HEVC, CODEC_AV1];
+            let c_w = (inner_w - q_gap * (CODECS.len() as i32 - 1)) / CODECS.len() as i32;
+            for (idx, code) in CODECS.iter().enumerate() {
+                slots.push(HitSlot {
+                    item: PanelItem::VideoCodec(*code),
+                    bounds: rect(pad + idx as i32 * (c_w + q_gap), y, c_w, q_row_h),
+                });
+            }
+            y += q_row_h + s(7);
         }
 
-        // Footer: Minimize + Disconnect
-        let f_h = s(34);
+        // Footer: Minimize + Disconnect (pinned at bottom when panel scrolls)
+        let footer_top = (y - s(6)).max(0);
+        let f_h = s(32);
         let min_w = s(96);
         slots.push(HitSlot {
             item: PanelItem::Minimize,
@@ -504,12 +611,13 @@ impl PanelLayout {
             item: PanelItem::Disconnect,
             bounds: rect(pad + min_w + s(10), y, inner_w - min_w - s(10), f_h),
         });
-        y += f_h + s(14);
+        y += f_h + s(10);
 
         Self {
             view: PanelView::Main,
             width,
             height: y,
+            footer_top,
             header_rect,
             hud_label_rect,
             hud_hint_rect,
@@ -715,6 +823,21 @@ impl PanelLayout {
             y += rows * row_h + (rows - 1) * gap + s(12);
         }
 
+        // Section 5: Video Codec (triggers seamless client reconfigure)
+        if snap.can_switch_codec {
+            section_labels.push((rect(pad, y, inner_w, s(18)), "编解码器（切换自动重连）".to_string()));
+            y += s(22);
+            const CODECS: [u8; 3] = [CODEC_H264, CODEC_HEVC, CODEC_AV1];
+            let cell_w = (inner_w - gap * (CODECS.len() as i32 - 1)) / CODECS.len() as i32;
+            for (idx, code) in CODECS.iter().enumerate() {
+                slots.push(HitSlot {
+                    item: PanelItem::VideoCodec(*code),
+                    bounds: rect(pad + idx as i32 * (cell_w + gap), y, cell_w, row_h),
+                });
+            }
+            y += row_h + s(12);
+        }
+
         // Footer: Refresh + Status
         if snap.live_display {
             let status_note = match snap.display_status {
@@ -735,10 +858,12 @@ impl PanelLayout {
         }
 
         let empty = rect(0, 0, 0, 0);
+        let height = y.max(s(120));
         Self {
             view: PanelView::Quality,
             width,
-            height: y.max(s(120)),
+            height,
+            footer_top: height,
             header_rect,
             hud_label_rect: empty,
             hud_hint_rect: empty,
@@ -751,10 +876,51 @@ impl PanelLayout {
         }
     }
 
+    pub fn footer_height(&self) -> i32 {
+        (self.height - self.footer_top).max(0)
+    }
+
+    pub fn body_viewport_height(&self, window_height: i32) -> i32 {
+        (window_height - self.footer_height()).max(0)
+    }
+
+    pub fn max_scroll(&self, window_height: i32) -> i32 {
+        (self.footer_top - self.body_viewport_height(window_height)).max(0)
+    }
+
     pub fn hit(&self, x: i32, y: i32) -> Option<PanelItem> {
         self.slots.iter().find_map(|slot| {
             ((slot.bounds.left..slot.bounds.right).contains(&x)
                 && (slot.bounds.top..slot.bounds.bottom).contains(&y))
+            .then_some(slot.item)
+        })
+    }
+
+    /// Hit-tests a window-space point `(x, y)` against a possibly scrolled
+    /// popup of height `window_height`, keeping the footer pinned at the bottom.
+    pub fn hit_scrolled(&self, x: i32, y: i32, window_height: i32, scroll_y: i32) -> Option<PanelItem> {
+        if window_height >= self.height {
+            return self.hit(x, y);
+        }
+        let body_vp = self.body_viewport_height(window_height);
+        if y >= body_vp {
+            let layout_y = self.footer_top + (y - body_vp);
+            return self.slots.iter().find_map(|slot| {
+                (slot.bounds.top >= self.footer_top
+                    && (slot.bounds.left..slot.bounds.right).contains(&x)
+                    && (slot.bounds.top..slot.bounds.bottom).contains(&layout_y))
+                .then_some(slot.item)
+            });
+        }
+        let clamped_scroll = scroll_y.clamp(0, self.max_scroll(window_height));
+        let layout_y = y + clamped_scroll;
+        if layout_y >= self.footer_top {
+            return None;
+        }
+        self.slots.iter().find_map(|slot| {
+            (slot.bounds.bottom <= self.footer_top
+                && (slot.bounds.left..slot.bounds.right).contains(&x)
+                && (slot.bounds.top..slot.bounds.bottom).contains(&layout_y))
             .then_some(slot.item)
         })
     }
@@ -764,6 +930,8 @@ struct PanelState {
     dpi: i32,
     snap: PanelSnapshot,
     layout: std::cell::RefCell<PanelLayout>,
+    window_height: Cell<i32>,
+    scroll_y: Cell<i32>,
     pages: Cell<PanelPages>,
     hovered: Cell<Option<PanelItem>>,
     selected: Cell<Option<PanelItem>>,
@@ -771,6 +939,16 @@ struct PanelState {
     title_font: HFONT,
     body_font: HFONT,
     small_font: HFONT,
+}
+
+fn compute_panel_window_height(
+    content_height: i32,
+    work_area: RECT,
+    margin: i32,
+    min_height: i32,
+) -> i32 {
+    let max_h = (work_area.bottom - work_area.top - margin * 2).max(min_height);
+    content_height.min(max_h)
 }
 
 fn clamp_panel_origin(
@@ -792,8 +970,9 @@ impl PanelState {
     unsafe fn rebuild_and_resize(&self, hwnd: HWND, view: PanelView) {
         let next_layout =
             PanelLayout::build_for_view_paged(self.dpi, &self.snap, view, self.pages.get());
-        let (w, h) = (next_layout.width, next_layout.height);
+        let (w, content_h) = (next_layout.width, next_layout.height);
         *self.layout.borrow_mut() = next_layout;
+        self.scroll_y.set(0);
         self.hovered.set(None);
         let mut wr = RECT::default();
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -801,17 +980,22 @@ impl PanelState {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
+        let margin = scale(self.dpi, 8);
         if GetWindowRect(hwnd, &mut wr) != 0 && GetMonitorInfoW(monitor, &mut mi) != 0 {
-            let (x, y) = clamp_panel_origin(wr.left, wr.top, w, h, mi.rcWork, scale(self.dpi, 8));
-            SetWindowPos(hwnd, null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            let win_h =
+                compute_panel_window_height(content_h, mi.rcWork, margin, scale(self.dpi, 240));
+            self.window_height.set(win_h);
+            let (x, y) = clamp_panel_origin(wr.left, wr.top, w, win_h, mi.rcWork, margin);
+            SetWindowPos(hwnd, null_mut(), x, y, w, win_h, SWP_NOZORDER | SWP_NOACTIVATE);
         } else {
+            self.window_height.set(content_h);
             SetWindowPos(
                 hwnd,
                 null_mut(),
                 0,
                 0,
                 w,
-                h,
+                content_h,
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
@@ -851,13 +1035,27 @@ unsafe fn make_font(dpi: i32, size: i32, weight: i32) -> HFONT {
     )
 }
 
+#[allow(dead_code)]
 pub unsafe fn show_stream_panel(
     owner: HWND,
     anchor_client: (i32, i32),
     snap: PanelSnapshot,
 ) -> MenuAction {
+    show_stream_panel_with_view(owner, anchor_client, snap, PanelView::Main)
+}
+
+pub unsafe fn show_stream_panel_with_view(
+    owner: HWND,
+    anchor_client: (i32, i32),
+    snap: PanelSnapshot,
+    initial_view: PanelView,
+) -> MenuAction {
     let dpi = GetDpiForWindow(owner).max(96) as i32;
-    let layout = PanelLayout::build(dpi, &snap);
+    let layout = if initial_view == PanelView::Main {
+        PanelLayout::build(dpi, &snap)
+    } else {
+        PanelLayout::build_for_view(dpi, &snap, initial_view)
+    };
 
     let mut pt = POINT {
         x: anchor_client.0,
@@ -871,11 +1069,11 @@ pub unsafe fn show_stream_panel(
         ..Default::default()
     };
     let (mut x, mut y) = (pt.x - layout.width / 3, pt.y + scale(dpi, 4));
+    let mut panel_h = layout.height;
     if GetMonitorInfoW(monitor, &mut mi) != 0 {
-        let wa = mi.rcWork;
         let margin = scale(dpi, 8);
-        x = x.clamp(wa.left + margin, (wa.right - layout.width - margin).max(wa.left));
-        y = y.clamp(wa.top + margin, (wa.bottom - layout.height - margin).max(wa.top));
+        panel_h = compute_panel_window_height(layout.height, mi.rcWork, margin, scale(dpi, 240));
+        (x, y) = clamp_panel_origin(x, y, layout.width, panel_h, mi.rcWork, margin);
     }
 
     let instance = GetModuleHandleW(null());
@@ -891,11 +1089,12 @@ pub unsafe fn show_stream_panel(
     let _ = RegisterClassW(&wc);
 
     let panel_w = layout.width;
-    let panel_h = layout.height;
     let panel_state = Box::new(PanelState {
         dpi,
         snap,
         layout: std::cell::RefCell::new(layout),
+        window_height: Cell::new(panel_h),
+        scroll_y: Cell::new(0),
         pages: Cell::new(PanelPages::default()),
         hovered: Cell::new(None),
         selected: Cell::new(None),
@@ -958,6 +1157,9 @@ pub unsafe fn show_stream_panel(
     match panel_state.selected.get() {
         Some(PanelItem::MouseDesktop) if panel_state.snap.desktop_mouse => MenuAction::default(),
         Some(PanelItem::MouseLocked) if !panel_state.snap.desktop_mouse => MenuAction::default(),
+        Some(PanelItem::VideoCodec(code)) if code == panel_state.snap.active_codec => {
+            MenuAction::default()
+        }
         Some(item) => item.to_action(),
         None => MenuAction::default(),
     }
@@ -982,13 +1184,27 @@ unsafe extern "system" fn panel_wndproc(
             state.done.set(true);
             return 0;
         }
+        WM_MOUSEWHEEL => {
+            let delta = (wparam >> 16) as i16 as i32;
+            let win_h = state.window_height.get();
+            let max_scroll = state.layout.borrow().max_scroll(win_h);
+            if max_scroll > 0 && delta != 0 {
+                let step = scale(state.dpi, 40);
+                let next = (state.scroll_y.get() - (delta * step) / 120).clamp(0, max_scroll);
+                if state.scroll_y.replace(next) != next {
+                    state.hovered.set(None);
+                    InvalidateRect(hwnd, null(), 0);
+                }
+            }
+            return 0;
+        }
         WM_MOUSEMOVE => {
             let x = i32::from(lparam as i16);
             let y = i32::from((lparam >> 16) as i16);
             let next = state
                 .layout
                 .borrow()
-                .hit(x, y)
+                .hit_scrolled(x, y, state.window_height.get(), state.scroll_y.get())
                 .filter(|&item| !PanelLayout::is_item_disabled(&state.snap, item));
             if state.hovered.replace(next) != next {
                 InvalidateRect(hwnd, null(), 0);
@@ -998,10 +1214,25 @@ unsafe extern "system" fn panel_wndproc(
         WM_LBUTTONUP => {
             let x = i32::from(lparam as i16);
             let y = i32::from((lparam >> 16) as i16);
-            let hit = state.layout.borrow().hit(x, y);
+            let hit = state.layout.borrow().hit_scrolled(
+                x,
+                y,
+                state.window_height.get(),
+                state.scroll_y.get(),
+            );
             if let Some(item) = hit {
                 if PanelLayout::is_item_disabled(&state.snap, item) {
-                    stream_bar::push_hot_apply_toast("正在应用上一项显示设置，请稍候…");
+                    match item {
+                        PanelItem::VideoCodec(code) => {
+                            let msg = if !state.snap.can_switch_codec {
+                                "独立播放模式不支持热切换编解码器".to_string()
+                            } else {
+                                format!("当前主机不支持 {}", codec_label(code))
+                            };
+                            stream_bar::push_hot_apply_toast(msg);
+                        }
+                        _ => stream_bar::push_hot_apply_toast("正在应用上一项显示设置，请稍候…"),
+                    }
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
@@ -1042,16 +1273,59 @@ unsafe extern "system" fn panel_wndproc(
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
             if !hdc.is_null() {
-                let (w, h) = {
+                let (w, content_h, footer_top, footer_h, body_vp, max_scroll) = {
                     let layout = state.layout.borrow();
-                    (layout.width, layout.height)
+                    let win_h = state.window_height.get();
+                    (
+                        layout.width,
+                        layout.height,
+                        layout.footer_top,
+                        layout.footer_height(),
+                        layout.body_viewport_height(win_h),
+                        layout.max_scroll(win_h),
+                    )
                 };
+                let win_h = state.window_height.get();
                 let mem_dc = CreateCompatibleDC(hdc);
-                let bmp = CreateCompatibleBitmap(hdc, w, h);
+                let bmp = CreateCompatibleBitmap(hdc, w, content_h);
                 if !mem_dc.is_null() && !bmp.is_null() {
                     let old = SelectObject(mem_dc, bmp);
                     paint_panel(mem_dc, state);
-                    BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
+                    if max_scroll <= 0 {
+                        BitBlt(hdc, 0, 0, w, win_h, mem_dc, 0, 0, SRCCOPY);
+                    } else {
+                        let scroll_y = state.scroll_y.get().clamp(0, max_scroll);
+                        // Scrollable body slice
+                        if body_vp > 0 {
+                            BitBlt(hdc, 0, 0, w, body_vp, mem_dc, 0, scroll_y, SRCCOPY);
+                        }
+                        // Pinned footer slice (Minimize + Disconnect always visible)
+                        if footer_h > 0 {
+                            BitBlt(hdc, 0, body_vp, w, footer_h, mem_dc, 0, footer_top, SRCCOPY);
+                            fill(hdc, rect(0, body_vp, w, 1), BORDER);
+                        }
+                        // Subtle scrollbar thumb on the right edge of the scrollable body
+                        if body_vp > scale(state.dpi, 24) && footer_top > 0 {
+                            let track_pad = scale(state.dpi, 6);
+                            let track_h = (body_vp - track_pad * 2).max(1);
+                            let thumb_h = ((track_h as i64 * body_vp as i64)
+                                / footer_top.max(1) as i64)
+                                .clamp(scale(state.dpi, 24) as i64, track_h as i64)
+                                as i32;
+                            let travel = (track_h - thumb_h).max(0);
+                            let thumb_y = track_pad
+                                + ((travel as i64 * scroll_y as i64) / max_scroll.max(1) as i64)
+                                    as i32;
+                            let thumb_w = scale(state.dpi, 4).max(3);
+                            rounded(
+                                hdc,
+                                rect(w - thumb_w - scale(state.dpi, 2), thumb_y, thumb_w, thumb_h),
+                                thumb_w,
+                                BORDER,
+                                None,
+                            );
+                        }
+                    }
                     SelectObject(mem_dc, old);
                 }
                 if !bmp.is_null() {
@@ -1195,6 +1469,39 @@ unsafe fn paint_panel(dc: HDC, state: &PanelState) {
                     };
                     text(dc, r, state.small_font, &label, if active { ACCENT } else { FG }, DT_CENTER);
                 }
+                PanelItem::VideoCodec(code) => {
+                    let active = snap.active_codec == code;
+                    let bg = if disabled {
+                        BG_MINI_SCREEN
+                    } else if active {
+                        rgb(24, 44, 54)
+                    } else if is_hover {
+                        BG_CARD_HOVER
+                    } else {
+                        BG_CARD
+                    };
+                    let rim = if disabled {
+                        BORDER
+                    } else if active || is_hover {
+                        ACCENT
+                    } else {
+                        BORDER
+                    };
+                    rounded(dc, r, s(8), bg, Some(rim));
+                    let fg = if disabled {
+                        MUTED
+                    } else if active {
+                        ACCENT
+                    } else {
+                        FG
+                    };
+                    let label = if active {
+                        format!("● {}", codec_label(code))
+                    } else {
+                        codec_label(code).to_string()
+                    };
+                    text(dc, r, state.small_font, &label, fg, DT_CENTER);
+                }
                 PanelItem::RefreshDisplays => {
                     if display_pending {
                         rounded(dc, r, s(10), BG_MINI_SCREEN, Some(BORDER));
@@ -1259,13 +1566,14 @@ unsafe fn paint_panel(dc: HDC, state: &PanelState) {
         DT_LEFT,
     );
 
-    const WIN_SHORTCUT_LABELS: [&str; 6] = [
+    const WIN_SHORTCUT_LABELS: [&str; 7] = [
         "Ctrl+Alt+Del",
         "Win+L 锁屏",
         "Alt+Tab",
         "任务管理器",
         "Win+D 桌面",
         "Alt+F4",
+        "主机键盘",
     ];
     const MAC_SHORTCUT_LABELS: [&str; 6] = [
         "Cmd+Space",
@@ -1275,7 +1583,7 @@ unsafe fn paint_panel(dc: HDC, state: &PanelState) {
         "F11 桌面",
         "Cmd+Q 退出",
     ];
-    let shortcut_labels = if snap.is_macos_host {
+    let shortcut_labels: &[&str] = if snap.is_macos_host {
         &MAC_SHORTCUT_LABELS
     } else {
         &WIN_SHORTCUT_LABELS
@@ -1357,6 +1665,16 @@ unsafe fn paint_panel(dc: HDC, state: &PanelState) {
                 let label = if delta < 0 { "‹ 上一页" } else { "下一页 ›" };
                 paint_action_pill(dc, state, r, label, is_hover);
             }
+            PanelItem::BorderlessWindow => {
+                paint_toggle_pill(
+                    dc,
+                    state,
+                    r,
+                    "无边框窗口",
+                    snap.borderless_window,
+                    is_hover,
+                );
+            }
             PanelItem::ViewOnly => {
                 paint_toggle_pill(dc, state, r, "只看模式", snap.view_only, is_hover);
             }
@@ -1366,6 +1684,10 @@ unsafe fn paint_panel(dc: HDC, state: &PanelState) {
             PanelItem::SystemKeys => {
                 paint_toggle_pill(dc, state, r, "拦截系统键", snap.capture_system_keys, is_hover);
             }
+            PanelItem::LocalCursor => {
+                let shown = !snap.local_cursor_hidden;
+                paint_toggle_pill(dc, state, r, "本地光标", shown, is_hover);
+            }
             PanelItem::Microphone => {
                 paint_toggle_pill(dc, state, r, "麦克风回传", snap.mic_enabled, is_hover);
             }
@@ -1374,6 +1696,31 @@ unsafe fn paint_panel(dc: HDC, state: &PanelState) {
             }
             PanelItem::QualityMenu => {
                 paint_action_pill(dc, state, r, "更多画质/切屏 ▾", is_hover);
+            }
+            PanelItem::ViewportZoom(pct) => {
+                let active = snap.zoom_percent == pct;
+                let bg = if active {
+                    rgb(24, 44, 54)
+                } else if is_hover {
+                    BG_CARD_HOVER
+                } else {
+                    BG_CARD
+                };
+                let rim = if active || is_hover { ACCENT } else { BORDER };
+                rounded(dc, r, s(8), bg, Some(rim));
+                let fg = if active { ACCENT } else { FG };
+                let label = if pct == 100 {
+                    if active {
+                        "● 100%".to_string()
+                    } else {
+                        "100% 重置".to_string()
+                    }
+                } else if active {
+                    format!("● {pct}%")
+                } else {
+                    format!("{pct}%")
+                };
+                text(dc, r, state.small_font, &label, fg, DT_CENTER);
             }
             PanelItem::DisplayToken(token) => {
                 let disabled = display_pending;
@@ -1473,6 +1820,40 @@ unsafe fn paint_panel(dc: HDC, state: &PanelState) {
                     val => format!("{}M", val / 1000),
                 };
                 text(dc, r, state.small_font, &label, if active { ACCENT } else { FG }, DT_CENTER);
+            }
+            PanelItem::VideoCodec(code) => {
+                let disabled = PanelLayout::is_item_disabled(snap, slot.item);
+                let active = snap.active_codec == code;
+                let bg = if disabled {
+                    BG_MINI_SCREEN
+                } else if active {
+                    rgb(24, 44, 54)
+                } else if is_hover {
+                    BG_CARD_HOVER
+                } else {
+                    BG_CARD
+                };
+                let rim = if disabled {
+                    BORDER
+                } else if active || is_hover {
+                    ACCENT
+                } else {
+                    BORDER
+                };
+                rounded(dc, r, s(8), bg, Some(rim));
+                let fg = if disabled {
+                    MUTED
+                } else if active {
+                    ACCENT
+                } else {
+                    FG
+                };
+                let label = if active {
+                    format!("● {}", codec_label(code))
+                } else {
+                    codec_label(code).to_string()
+                };
+                text(dc, r, state.small_font, &label, fg, DT_CENTER);
             }
             PanelItem::Minimize => {
                 paint_action_pill(dc, state, r, "最小化", is_hover);
@@ -1655,9 +2036,12 @@ mod tests {
     fn stream_panel_layout_hits_all_hud_cards_and_quick_tiles() {
         let snap = PanelSnapshot {
             fullscreen: true,
+            borderless_window: false,
+            zoom_percent: 150,
             hud_mode: 1,
             muted: false,
             desktop_mouse: true,
+            local_cursor_hidden: false,
             compact: false,
             view_only: false,
             host_screen_off: false,
@@ -1671,6 +2055,10 @@ mod tests {
             ceiling_kbps: 100_000,
             requested_kbps: 0,
             auto_active: true,
+            active_codec: CODEC_HEVC,
+            hevc_supported: true,
+            av1_supported: false,
+            can_switch_codec: true,
             display_status: 0,
             display_items: vec![],
             status_summary: "2560x1440 · 120Hz".into(),
@@ -1706,6 +2094,54 @@ mod tests {
                 value: 2
             }
         );
+        assert!(layout
+            .slots
+            .iter()
+            .any(|slot| slot.item == PanelItem::BorderlessWindow));
+        assert_eq!(
+            PanelItem::BorderlessWindow.to_action(),
+            MenuAction {
+                kind: stream_bar::TOGGLE_BORDERLESS_WINDOW,
+                value: 0
+            }
+        );
+        assert!(layout
+            .slots
+            .iter()
+            .any(|slot| slot.item == PanelItem::VideoCodec(CODEC_H264)));
+        assert!(layout
+            .slots
+            .iter()
+            .any(|slot| slot.item == PanelItem::VideoCodec(CODEC_HEVC)));
+        assert!(layout
+            .slots
+            .iter()
+            .any(|slot| slot.item == PanelItem::VideoCodec(CODEC_AV1)));
+        assert!(!PanelLayout::is_item_disabled(&snap, PanelItem::VideoCodec(CODEC_HEVC)));
+        assert!(PanelLayout::is_item_disabled(&snap, PanelItem::VideoCodec(CODEC_AV1)));
+        assert_eq!(
+            PanelItem::VideoCodec(CODEC_HEVC).to_action(),
+            MenuAction {
+                kind: SET_VIDEO_CODEC,
+                value: i32::from(CODEC_HEVC),
+            }
+        );
+        let quality = PanelLayout::build_for_view(96, &snap, PanelView::Quality);
+        assert!(quality
+            .slots
+            .iter()
+            .any(|slot| slot.item == PanelItem::VideoCodec(CODEC_HEVC)));
+        let mut standalone = snap.clone();
+        standalone.can_switch_codec = false;
+        let standalone_layout = PanelLayout::build(96, &standalone);
+        assert!(!standalone_layout
+            .slots
+            .iter()
+            .any(|slot| matches!(slot.item, PanelItem::VideoCodec(_))));
+        assert!(PanelLayout::is_item_disabled(
+            &standalone,
+            PanelItem::VideoCodec(CODEC_H264)
+        ));
     }
 
     #[test]
@@ -1736,9 +2172,12 @@ mod tests {
         }
         let snap = PanelSnapshot {
             fullscreen: false,
+            borderless_window: true,
+            zoom_percent: 100,
             hud_mode: 0,
             muted: false,
             desktop_mouse: true,
+            local_cursor_hidden: false,
             compact: false,
             view_only: false,
             host_screen_off: false,
@@ -1752,6 +2191,10 @@ mod tests {
             ceiling_kbps: 50_000,
             requested_kbps: 0,
             auto_active: true,
+            active_codec: CODEC_H264,
+            hevc_supported: true,
+            av1_supported: true,
+            can_switch_codec: true,
             display_status: stream_bar::DISPLAY_PENDING,
             display_items,
             status_summary: "1920x1080 · 60Hz".into(),
@@ -1806,5 +2249,111 @@ mod tests {
         let (cx, cy) = clamp_panel_origin(1700, 900, 388, 600, wa, 8);
         assert_eq!(cx, 1920 - 388 - 8);
         assert_eq!(cy, 1040 - 600 - 8);
+    }
+
+    #[test]
+    fn stream_panel_fits_1080p_at_125_and_150_dpi_without_clipping_footer() {
+        let snap = PanelSnapshot {
+            fullscreen: false,
+            borderless_window: false,
+            zoom_percent: 125,
+            hud_mode: 1,
+            muted: false,
+            desktop_mouse: true,
+            local_cursor_hidden: false,
+            compact: false,
+            view_only: false,
+            host_screen_off: false,
+            lock_on_disconnect: false,
+            capture_system_keys: false,
+            mic_available: true,
+            mic_enabled: false,
+            has_quality_submenu: true,
+            is_macos_host: false,
+            live_display: true,
+            ceiling_kbps: 100_000,
+            requested_kbps: 0,
+            auto_active: true,
+            active_codec: CODEC_HEVC,
+            hevc_supported: true,
+            av1_supported: true,
+            can_switch_codec: true,
+            display_status: 0,
+            display_items: vec![],
+            status_summary: "1920x1080 · 60Hz".into(),
+            custom_shortcuts: vec![],
+        };
+
+        // 1080p work area at 125% DPI (50px taskbar -> 1030px height, 10px margin -> 1010px usable)
+        let wa_125 = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1030,
+        };
+        let layout_125 = PanelLayout::build(120, &snap);
+        let margin_125 = scale(120, 8);
+        let win_h_125 =
+            compute_panel_window_height(layout_125.height, wa_125, margin_125, scale(120, 240));
+        assert!(
+            layout_125.height <= wa_125.bottom - margin_125 * 2,
+            "125% DPI panel height {} should fit cleanly inside 1080p work area {}",
+            layout_125.height,
+            wa_125.bottom - margin_125 * 2
+        );
+        assert_eq!(win_h_125, layout_125.height);
+        assert_eq!(layout_125.max_scroll(win_h_125), 0);
+
+        // 1080p work area at 150% DPI (60px taskbar -> 1020px height, 12px margin -> 996px usable)
+        let wa_150 = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1020,
+        };
+        let layout_150 = PanelLayout::build(144, &snap);
+        let margin_150 = scale(144, 8);
+        let win_h_150 =
+            compute_panel_window_height(layout_150.height, wa_150, margin_150, scale(144, 240));
+        assert!(win_h_150 <= wa_150.bottom - margin_150 * 2);
+
+        // Footer Minimize & Disconnect buttons are always reachable within [0, win_h_150)
+        // at both scroll_y = 0 and max_scroll.
+        let min_slot = layout_150
+            .slots
+            .iter()
+            .find(|s| s.item == PanelItem::Minimize)
+            .expect("Minimize slot");
+        let disc_slot = layout_150
+            .slots
+            .iter()
+            .find(|s| s.item == PanelItem::Disconnect)
+            .expect("Disconnect slot");
+        let body_vp = layout_150.body_viewport_height(win_h_150);
+        let min_win_y = body_vp + ((min_slot.bounds.top + min_slot.bounds.bottom) / 2 - layout_150.footer_top);
+        let disc_win_y = body_vp + ((disc_slot.bounds.top + disc_slot.bounds.bottom) / 2 - layout_150.footer_top);
+        assert!(min_win_y >= body_vp && min_win_y < win_h_150);
+        assert!(disc_win_y >= body_vp && disc_win_y < win_h_150);
+
+        for scroll in [0, layout_150.max_scroll(win_h_150)] {
+            assert_eq!(
+                layout_150.hit_scrolled(
+                    (min_slot.bounds.left + min_slot.bounds.right) / 2,
+                    min_win_y,
+                    win_h_150,
+                    scroll,
+                ),
+                Some(PanelItem::Minimize)
+            );
+            assert_eq!(
+                layout_150.hit_scrolled(
+                    (disc_slot.bounds.left + disc_slot.bounds.right) / 2,
+                    disc_win_y,
+                    win_h_150,
+                    scroll,
+                ),
+                Some(PanelItem::Disconnect)
+            );
+        }
     }
 }

@@ -12,6 +12,7 @@ mod host_config;
 mod local_direct;
 mod logs;
 mod profile;
+mod qos_probe;
 mod routes;
 mod skill_export;
 mod ssh;
@@ -51,6 +52,7 @@ pub(crate) use local_direct::{
     lan_stealth_enabled, set_lan_stealth, set_shared_autostart, GeneralPrefs,
 };
 pub(crate) use profile::edit_profile;
+pub(crate) use qos_probe::{quick_stun_udp_ping, run_udp_qos_probe, run_udp_qos_probe_report};
 pub(crate) use routes::edit_routes;
 pub(crate) use skill_export::{export_skill_zip, pick_skill_save_path};
 pub(crate) use ssh::open_device_ssh;
@@ -62,3 +64,7 @@ pub(crate) use theme::{
     save_matte_reduced_motion, save_matte_transparent,
 };
 pub(crate) const APPEARANCE_CHANGED: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 20;
+pub(super) const OFFICIAL_RENDEZVOUS_HOST: &str = "piulink.atipiu.org";
+pub(super) const OFFICIAL_RENDEZVOUS_AUTHORITY: &str = "piulink.atipiu.org:8443";
+#[cfg(test)]
+pub(super) const OFFICIAL_RENDEZVOUS_ORIGIN: &str = "https://piulink.atipiu.org:8443";

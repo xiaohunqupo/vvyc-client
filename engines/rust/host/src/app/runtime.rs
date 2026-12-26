@@ -254,6 +254,7 @@ fn is_external_sunshine_image_path(image_path: &str) -> bool {
     !lower.contains("piulink host")
         && !lower.contains("piulink-stream-service")
         && !lower.contains("vvremote host")
+        && !lower.contains("vvyc host")
         && !lower.contains("vvyc-stream-service")
 }
 
@@ -463,10 +464,9 @@ fn spawn_companion_host_watchdog(stop: Arc<AtomicBool>) {
             if sleep_interruptible(Duration::from_secs(15), &stop) {
                 return;
             }
-            let probe_addr = std::net::SocketAddr::from(([127, 0, 0, 1], 58011));
             let mut state = CompanionWatchdogState::default();
             while !stop.load(Ordering::Acquire) {
-                let alive = TcpStream::connect_timeout(&probe_addr, Duration::from_millis(400)).is_ok();
+                let alive = is_companion_host_alive();
                 if !alive {
                     let Some((attempt, delay)) = state.record_failure() else {
                         eprintln!(

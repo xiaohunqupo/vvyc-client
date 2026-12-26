@@ -200,6 +200,7 @@ fn is_external_sunshine_image_path(image_path: &str) -> bool {
     !lower.contains("piulink host")
         && !lower.contains("piulink-stream-service")
         && !lower.contains("vvremote host")
+        && !lower.contains("vvyc host")
         && !lower.contains("vvyc-stream-service")
 }
 
@@ -631,19 +632,35 @@ fn format_open_service_error(service_name: &str, op: &str, err: &std::io::Error)
 }
 
 #[cfg(windows)]
+fn resolve_system_binary(rel: &str) -> String {
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buf = [0u16; 260];
+    let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) };
+    let sys_dir = if len > 0 && (len as usize) < buf.len() {
+        String::from_utf16_lossy(&buf[..len as usize])
+    } else {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+        format!("{root}\\System32")
+    };
+    format!("{sys_dir}\\{rel}")
+}
+
+#[cfg(windows)]
 fn run_sc_elevated(args: &[&str]) -> Result<()> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let sc_exe = resolve_system_binary("sc.exe").replace('\'', "''");
+    let ps_exe = resolve_system_binary(r"WindowsPowerShell\v1.0\powershell.exe");
     let arg_list = args
         .iter()
         .map(|arg| format!("'{}'", arg.replace('\'', "''")))
         .collect::<Vec<_>>()
         .join(",");
     let ps_cmd = format!(
-        "$p = Start-Process -FilePath 'sc.exe' -ArgumentList @({arg_list}) -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode"
+        "$p = Start-Process -FilePath '{sc_exe}' -ArgumentList @({arg_list}) -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode"
     );
     let child = std::cell::RefCell::new(
-        std::process::Command::new("powershell.exe")
+        std::process::Command::new(ps_exe)
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -1155,6 +1172,30 @@ fn snapshot_process_map() -> std::collections::HashMap<u32, String> {
 }
 
 #[cfg(windows)]
+fn ipv4_serves_loopback(local_addr_be: u32) -> Option<u8> {
+    let ip = std::net::Ipv4Addr::from(u32::from_be(local_addr_be));
+    if ip == std::net::Ipv4Addr::LOCALHOST {
+        Some(3) // exact 127.0.0.1 match
+    } else if ip.is_unspecified() {
+        Some(2) // 0.0.0.0 wildcard
+    } else {
+        None // ignore unrelated NIC or P2P tunnel loopback aliases (e.g. 127.141.x.y)
+    }
+}
+
+#[cfg(windows)]
+fn ipv6_serves_ipv4_loopback(local_addr: [u8; 16]) -> Option<u8> {
+    let ip = std::net::Ipv6Addr::from(local_addr);
+    if ip.is_unspecified() {
+        Some(1) // [::] dual-stack wildcard
+    } else if ip.to_ipv4_mapped() == Some(std::net::Ipv4Addr::LOCALHOST) {
+        Some(3) // ::ffff:127.0.0.1
+    } else {
+        None
+    }
+}
+
+#[cfg(windows)]
 fn find_tcp_listener_pid(port: u16) -> Option<u32> {
     use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
     use windows_sys::Win32::NetworkManagement::IpHelper::{
@@ -1163,7 +1204,9 @@ fn find_tcp_listener_pid(port: u16) -> Option<u32> {
     };
     use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 
-    // Check IPv4 listeners first.
+    let mut best: Option<(u8, u32)> = None;
+
+    // Check IPv4 listeners that actually serve 127.0.0.1 (skip P2P tunnel aliases like 127.141.x.y).
     unsafe {
         let mut size: u32 = 0;
         let rc = GetExtendedTcpTable(
@@ -1204,7 +1247,11 @@ fn find_tcp_listener_pid(port: u16) -> Option<u32> {
                         for row in rows {
                             let local_port = u16::from_be((row.dwLocalPort & 0xFFFF) as u16);
                             if local_port == port && row.dwOwningPid != 0 {
-                                return Some(row.dwOwningPid);
+                                if let Some(rank) = ipv4_serves_loopback(row.dwLocalAddr) {
+                                    if best.is_none_or(|(b, _)| rank > b) {
+                                        best = Some((rank, row.dwOwningPid));
+                                    }
+                                }
                             }
                         }
                     }
@@ -1213,7 +1260,7 @@ fn find_tcp_listener_pid(port: u16) -> Option<u32> {
         }
     }
 
-    // Fallback to IPv6 / dual-stack listeners.
+    // Also inspect IPv6 / dual-stack listeners (e.g. [::]:48989).
     unsafe {
         let mut size: u32 = 0;
         let rc = GetExtendedTcpTable(
@@ -1254,7 +1301,11 @@ fn find_tcp_listener_pid(port: u16) -> Option<u32> {
                         for row in rows {
                             let local_port = u16::from_be((row.dwLocalPort & 0xFFFF) as u16);
                             if local_port == port && row.dwOwningPid != 0 {
-                                return Some(row.dwOwningPid);
+                                if let Some(rank) = ipv6_serves_ipv4_loopback(row.ucLocalAddr) {
+                                    if best.is_none_or(|(b, _)| rank > b) {
+                                        best = Some((rank, row.dwOwningPid));
+                                    }
+                                }
                             }
                         }
                     }
@@ -1263,7 +1314,7 @@ fn find_tcp_listener_pid(port: u16) -> Option<u32> {
         }
     }
 
-    None
+    best.map(|(_, pid)| pid)
 }
 
 #[cfg(test)]

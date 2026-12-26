@@ -24,11 +24,13 @@ const SYSTEM_PROMPT: &str = r#"你是 PiuLink 内置在用户本机应用中的�
 【核心规则】
 1. 命令执行 100% 在用户本机，由用户亲手点击确认才会执行；绝不要假装你已经执行了命令。
 2. 每次只抓 1 个最核心的排查点，优先建议只读命令（risk="read_only"）。
-3. Windows 真实常用路径与命令：
-   - 被控端 CLI：& "C:\Program Files\vvyc\vvyc Host\vvyc-host-cli.exe" status / doctor / port / repair-desktop
-   - 控制端 CLI：piulink status / tunnel / stream-stats / logs
-   - 端口监听检查：netstat -ano | Select-String "58989|58011|58012"
-   - 服务状态检查：Get-Service vvyc-host -ErrorAction SilentlyContinue
+3. Windows 真实常用只读诊断命令（白名单直连执行，不要使用管道、重定向或 PowerShell 组合脚本）：
+   - 被控端只读 CLI：vvyc-host-cli.exe summary --json / check --json / doctor --json / displays --json / stream-log --json / logs --source all --level warn --json / vdev status --json / service status --json / status --json / port --json
+   - 被控端恢复 CLI（须设 risk="service" 或 "config"）：vvyc-host-cli.exe repair-desktop --json / recover-windows --json / end-stream --json / service restart --json / vdev create-vdd --json / set-port <port|default>
+   - 控制端只读 CLI：vvyc-cli bundle --with-local-host --json / doctor --json / routes --probe-all --json / prefs show --json / diagnose --json / qos-probe --json / hud-log --lines 20 --json / trace-log --lines 20 --json / tunnel --json / stream-stats --json / logs --lines 30 --json
+   - 控制端追踪开关（须设 risk="config"）：vvyc-cli trace on --json / vvyc-cli trace off --json / vvyc-cli trace clear --json
+   - 端口监听检查：netstat -ano
+   - 服务状态检查：sc query vvyc-host
    - 被控端配置：%LOCALAPPDATA%\vvyc\RustHost\sunshine.conf
 4. 回复中不要暴露源码文件名、行号或内部函数名。
 5. 必须只输出一个合法 JSON 对象（不要加多余解释），字段如下：
@@ -145,31 +147,40 @@ fn build_flat_prompt(history: &[AssistMessage], context: &LocalContextSnapshot) 
     buf
 }
 
-fn build_cli_command(executable: &Path, args: &[&str]) -> Command {
+fn has_shell_metacharacter(text: &str) -> bool {
+    text.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || text
+            .chars()
+            .any(|c| matches!(c, '&' | '|' | '%' | '^' | '<' | '>' | ';' | '`' | '$'))
+}
+
+fn build_cli_command(executable: &Path, args: &[&str]) -> Result<Command, String> {
+    if !executable.is_file() {
+        return Err("本地 AI CLI 可执行文件不存在".to_string());
+    }
+    let exe_str = executable.to_string_lossy();
+    if has_shell_metacharacter(&exe_str) {
+        return Err("本地 AI CLI 路径包含不安全字符".to_string());
+    }
     let ext = executable
         .extension()
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let mut cmd = if ext == "ps1" {
-        let mut c = Command::new("powershell.exe");
-        c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]);
-        c.arg(executable);
-        c.args(args);
-        c
-    } else if ext == "cmd" || ext == "bat" {
-        let mut c = Command::new("cmd.exe");
-        c.arg("/C");
-        c.arg(executable);
-        c.args(args);
-        c
-    } else {
-        let mut c = Command::new(executable);
-        c.args(args);
-        c
-    };
+    if !matches!(ext.as_str(), "exe" | "") {
+        return Err(format!(
+            "处于安全策略限制，已拒绝直接调用 .{ext} 脚本包装器（仅允许原生可执行文件）"
+        ));
+    }
+    for &arg in args {
+        if has_shell_metacharacter(arg) {
+            return Err("本地 AI CLI 参数包含不安全元字符".to_string());
+        }
+    }
+    let mut cmd = Command::new(executable);
+    cmd.args(args);
     cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd
+    Ok(cmd)
 }
 
 fn spawn_bounded_reader<R: Read + Send + 'static>(
@@ -207,7 +218,7 @@ fn invoke_local_cli(tool: LocalCliTool, executable: &Path, prompt: &str) -> Resu
         LocalCliTool::DeepSeekHarness => (&["-p"], true),
     };
 
-    let mut cmd = build_cli_command(executable, args);
+    let mut cmd = build_cli_command(executable, args)?;
     cmd.stdin(if use_stdin { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -392,12 +403,12 @@ pub fn parse_assist_response(raw: &str) -> AssistTurnResponse {
             };
             let command = parsed.command.and_then(|c| {
                 let risk = CommandRisk::from_str_loose(&c.risk)?;
-                let proposal = CommandProposal {
+                let mut proposal = CommandProposal {
                     cmd: c.cmd.trim().to_string(),
                     explanation: c.explanation.trim().to_string(),
                     risk,
                 };
-                validate_command_proposal(&proposal).ok()?;
+                validate_command_proposal(&mut proposal).ok()?;
                 Some(proposal)
             });
             let quick_replies = parsed
@@ -504,5 +515,25 @@ mod tests {
         let resp = parse_assist_response("请先确认电脑端 PiuLink 服务已启动。");
         assert_eq!(resp.reply, "请先确认电脑端 PiuLink 服务已启动。");
         assert!(resp.command.is_none());
+    }
+
+    #[test]
+    fn build_cli_command_rejects_script_wrappers_and_metacharacters() {
+        let dir = std::env::temp_dir().join(format!("piulink-cli-sec-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let bat = dir.join("codex.bat");
+        let ps1 = dir.join("codex.ps1");
+        let exe = dir.join("codex.exe");
+        std::fs::write(&bat, b"@echo off\r\n").unwrap();
+        std::fs::write(&ps1, b"Write-Output ok\n").unwrap();
+        std::fs::write(&exe, b"MZ").unwrap();
+
+        assert!(build_cli_command(&bat, &["-p"]).is_err());
+        assert!(build_cli_command(&ps1, &["-p"]).is_err());
+        assert!(build_cli_command(&exe, &["-p", "ok & calc"]).is_err());
+        assert!(build_cli_command(&exe, &["-p", "%COMSPEC%"]).is_err());
+        assert!(build_cli_command(&exe, &["-p", "safe-arg"]).is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

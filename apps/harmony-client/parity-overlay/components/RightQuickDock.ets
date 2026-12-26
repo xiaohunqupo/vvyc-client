@@ -158,7 +158,7 @@ export async function loadRightDockItems(): Promise<RightDockItem[]> {
       .filter((item) => {
         if (!item || typeof item.id !== 'string') return false;
         if (item.type === 'function') return typeof item.action === 'string';
-        if (item.type === 'shortcut') return Array.isArray(item.keyCodes) && item.keyCodes.length > 0;
+        if (item.type === 'shortcut') return Array.isArray(item.keyCodes);
         return false;
       })
       .map((item): RightDockItem => ({
@@ -170,6 +170,7 @@ export async function loadRightDockItems(): Promise<RightDockItem[]> {
         icon: typeof item.icon === 'string' ? item.icon : '',
         label: typeof item.label === 'string' ? item.label : '',
       }))
+      .filter((item): boolean => item.type !== 'shortcut' || item.keyCodes.length > 0)
       .slice(0, RIGHT_DOCK_MAX_ITEMS);
     return valid.length > 0 ? valid : defaultRightDockItems();
   } catch {
@@ -195,34 +196,39 @@ export struct RightQuickDock {
   }
 
   build() {
-    Column({ space: 2 }) {
-      ForEach(this.items, (item: RightDockItem) => {
-        Button() {
-          Text(item.icon || '⚡')
-            .fontSize(18)
-            .fontColor(this.isItemActive(item) ? '#FFFFFF' : '#F0F4FF')
-        }
-        .type(ButtonType.Normal)
-        .width(42)
-        .height(42)
-        .borderRadius(11)
-        .backgroundColor(this.isItemActive(item) ? '#E63261E7' : Color.Transparent)
-        .border({
-          width: this.isItemActive(item) ? 1 : 0,
-          color: this.isItemActive(item) ? '#8094B7FF' : Color.Transparent,
-        })
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-        .onClick(() => {
-          this.onAction(item);
-        })
-        .gesture(
-          LongPressGesture({ repeat: false })
-            .onAction(() => {
-              this.onEdit();
-            })
-        )
-      }, (item: RightDockItem) => item.id)
+    Scroll() {
+      Column({ space: 2 }) {
+        ForEach(this.items, (item: RightDockItem) => {
+          Button() {
+            Text(item.icon || '⚡')
+              .fontSize(18)
+              .fontColor(this.isItemActive(item) ? '#FFFFFF' : '#F0F4FF')
+          }
+          .type(ButtonType.Normal)
+          .width(42)
+          .height(42)
+          .borderRadius(11)
+          .backgroundColor(this.isItemActive(item) ? '#E63261E7' : Color.Transparent)
+          .border({
+            width: this.isItemActive(item) ? 1 : 0,
+            color: this.isItemActive(item) ? '#8094B7FF' : Color.Transparent,
+          })
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+          .onClick(() => {
+            this.onAction(item);
+          })
+          .gesture(
+            LongPressGesture({ repeat: false })
+              .onAction(() => {
+                this.onEdit();
+              })
+          )
+        }, (item: RightDockItem) => item.id)
+      }
     }
+    .scrollable(ScrollDirection.Vertical)
+    .scrollBar(BarState.Off)
+    .constraintSize({ maxHeight: '85%' })
     .padding(4)
     .borderRadius(16)
     .backgroundColor('#E6181F2E')
@@ -425,7 +431,7 @@ export struct RightQuickDockEditorDialog {
             .width('100%')
           }
         }
-        .constraintSize({ maxHeight: 340 })
+        .constraintSize({ maxHeight: '60%' })
 
         Row({ space: 8 }) {
           Button('恢复默认')
@@ -573,7 +579,7 @@ export struct RightQuickDockEditorDialog {
               .onChange((val: string) => { this.draftLabel = val; })
           }
         }
-        .constraintSize({ maxHeight: 340 })
+        .constraintSize({ maxHeight: '60%' })
 
         Row({ space: 8 }) {
           Button('返回')
@@ -595,7 +601,7 @@ export struct RightQuickDockEditorDialog {
     }
     .padding(18)
     .width('92%')
-    .constraintSize({ maxWidth: 420 })
+    .constraintSize({ maxWidth: 420, maxHeight: '90%' })
     .borderRadius(20)
     .backgroundColor('#F5181F2E')
     .backdropBlur(30)

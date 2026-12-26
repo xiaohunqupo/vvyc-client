@@ -124,13 +124,27 @@ pub(super) fn handle_ui_event(
                                     s.sync_draft_if_clean_or_device_changed();
                                 }
                                 let placeholder_targets: Vec<(String, String)> = {
+                                    use std::sync::atomic::{AtomicUsize, Ordering};
+                                    static PROBE_CURSOR: AtomicUsize = AtomicUsize::new(0);
                                     let s = state.read();
-                                    s.devices
+                                    let all_placeholders: Vec<(String, String)> = s
+                                        .devices
                                         .iter()
-                                        .filter(|d| crate::devices::is_placeholder_device_name(&d.name))
-                                        .take(6)
+                                        .filter(|d| {
+                                            !d.custom_name
+                                                && crate::devices::is_placeholder_device_name(&d.name)
+                                        })
                                         .map(|d| (d.target().to_owned(), d.address.clone()))
-                                        .collect()
+                                        .collect();
+                                    let total = all_placeholders.len();
+                                    if total <= 6 {
+                                        all_placeholders
+                                    } else {
+                                        let start = PROBE_CURSOR.fetch_add(6, Ordering::Relaxed) % total;
+                                        (0..6)
+                                            .map(|offset| all_placeholders[(start + offset) % total].clone())
+                                            .collect()
+                                    }
                                 };
                                 for (target, address) in placeholder_targets {
                                     spawn_probe_host_codecs_for(state, target, address);
@@ -148,7 +162,74 @@ pub(super) fn handle_ui_event(
                         },
                         UiEvent::Prompt(serial, prompt, tx) => {
                             let Some(mut pending) = state.read().pending_for_current_work(serial, prompt, tx) else { return; };
-                            if pending.prompt.kind == "open_file_transfer" {
+                            if pending.prompt.kind == "toast_notice" {
+                                if let Some(reply) = pending.reply.take() {
+                                    let _ = reply.send(Answer {
+                                        id: pending.prompt.id,
+                                        decision: "accept",
+                                        password: None,
+                                        sequence: None,
+                                        text: None,
+                                        applied: true,
+                                    });
+                                }
+                                if !pending.prompt.status.is_empty() {
+                                    announce(state, pending.prompt.status.clone());
+                                }
+                            } else if pending.prompt.kind == "switch_video_codec" {
+                                if let Some(reply) = pending.reply.take() {
+                                    let _ = reply.send(Answer {
+                                        id: pending.prompt.id,
+                                        decision: "accept",
+                                        password: None,
+                                        sequence: None,
+                                        text: None,
+                                        applied: true,
+                                    });
+                                }
+                                let next_codec = pending.prompt.status.clone();
+                                let switched = {
+                                    let mut s = state.write();
+                                    let target = s
+                                        .live_streams
+                                        .iter()
+                                        .find(|e| e.serial == serial)
+                                        .map(|e| e.dest.target.clone())
+                                        .or_else(|| {
+                                            s.active_stream_dest
+                                                .as_ref()
+                                                .map(|d| d.target.clone())
+                                        });
+                                    if let Some(ref t) = target {
+                                        if s.devices.iter().any(|d| d.target() == t)
+                                            && s.selected_id != *t
+                                        {
+                                            s.selected_id = t.clone();
+                                            s.sync_draft_from_selected();
+                                        }
+                                    }
+                                    if target.as_ref().is_some_and(|t| s.selected_id == *t)
+                                        && s.can_reconfigure_active_stream()
+                                    {
+                                        s.draft_settings.video_codec = next_codec.clone();
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                };
+                                if switched {
+                                    announce(
+                                        state,
+                                        format!("正在切换编解码器至 {next_codec} 并自动重连…"),
+                                    );
+                                    apply_active_stream_reconfigure(state);
+                                } else {
+                                    announce(
+                                        state,
+                                        format!("当前无法切换编解码器至 {next_codec}，请稍后再试。"),
+                                    );
+                                }
+                            } else if pending.prompt.kind == "open_file_transfer" {
                                 if let Some(reply) = pending.reply.take() {
                                     let _ = reply.send(Answer {
                                         id: pending.prompt.id,
@@ -905,6 +986,11 @@ pub(super) fn handle_ui_event(
                                 Err(err) => err,
                             };
                         }
+                        UiEvent::QosProbeFinished(result) => {
+                            let mut s = state.write();
+                            s.qos_probe_busy = false;
+                            s.qos_probe_text = result;
+                        }
                         UiEvent::DiagnosticsPreviewReady(description, res) => {
                             let mut s = state.write();
                             s.diag_busy = false;
@@ -953,24 +1039,24 @@ pub(super) fn handle_ui_event(
                                         .iter_mut()
                                         .find(|d| d.target() == device_key)
                                     {
-                                        let current_name = entry.name.trim();
-                                        let is_placeholder = matches!(
-                                            current_name,
-                                            "" | "受邀电脑" | "新电脑" | "localhost"
-                                        ) || current_name.parse::<std::net::IpAddr>().is_ok();
+                                        let current_name = entry.name.trim().to_owned();
+                                        let is_placeholder = !entry.custom_name
+                                            && crate::devices::is_placeholder_device_name(&current_name);
                                         if is_placeholder {
                                             entry.name = real_name.to_owned();
                                             if let Some(id) = entry.id.clone() {
                                                 rename_job = Some((
                                                     id,
+                                                    current_name,
                                                     real_name.to_owned(),
-                                                    entry.address.clone(),
                                                 ));
                                             }
                                         }
                                     }
                                 }
-                                s.host_gamepad_modes.insert(device_key.clone(), gamepad_modes);
+                                if let Some(modes) = gamepad_modes {
+                                    s.host_gamepad_modes.insert(device_key.clone(), modes);
+                                }
                                 let is_selected = s
                                     .selected_device()
                                     .is_some_and(|d| d.target() == device_key);
@@ -1042,11 +1128,13 @@ pub(super) fn handle_ui_event(
                                     );
                                 });
                             }
-                            if let Some((id, new_name, addr)) = rename_job {
+                            if let Some((id, expected_old_name, new_name)) = rename_job {
                                 std::thread::spawn(move || {
                                     let c = std::sync::atomic::AtomicBool::new(false);
-                                    let _ = crate::devices::handle(
-                                        crate::commands::Action::Edit(id, new_name, addr),
+                                    let _ = crate::devices::auto_rename_if_placeholder(
+                                        &id,
+                                        &expected_old_name,
+                                        &new_name,
                                         &c,
                                     );
                                 });

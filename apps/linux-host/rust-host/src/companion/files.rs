@@ -8,11 +8,21 @@
 use super::sessions::{ActiveSessionGuard, SessionKind};
 use super::transport::CompanionIo;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ClipboardFileEntry {
+    pub(super) path: String,
+    pub(super) name: String,
+    pub(super) size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) modified_unix_secs: Option<u64>,
+}
 
 const MAX_LIST_ENTRIES: usize = 1000;
 const MAX_DOWNLOAD_BYTES: u64 = 4 * 1024 * 1024 * 1024; // 4 GiB
@@ -53,7 +63,7 @@ fn percent_encode_header(input: &str) -> String {
     out
 }
 
-fn collect_roots() -> Vec<RemoteRootEntry> {
+fn collect_roots_from_home(home: Option<&Path>) -> Vec<RemoteRootEntry> {
     let mut roots = Vec::new();
     let mut seen = HashSet::new();
 
@@ -71,17 +81,21 @@ fn collect_roots() -> Vec<RemoteRootEntry> {
         }
     };
 
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+    if let Some(home) = home {
         push_root("PiuLink 接收目录", home.join("Downloads").join("PiuLink"), "inbox");
         push_root("桌面", home.join("Desktop"), "desktop");
         push_root("下载", home.join("Downloads"), "downloads");
         push_root("文档", home.join("Documents"), "documents");
         push_root("图片", home.join("Pictures"), "pictures");
         push_root("视频", home.join("Videos"), "videos");
-        push_root("用户目录", home, "home");
     }
 
     roots
+}
+
+fn collect_roots() -> Vec<RemoteRootEntry> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    collect_roots_from_home(home.as_deref())
 }
 
 fn contains_path_segment_prefix(normalized: &str, needle: &str) -> bool {
@@ -97,6 +111,14 @@ fn contains_path_segment_prefix(normalized: &str, needle: &str) -> bool {
 }
 
 fn is_sensitive_path(path: &Path) -> bool {
+    // Reject any hidden dotfile or dot-directory segment (.ssh, .gnupg, .kube, .env, .git-credentials, etc.).
+    if path.components().any(|comp| match comp {
+        std::path::Component::Normal(seg) => seg.to_string_lossy().starts_with('.'),
+        _ => false,
+    }) {
+        return true;
+    }
+
     let mut normalized = path
         .to_string_lossy()
         .replace('\\', "/")
@@ -109,6 +131,15 @@ fn is_sensitive_path(path: &Path) -> bool {
         "/.ssh",
         "/.gnupg",
         "/.aws",
+        "/.kube",
+        "/.docker",
+        "/.netrc",
+        "/.npmrc",
+        "/.pypirc",
+        "/.git-credentials",
+        "/.config",
+        "/.local/share/keyrings",
+        "/.local/share/piulink",
         "/.config/piulink",
         "/programdata/piulink",
         "/windows/system32/config",
@@ -120,7 +151,15 @@ fn is_sensitive_path(path: &Path) -> bool {
         return true;
     }
 
-    const SENSITIVE_ROOTS: &[&str] = &["/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/proc", "/sys"];
+    const SENSITIVE_ROOTS: &[&str] = &[
+        "/etc/passwd",
+        "/etc/shadow",
+        "/etc/gshadow",
+        "/etc/sudoers",
+        "/proc",
+        "/sys",
+        "/dev",
+    ];
     SENSITIVE_ROOTS.iter().any(|root| {
         normalized == *root
             || (normalized.starts_with(root)
@@ -232,10 +271,28 @@ pub(super) fn handle_list<S: CompanionIo>(stream: &mut S, body: &[u8]) -> io::Re
 
     let mut entries = Vec::new();
     let mut truncated = false;
+    let allowed_roots: Vec<PathBuf> = collect_roots()
+        .into_iter()
+        .filter_map(|entry| fs::canonicalize(entry.path).ok())
+        .collect();
     for entry in read_dir.flatten() {
         if entries.len() >= MAX_LIST_ENTRIES {
             truncated = true;
             break;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        if is_sensitive_path(&path) {
+            continue;
+        }
+        let Ok(canon_entry) = fs::canonicalize(&path) else {
+            continue;
+        };
+        if is_sensitive_path(&canon_entry) || !is_path_within_roots(&canon_entry, &allowed_roots) {
+            continue;
         }
         let Ok(meta) = entry.metadata() else {
             continue;
@@ -248,9 +305,8 @@ pub(super) fn handle_list<S: CompanionIo>(stream: &mut S, body: &[u8]) -> io::Re
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        let path = entry.path();
         entries.push(RemoteFileEntry {
-            name: entry.file_name().to_string_lossy().to_string(),
+            name,
             path: path.to_string_lossy().to_string(),
             is_dir,
             size,
@@ -280,8 +336,76 @@ pub(super) fn handle_list<S: CompanionIo>(stream: &mut S, body: &[u8]) -> io::Re
     )
 }
 
+pub(super) fn parse_single_byte_range(raw: &str, total_size: u64) -> Option<(u64, u64)> {
+    if total_size == 0 {
+        return None;
+    }
+    let spec = raw.trim().strip_prefix("bytes=")?.trim();
+    if spec.contains(',') {
+        return None;
+    }
+    let (start_str, end_str) = spec.split_once('-')?;
+    let start_str = start_str.trim();
+    let end_str = end_str.trim();
+    if start_str.is_empty() {
+        let suffix: u64 = end_str.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total_size.saturating_sub(suffix);
+        return Some((start, total_size - 1));
+    }
+    let start: u64 = start_str.parse().ok()?;
+    if start >= total_size {
+        return None;
+    }
+    let end = if end_str.is_empty() {
+        total_size - 1
+    } else {
+        end_str.parse::<u64>().ok()?.min(total_size - 1)
+    };
+    if end < start {
+        return None;
+    }
+    Some((start, end))
+}
+
+pub(super) fn authorize_clipboard_files(raw_paths: &[PathBuf]) -> Vec<ClipboardFileEntry> {
+    let mut out = Vec::new();
+    for raw in raw_paths.iter().take(64) {
+        let Some(raw_str) = raw.to_str() else {
+            continue;
+        };
+        let Ok(canonical) = resolve_validated_path(raw_str) else {
+            continue;
+        };
+        let Ok(meta) = fs::metadata(&canonical) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() > MAX_DOWNLOAD_BYTES {
+            continue;
+        }
+        let Some(name) = canonical.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let modified_unix_secs = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs());
+        out.push(ClipboardFileEntry {
+            path: canonical.to_string_lossy().to_string(),
+            name: name.to_string(),
+            size: meta.len(),
+            modified_unix_secs,
+        });
+    }
+    out
+}
+
 pub(super) fn handle_download<S: CompanionIo>(
     stream: &mut S,
+    headers: &HashMap<String, String>,
     body: &[u8],
     owner: Option<&str>,
 ) -> io::Result<()> {
@@ -348,13 +472,28 @@ pub(super) fn handle_download<S: CompanionIo>(
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "download.bin".to_string());
     let encoded_name = percent_encode_header(&file_name);
-    let header = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {file_len}\r\nX-File-Name: {encoded_name}\r\nConnection: close\r\n\r\n"
-    );
+    let range_bounds = headers
+        .get("range")
+        .and_then(|raw| parse_single_byte_range(raw, file_len));
+    let (start_offset, bytes_to_send, header) = if let Some((start, end)) = range_bounds {
+        let len = end - start + 1;
+        let hdr = format!(
+            "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{file_len}\r\nContent-Length: {len}\r\nX-File-Name: {encoded_name}\r\nConnection: close\r\n\r\n"
+        );
+        (start, len, hdr)
+    } else {
+        let hdr = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\nContent-Length: {file_len}\r\nX-File-Name: {encoded_name}\r\nConnection: close\r\n\r\n"
+        );
+        (0, file_len, hdr)
+    };
+    if start_offset > 0 {
+        file.seek(SeekFrom::Start(start_offset))?;
+    }
     stream.write_all(header.as_bytes())?;
 
     let _session_guard = ActiveSessionGuard::register(SessionKind::FileTransfer, owner);
-    let mut remaining = file_len;
+    let mut remaining = bytes_to_send;
     let mut chunk = [0u8; 65536];
     while remaining > 0 {
         if _session_guard.is_cancelled() {
@@ -472,5 +611,28 @@ mod tests {
             );
         }
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn collect_roots_excludes_bare_home_and_blocks_credential_paths() {
+        let fake_home = make_temp_dir("roots_no_home");
+        fs::create_dir_all(fake_home.join("Downloads").join("PiuLink")).unwrap();
+        fs::create_dir_all(fake_home.join("Desktop")).unwrap();
+        fs::create_dir_all(fake_home.join(".ssh")).unwrap();
+
+        let roots = collect_roots_from_home(Some(&fake_home));
+        assert!(roots.iter().all(|r| r.kind != "home"));
+        assert!(roots
+            .iter()
+            .all(|r| PathBuf::from(&r.path) != fake_home));
+        assert!(roots.iter().any(|r| r.kind == "downloads"));
+        assert!(roots.iter().any(|r| r.kind == "inbox"));
+
+        assert!(is_sensitive_path(Path::new("/home/alice/.kube/config")));
+        assert!(is_sensitive_path(Path::new("/home/alice/.netrc")));
+        assert!(is_sensitive_path(Path::new("/home/alice/.docker/config.json")));
+        assert!(is_sensitive_path(Path::new("/home/alice/Downloads/.env")));
+
+        let _ = fs::remove_dir_all(&fake_home);
     }
 }

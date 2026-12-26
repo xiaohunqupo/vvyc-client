@@ -3,23 +3,33 @@ use super::host_ipc::append_disk_log;
 use super::paths::{app_support_dir, file_inbox_dir};
 use super::MacRuntime;
 use crate::client_companion::{
-    self, call_companion_session_display, companion_transfer_download, companion_transfer_list,
-    companion_transfer_roots, companion_transfer_upload, fetch_applist_via_stream,
-    fetch_companion_displays, request_companion_lease, sync_companion_clipboard,
-    CompanionDisplayItem, LiveStreamIpc,
+    self, active_p2p_host_pin, call_companion_session_display, companion_transfer_download,
+    companion_transfer_list, companion_transfer_roots, companion_transfer_upload,
+    fetch_applist_via_stream_pinned, fetch_companion_displays, query_companion_display_tabs,
+    request_companion_lease, switch_companion_display_and_build_tabs, sync_companion_clipboard,
+    sync_companion_display_tabs_with_session, CompanionDisplayItem, LiveStreamIpc,
+    LiveStreamIpcSender,
 };
-use crate::state::{DeviceEntry, LiveTelemetry, StreamSettingsState};
+use crate::state::{extract_invite_host_pin_and_id, DeviceEntry, LiveTelemetry, StreamSettingsState};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 use uuid::Uuid;
+
+// High-bit namespace for out-of-band macOS app display switches so they never
+// collide with macos-player's sequential 1..N requestId counter.
+static NEXT_EXTERNAL_DISPLAY_SWITCH_REQ_ID: AtomicU64 = AtomicU64::new((1u64 << 48) + 1);
+
+fn next_external_display_switch_req_id() -> u64 {
+    NEXT_EXTERNAL_DISPLAY_SWITCH_REQ_ID.fetch_add(1, Ordering::AcqRel)
+}
 
 pub struct AccessAuthOutcome {
     pub status: String,
@@ -44,6 +54,32 @@ fn selected_raw_target(device: &DeviceEntry) -> &str {
         .trim()
 }
 
+fn stop_child_gracefully(child: &mut Child, wait_budget: Duration) {
+    #[cfg(unix)]
+    {
+        let pid = child.id() as libc::pid_t;
+        if pid > 0 {
+            unsafe {
+                libc::kill(pid, libc::SIGTERM);
+            }
+            let deadline = std::time::Instant::now() + wait_budget;
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => return,
+                    Ok(None) if std::time::Instant::now() < deadline => {
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                    _ => break,
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = wait_budget;
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 impl MacRuntime {
     fn stop_stream_processes_only(&mut self) {
         self.clipboard_cancel.store(true, Ordering::Release);
@@ -54,12 +90,10 @@ impl MacRuntime {
             ipc.stop();
         }
         if let Some(mut p2p) = self.p2p_client_child.take() {
-            let _ = p2p.kill();
-            let _ = p2p.wait();
+            stop_child_gracefully(&mut p2p, Duration::from_millis(250));
         }
         if let Some(mut child) = self.stream_child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            stop_child_gracefully(&mut child, Duration::from_millis(400));
         }
         let mut g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         g.live_session_id = None;
@@ -228,7 +262,13 @@ impl MacRuntime {
 
     pub fn refresh_apps(&self, device: &DeviceEntry) -> Result<Vec<String>, String> {
         let target = self.resolve_device_endpoint(device, None)?;
-        fetch_applist_via_stream(&self.paths.stream_bin, &target)
+        let (pin, host_id) = resolve_device_pin_context(device, Some(&target));
+        fetch_applist_via_stream_pinned(
+            &self.paths.stream_bin,
+            &target,
+            pin.as_deref(),
+            host_id.as_deref(),
+        )
     }
 
     pub fn authorize_remote_companion(
@@ -254,10 +294,21 @@ impl MacRuntime {
         }
         let resolved_target = self.resolve_device_endpoint(device, None)?;
         let host_only = extract_host_from_target(&resolved_target);
+        let (known_pin, host_id) = resolve_device_pin_context(device, Some(&resolved_target));
         let mut cmd = Command::new(&self.paths.stream_bin);
         cmd.arg("--piulink-access-authorize")
             .arg(format_host_port(host_only, 58011))
             .env("PIULINK_QT_HEADLESS", "1");
+        if let Some(ref pin) = known_pin {
+            cmd.arg("--host-pin")
+                .arg(pin)
+                .env("PIULINK_HOST_PIN", pin);
+        } else if !device.paired || request_approval || password.is_some() {
+            cmd.env("PIULINK_TRUST_FIRST_USE", "1");
+        }
+        if let Some(ref id) = host_id {
+            cmd.env("PIULINK_HOST_ID", id);
+        }
         if request_approval {
             cmd.arg("--request-approval");
         }
@@ -278,7 +329,7 @@ impl MacRuntime {
         }
         let val: Value = serde_json::from_slice(&out.stdout)
             .map_err(|e| format!("解析设备授权响应失败：{e}"))?;
-        Ok(AccessAuthOutcome {
+        let outcome = AccessAuthOutcome {
             status: val
                 .get("status")
                 .and_then(Value::as_str)
@@ -294,7 +345,12 @@ impl MacRuntime {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned(),
-        })
+        };
+        if outcome.status == "Authorized" && !outcome.host_fingerprint.is_empty() {
+            let persist_id = host_id.as_deref().unwrap_or(&device.id);
+            super::persistence::save_device_pin(persist_id, &outcome.host_fingerprint);
+        }
+        Ok(outcome)
     }
 
     pub fn cancel_background_approval(&mut self) {
@@ -368,13 +424,26 @@ impl MacRuntime {
             }
         };
         let host_only = extract_host_from_target(&resolved_target);
+        let (known_pin, host_id) = resolve_device_pin_context(device, Some(&resolved_target));
+        let device_id_for_pin = host_id.clone().unwrap_or_else(|| device.id.clone());
         let cancel = Arc::new(AtomicBool::new(false));
         self.approval_cancel = Arc::clone(&cancel);
-        let Ok(mut child) = Command::new(&self.paths.stream_bin)
-            .arg("--piulink-access-authorize")
+        let mut cmd = Command::new(&self.paths.stream_bin);
+        cmd.arg("--piulink-access-authorize")
             .arg(format_host_port(host_only, 58011))
             .arg("--request-approval")
-            .env("PIULINK_QT_HEADLESS", "1")
+            .env("PIULINK_QT_HEADLESS", "1");
+        if let Some(ref pin) = known_pin {
+            cmd.arg("--host-pin")
+                .arg(pin)
+                .env("PIULINK_HOST_PIN", pin);
+        } else {
+            cmd.env("PIULINK_TRUST_FIRST_USE", "1");
+        }
+        if let Some(ref id) = host_id {
+            cmd.env("PIULINK_HOST_ID", id);
+        }
+        let Ok(mut child) = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -433,6 +502,11 @@ impl MacRuntime {
                         }
                     })
             };
+            if let Ok(ref out) = parsed {
+                if out.status == "Authorized" && !out.host_fingerprint.is_empty() {
+                    super::persistence::save_device_pin(&device_id_for_pin, &out.host_fingerprint);
+                }
+            }
             let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
             g.approval_auth_result = Some(parsed);
             g.dirty = true;
@@ -464,6 +538,7 @@ impl MacRuntime {
             return Err("请选择有效的应用。".into());
         }
         let target = self.resolve_device_endpoint(device, Some(configured_servers))?;
+        let (known_pin, host_id) = resolve_device_pin_context(device, Some(&target));
 
         let host_only = extract_host_from_target(&target).to_owned();
         let (req_w, req_h) = stream
@@ -487,52 +562,129 @@ impl MacRuntime {
         );
 
         let shared_ipc = Arc::clone(&self.shared);
+        let ipc_sender_slot: Arc<std::sync::Mutex<Option<LiveStreamIpcSender>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let ipc_sender_for_cb = Arc::clone(&ipc_sender_slot);
+        let latest_select_req_id = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let host_for_ipc_cb = host_only.clone();
         let ipc = LiveStreamIpc::start(move |line| {
             if let Ok(val) = serde_json::from_str::<Value>(&line) {
-                let mut g = shared_ipc.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(sid) = val
-                    .get("sessionId")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
+                let mut select_req: Option<(u32, String, Option<u64>, Option<String>)> = None;
                 {
-                    g.live_session_id = Some(sid.trim().to_owned());
-                    g.dirty = true;
+                    let mut g = shared_ipc.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(sid) = val
+                        .get("sessionId")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        g.live_session_id = Some(sid.trim().to_owned());
+                        g.dirty = true;
+                    }
+                    if let Some(fps) = val.get("fps").and_then(Value::as_f64) {
+                        let rendered_fps = val
+                            .get("renderedFps")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(fps);
+                        let received_mbps = val
+                            .get("receivedMbps")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.0);
+                        let loss_percent = val
+                            .get("lossPercent")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.0);
+                        let rtt_ms = val
+                            .get("rttMs")
+                            .and_then(|v| v.as_f64().or_else(|| v.as_i64().map(|n| n as f64)))
+                            .unwrap_or(0.0);
+                        g.live_telemetry = Some(LiveTelemetry {
+                            fps,
+                            rendered_fps,
+                            received_mbps,
+                            loss_percent,
+                            rtt_ms,
+                        });
+                        g.dirty = true;
+                    }
+                    if let Some(sel) = val.get("selectDisplay") {
+                        let disp_idx = sel
+                            .get("displayIndex")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0) as u32;
+                        let disp_id = sel
+                            .get("displayId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_owned();
+                        let req_id = sel.get("requestId").and_then(Value::as_u64);
+                        select_req = Some((disp_idx, disp_id, req_id, g.live_session_id.clone()));
+                    }
                 }
-                if let Some(fps) = val.get("fps").and_then(Value::as_f64) {
-                    let rendered_fps = val
-                        .get("renderedFps")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(fps);
-                    let received_mbps = val
-                        .get("receivedMbps")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0);
-                    let loss_percent = val
-                        .get("lossPercent")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0);
-                    let rtt_ms = val
-                        .get("rttMs")
-                        .and_then(|v| v.as_f64().or_else(|| v.as_i64().map(|n| n as f64)))
-                        .unwrap_or(0.0);
-                    g.live_telemetry = Some(LiveTelemetry {
-                        fps,
-                        rendered_fps,
-                        received_mbps,
-                        loss_percent,
-                        rtt_ms,
-                    });
-                    g.dirty = true;
+                if let Some((disp_idx, disp_id, req_id, session_id)) = select_req {
+                    if let Some(rid) = req_id {
+                        latest_select_req_id.fetch_max(rid, Ordering::AcqRel);
+                    }
+                    let sender_opt = ipc_sender_for_cb
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
+                    if let Some(sender) = sender_opt {
+                        let host_sw = host_for_ipc_cb.clone();
+                        let latest_req = Arc::clone(&latest_select_req_id);
+                        thread::spawn(move || {
+                            let result = switch_companion_display_and_build_tabs(
+                                &host_sw,
+                                58011,
+                                session_id.as_deref(),
+                                disp_idx,
+                                &disp_id,
+                            );
+                            // Drop stale out-of-order responses if a newer switch request arrived.
+                            if let Some(rid) = req_id {
+                                if latest_req.load(Ordering::Acquire) > rid {
+                                    return;
+                                }
+                            }
+                            let effective_req_id =
+                                req_id.unwrap_or_else(next_external_display_switch_req_id);
+                            match result {
+                                Ok(tabs) => {
+                                    let payload = json!({
+                                        "protocolVersion": 1,
+                                        "command": "setDisplays",
+                                        "displays": tabs,
+                                        "switched": true,
+                                        "requestId": effective_req_id,
+                                    });
+                                    let _ = sender.send_command(&payload);
+                                }
+                                Err(err) => {
+                                    let payload = json!({
+                                        "protocolVersion": 1,
+                                        "command": "setDisplayFailed",
+                                        "error": err,
+                                        "requestId": effective_req_id,
+                                    });
+                                    let _ = sender.send_command(&payload);
+                                }
+                            }
+                        });
+                    }
                 }
             }
         });
+        if let Some(ref live) = ipc {
+            *ipc_sender_slot.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(live.command_sender());
+        }
         let ipc_path = ipc.as_ref().map(|i| i.socket_path().display().to_string());
         self.live_ipc = ipc;
 
         let is_fixed_bitrate =
             stream.bitrate_mode == "fixed" || stream.bitrate_mode == "manual";
 
-        let args: Vec<String> = vec![
+        let mut args: Vec<String> = vec![
             "stream".into(),
             "--resolution".into(),
             stream.resolution.clone(),
@@ -566,9 +718,13 @@ impl MacRuntime {
             .into(),
             if stream.hdr { "--hdr" } else { "--no-hdr" }.into(),
             if stream.desktop_mouse { "--absolute-mouse" } else { "--no-absolute-mouse" }.into(),
-            target,
-            app.to_owned(),
         ];
+        if let Some(ref pin) = known_pin {
+            args.push("--host-pin".into());
+            args.push(pin.clone());
+        }
+        args.push(target);
+        args.push(app.to_owned());
 
         let mut cmd = Command::new(&self.paths.stream_bin);
         cmd.args(&args)
@@ -622,6 +778,12 @@ impl MacRuntime {
         if let Some(permit) = launch_permit.filter(|p| !p.is_empty()) {
             cmd.env("PIULINK_LAUNCH_PERMIT", permit);
         }
+        if let Some(ref pin) = known_pin {
+            cmd.env("PIULINK_HOST_PIN", pin);
+        }
+        if let Some(ref id) = host_id {
+            cmd.env("PIULINK_HOST_ID", id);
+        }
         if !stream.display_id.is_empty() {
             cmd.env("PIULINK_DISPLAY_ID", &stream.display_id);
         }
@@ -672,6 +834,40 @@ impl MacRuntime {
             });
         }
         self.stream_child = Some(child);
+        if let Some(ref live) = self.live_ipc {
+            let sender = live.command_sender();
+            let host_init = host_only.clone();
+            let shared_init = Arc::clone(&self.shared);
+            let initial_pref = (!stream.display_id.is_empty()).then(|| stream.display_id.clone());
+            thread::spawn(move || {
+                let deadline = std::time::Instant::now() + Duration::from_secs(8);
+                while !sender.is_connected() {
+                    if sender.is_stopped() || std::time::Instant::now() >= deadline {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(60));
+                }
+                let sid = shared_init
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .live_session_id
+                    .clone();
+                if let Ok(tabs) = query_companion_display_tabs(
+                    &host_init,
+                    58011,
+                    sid.as_deref(),
+                    initial_pref.as_deref(),
+                ) {
+                    if !tabs.is_empty() {
+                        let _ = sender.send_command(&json!({
+                            "protocolVersion": 1,
+                            "command": "setDisplays",
+                            "displays": tabs,
+                        }));
+                    }
+                }
+            });
+        }
         if stream.share_clipboard && stream.mac_clipboard {
             let cancel = Arc::new(AtomicBool::new(false));
             self.clipboard_cancel = Arc::clone(&cancel);
@@ -737,7 +933,41 @@ impl MacRuntime {
             .map(ToOwned::to_owned)
             .or_else(|| self.active_session_id())
             .ok_or_else(|| "当前串流尚未建立伴随会话 sessionId。".to_owned())?;
-        call_companion_session_display(&host, 58011, &session_id, action_payload)
+        let is_switch = action_payload
+            .get("action")
+            .and_then(Value::as_str)
+            .is_some_and(|a| a == "capture");
+        let switch_req_id = is_switch.then(|| {
+            action_payload
+                .get("requestId")
+                .and_then(Value::as_u64)
+                .unwrap_or_else(next_external_display_switch_req_id)
+        });
+        let resp = call_companion_session_display(&host, 58011, &session_id, action_payload)?;
+        if let Some(ref live) = self.live_ipc {
+            if resp.get("outputs").is_some() {
+                let sender = live.command_sender();
+                let host_sync = host.clone();
+                let resp_clone = resp.clone();
+                thread::spawn(move || {
+                    let tabs =
+                        sync_companion_display_tabs_with_session(&host_sync, 58011, &resp_clone);
+                    if !tabs.is_empty() {
+                        let mut payload = json!({
+                            "protocolVersion": 1,
+                            "command": "setDisplays",
+                            "displays": tabs,
+                            "switched": is_switch,
+                        });
+                        if let Some(rid) = switch_req_id {
+                            payload["requestId"] = json!(rid);
+                        }
+                        let _ = sender.send_command(&payload);
+                    }
+                });
+            }
+        }
+        Ok(resp)
     }
 
     pub fn transfer_roots(&self, device: &DeviceEntry) -> Result<Value, String> {
@@ -784,5 +1014,130 @@ impl MacRuntime {
     ) -> Result<Value, String> {
         let host = self.resolve_companion_host(device)?;
         companion_transfer_upload(&host, 58011, Path::new(local_path), remote_dir)
+    }
+}
+
+fn resolve_device_pin_context(
+    device: &DeviceEntry,
+    resolved_target: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    let mut host_pin: Option<String> = None;
+    let mut host_id: Option<String> = (!device.id.trim().is_empty()).then(|| device.id.clone());
+
+    if let Some(target) = resolved_target {
+        if let Some((pin, id)) = active_p2p_host_pin(target) {
+            host_pin = Some(pin);
+            if !id.is_empty() {
+                host_id = Some(id);
+            }
+        }
+    }
+
+    if host_pin.is_none() {
+        let mut invite_candidates: Vec<&str> = Vec::new();
+        if let Some(ref link) = device.invite_link {
+            invite_candidates.push(link.as_str());
+        }
+        invite_candidates.push(device.address.as_str());
+        for r in &device.routes {
+            invite_candidates.push(r.address.as_str());
+        }
+        for candidate in invite_candidates {
+            let (pin_opt, id_opt) = extract_invite_host_pin_and_id(candidate);
+            if let Some(id) = id_opt {
+                if host_id.is_none() {
+                    host_id = Some(id);
+                }
+            }
+            if let Some(pin) = pin_opt {
+                host_pin = Some(pin);
+                break;
+            }
+        }
+    }
+
+    if host_pin.is_none() {
+        let pins = super::persistence::load_device_pins();
+        if let Some(ref id) = host_id {
+            host_pin = pins.get(&id.trim().to_ascii_lowercase()).cloned();
+        }
+        if host_pin.is_none() && !device.id.trim().is_empty() {
+            host_pin = pins.get(&device.id.trim().to_ascii_lowercase()).cloned();
+        }
+    }
+
+    if host_pin.is_none() {
+        host_pin = lookup_stream_pinned_host(host_id.as_deref(), resolved_target);
+    }
+
+    (host_pin, host_id)
+}
+
+fn lookup_stream_pinned_host(host_id: Option<&str>, resolved_target: Option<&str>) -> Option<String> {
+    let path = app_support_dir().join("pinned_hosts.json");
+    let raw = fs::read_to_string(&path).ok()?;
+    let map: std::collections::BTreeMap<String, String> = serde_json::from_str(&raw).ok()?;
+    let normalize = |pin: &str| {
+        let t = pin.trim();
+        (t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit())).then(|| t.to_ascii_uppercase())
+    };
+    if let Some(id) = host_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let key = format!("id:{}", id.to_ascii_lowercase());
+        if let Some(pin) = map.get(&key).and_then(|v| normalize(v)) {
+            return Some(pin);
+        }
+    }
+    if let Some(target) = resolved_target {
+        let bare = extract_host_from_target(target)
+            .trim()
+            .trim_matches(['[', ']'])
+            .to_ascii_lowercase();
+        if !bare.is_empty()
+            && bare != "localhost"
+            && bare.parse::<std::net::IpAddr>().map_or(true, |ip| !ip.is_loopback())
+        {
+            if let Some(pin) = map.get(&bare).and_then(|v| normalize(v)) {
+                return Some(pin);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod pin_context_tests {
+    use super::resolve_device_pin_context;
+    use crate::state::DeviceEntry;
+
+    #[test]
+    fn resolve_device_pin_context_extracts_invite_pin_and_host_id() {
+        let room = "0123456789abcdef".repeat(4);
+        let host_id = "11111111-2222-4333-8444-555555555555";
+        let host_key = "ef".repeat(32);
+        let secret = "01".repeat(32);
+        let dev = DeviceEntry {
+            id: host_id.into(),
+            name: "Mac Host".into(),
+            host_name: "Mac Host".into(),
+            remark: String::new(),
+            address: format!("https://47.93.41.226:8443/piulink/join#{room}.{host_id}.{host_key}.{secret}."),
+            favorite: false,
+            paired: false,
+            recent: false,
+            authorization_required: false,
+            invite: true,
+            can_disconnect_p2p: false,
+            mac_address: None,
+            invite_link: None,
+            access_marker: false,
+            preferred_route_id: None,
+            routes: Vec::new(),
+            history: Vec::new(),
+            apps: Vec::new(),
+            stream_override: None,
+        };
+        let (pin, resolved_id) = resolve_device_pin_context(&dev, Some("127.0.0.1:58989"));
+        assert_eq!(pin.as_deref(), Some("EF".repeat(32).as_str()));
+        assert_eq!(resolved_id.as_deref(), Some(host_id));
     }
 }

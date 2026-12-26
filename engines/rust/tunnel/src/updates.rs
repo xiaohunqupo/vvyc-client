@@ -11,12 +11,11 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use ureq::{config::RedirectAuthHeaders, Agent};
 
-const OFFICIAL_IP: &str = "https://47.93.41.226:8443/updates/";
 const OFFICIAL: &str = "https://piulink.atipiu.org:8443/updates/";
 const RAW: &str = "https://raw.githubusercontent.com/ATIpiu/PiuLink-Community/main/updates/";
 const RELEASE: &str = "https://github.com/ATIpiu/PiuLink-Community/releases/download/";
@@ -138,6 +137,20 @@ pub struct Release {
     pub map_sha256: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub cdn_url: String,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub epoch: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub min_compatible_protocol_version: String,
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct ChannelWatermark {
+    epoch: u64,
+    version: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,7 +280,7 @@ enum UpdateOrigin {
 }
 
 fn origin_for_url(address: &str) -> UpdateOrigin {
-    if address.starts_with(OFFICIAL_IP) || address.starts_with(OFFICIAL) {
+    if address.starts_with(OFFICIAL) {
         UpdateOrigin::Official
     } else if address.starts_with(CDN) {
         UpdateOrigin::Cdn
@@ -295,9 +308,7 @@ fn allowed_update_uri(uri: &ureq::http::Uri, origin: UpdateOrigin) -> bool {
         return false;
     }
     match origin {
-        UpdateOrigin::Official => {
-            auth == "piulink.atipiu.org:8443" || auth == "47.93.41.226:8443"
-        }
+        UpdateOrigin::Official => auth == "piulink.atipiu.org:8443",
         UpdateOrigin::Cdn => auth == "gh-proxy.org" || github_authority(auth),
         UpdateOrigin::Github => github_authority(auth),
     }
@@ -463,17 +474,32 @@ fn apply_macos_quarantine(path: &Path) {
     }
 }
 
-fn check_catalog(origin: &str, channel: &str, installed: [u32; 3]) -> Result<Option<Release>, String> {
+fn check_catalog(
+    origin: &str,
+    channel: &str,
+    installed: [u32; 3],
+    watermark: Option<&ChannelWatermark>,
+) -> Result<Option<Release>, String> {
     let data = read_url(&format!("{origin}channels.json"), 256 << 10)?;
     let sig = read_url(&format!("{origin}channels.json.sig"), 256)?;
     verify_catalog_signature(&data, &sig)?;
-    check_catalog_bytes(&data, channel, installed)
+    check_catalog_bytes_with_watermark(&data, channel, installed, watermark)
 }
 
+#[cfg(test)]
 fn check_catalog_bytes(
     data: &[u8],
     channel: &str,
     installed: [u32; 3],
+) -> Result<Option<Release>, String> {
+    check_catalog_bytes_with_watermark(data, channel, installed, None)
+}
+
+fn check_catalog_bytes_with_watermark(
+    data: &[u8],
+    channel: &str,
+    installed: [u32; 3],
+    watermark: Option<&ChannelWatermark>,
 ) -> Result<Option<Release>, String> {
     let raw: serde_json::Value =
         serde_json::from_slice(data).map_err(|e| format!("invalid channels.json: {e}"))?;
@@ -498,17 +524,141 @@ fn check_catalog_bytes(
         || r.bytes < 1
         || r.bytes > MAX_SIZE
         || (!r.cdn_url.is_empty() && r.cdn_url != format!("{CDN}{}", release_path(RELEASE, &r)))
+        || (!r.min_compatible_protocol_version.is_empty()
+            && parse_version(&r.min_compatible_protocol_version).is_none())
     {
         return Err("invalid release metadata".into());
     }
+    if let Some(wm) = watermark {
+        let Some(wm_ver) = parse_version(&wm.version) else {
+            return Err("invalid persisted update watermark".into());
+        };
+        if (r.epoch, candidate) < (wm.epoch, wm_ver) {
+            return Err(format!(
+                "update rollback rejected for {channel}: candidate ({}, {}) < watermark ({}, {})",
+                r.epoch, r.version, wm.epoch, wm.version
+            ));
+        }
+    }
     Ok((candidate > installed).then_some(r))
+}
+
+fn watermark_path(channel_dir: &Path) -> PathBuf {
+    channel_dir.join(".watermark.json")
+}
+
+fn load_channel_watermark(channel_dir: &Path) -> Result<Option<ChannelWatermark>, String> {
+    let bytes = match fs::read(watermark_path(channel_dir)) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("failed to read persisted update watermark: {e}")),
+    };
+    let wm: ChannelWatermark = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("corrupted persisted update watermark: {e}"))?;
+    if parse_version(&wm.version).is_none() {
+        return Err("corrupted persisted update watermark: invalid version".into());
+    }
+    Ok(Some(wm))
+}
+
+fn save_channel_watermark(channel_dir: &Path, release: &Release) -> Result<(), String> {
+    let Some(candidate) = parse_version(&release.version) else {
+        return Err("invalid release version".into());
+    };
+    if let Some(existing) = load_channel_watermark(channel_dir)? {
+        if let Some(existing_ver) = parse_version(&existing.version) {
+            if (release.epoch, candidate) < (existing.epoch, existing_ver) {
+                return Err("update rollback rejected against persisted watermark".into());
+            }
+            if (release.epoch, candidate) == (existing.epoch, existing_ver) {
+                return Ok(());
+            }
+        }
+    }
+    let wm = ChannelWatermark {
+        epoch: release.epoch,
+        version: release.version.clone(),
+    };
+    let bytes = serde_json::to_vec(&wm).map_err(|e| e.to_string())?;
+    let path = watermark_path(channel_dir);
+    let tmp = channel_dir.join(format!(".watermark-{}.tmp", uuid::Uuid::new_v4().simple()));
+    fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, &path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+static LAST_CACHE_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+fn remember_cache_root(cache_root: &Path) {
+    if let Ok(mut slot) = LAST_CACHE_ROOT.lock() {
+        *slot = Some(cache_root.to_path_buf());
+    }
+}
+
+fn default_watermark_dir(channel: &str) -> Option<PathBuf> {
+    if let Some(env_dir) = std::env::var_os("PIULINK_UPDATE_CACHE_DIR") {
+        let p = PathBuf::from(env_dir);
+        if p.is_absolute() {
+            return Some(p.join(channel));
+        }
+    }
+    if let Ok(slot) = LAST_CACHE_ROOT.lock() {
+        if let Some(root) = slot.as_ref() {
+            return Some(root.join(channel));
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let p = PathBuf::from(local).join("PiuLink").join("updates").join(channel);
+            if p.is_absolute() {
+                return Some(p);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            let p = PathBuf::from(home)
+                .join("Library")
+                .join("Caches")
+                .join("PiuLink")
+                .join("updates")
+                .join(channel);
+            if p.is_absolute() {
+                return Some(p);
+            }
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME") {
+            let p = PathBuf::from(xdg).join("piulink").join("updates").join(channel);
+            if p.is_absolute() {
+                return Some(p);
+            }
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            let p = PathBuf::from(home)
+                .join(".cache")
+                .join("piulink")
+                .join("updates")
+                .join(channel);
+            if p.is_absolute() {
+                return Some(p);
+            }
+        }
+    }
+    None
 }
 
 fn try_metadata_origins<T>(mut fetch: impl FnMut(&str) -> Result<T, String>) -> Result<T, String> {
     // Never fetch update metadata (`channels.json` / `.sig` / block maps) through
     // third-party proxies such as `gh-proxy.org`. Only official and GitHub raw origins
     // are allowed for metadata; third-party CDN is restricted to hash-verified binaries.
-    let origins = [OFFICIAL_IP, OFFICIAL, RAW];
+    let origins = [OFFICIAL, RAW];
     let mut errors = Vec::with_capacity(origins.len());
     for origin in origins {
         match fetch(origin) {
@@ -526,7 +676,24 @@ pub fn check(channel: &str, installed: &str) -> Result<Option<Release>, String> 
     if !safe_name(channel) {
         return Err("invalid update channel".into());
     }
-    try_metadata_origins(|origin| check_catalog(origin, channel, installed_ver))
+    let watermark = match default_watermark_dir(channel) {
+        Some(d) => load_channel_watermark(&d)?,
+        None => None,
+    };
+    try_metadata_origins(|origin| check_catalog(origin, channel, installed_ver, watermark.as_ref()))
+}
+
+pub fn check_with_cache(channel: &str, installed: &str, cache: &str) -> Result<Option<Release>, String> {
+    let Some(installed_ver) = parse_version(installed) else {
+        return Err("invalid installed version".into());
+    };
+    let cache_path = Path::new(cache);
+    if !safe_name(channel) || !cache_path.is_absolute() {
+        return Err("invalid update directory".into());
+    }
+    remember_cache_root(cache_path);
+    let watermark = load_channel_watermark(&cache_path.join(channel))?;
+    try_metadata_origins(|origin| check_catalog(origin, channel, installed_ver, watermark.as_ref()))
 }
 
 pub const ANNOUNCEMENTS_URL: &str = "https://atipiu.github.io/PiuLink-Community/announcements.json";
@@ -766,6 +933,23 @@ pub fn prepare_confirmed(
     prepare_inner(channel, installed, cache, seed, Some((version, sha256)))
 }
 
+fn cleanup_old_cached_installers(dir: &Path, keep_name: &str) {
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            if safe_name(name_str)
+                && name_str != keep_name
+                && entry.file_type().is_ok_and(|t| t.is_file())
+            {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
 fn prepare_inner(
     channel: &str,
     installed: &str,
@@ -773,20 +957,24 @@ fn prepare_inner(
     seed: &str,
     confirmed: Option<(&str, &str)>,
 ) -> Result<UpdateResult, String> {
-    let r = check(channel, installed)?.ok_or_else(|| "already up to date".to_string())?;
-    if let Some((ver, sha)) = confirmed {
-        if r.version != ver || r.sha256 != sha {
-            return Err("the available release changed; check for updates again".into());
-        }
-    }
     let cache_path = Path::new(cache);
     if !safe_name(channel) || !cache_path.is_absolute() {
         return Err("invalid update directory".into());
     }
     let dir = cache_path.join(channel);
+    let r = check_with_cache(channel, installed, cache)?
+        .ok_or_else(|| "already up to date".to_string())?;
+    if let Some((ver, sha)) = confirmed {
+        if r.version != ver || r.sha256 != sha {
+            return Err("the available release changed; check for updates again".into());
+        }
+    }
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let target = dir.join(&r.name);
     if digest_file(&target).as_deref() == Some(r.sha256.as_str()) {
+        // Full package SHA-256 is verified; persist watermark and prune stale cached installers.
+        save_channel_watermark(&dir, &r)?;
+        cleanup_old_cached_installers(&dir, &r.name);
         return Ok(UpdateResult {
             path: target.to_string_lossy().into_owned(),
             downloaded: 0,
@@ -930,6 +1118,10 @@ fn prepare_from(
                 return Err((false, e.to_string()));
             }
         }
+        // Persist rollback watermark only AFTER full package SHA-256 verification succeeds.
+        save_channel_watermark(dir, r).map_err(|e| (false, e))?;
+        // Keep only the newly verified installer in the channel cache to prevent unbounded disk growth.
+        cleanup_old_cached_installers(dir, &r.name);
         Ok(UpdateResult {
             path: target.to_string_lossy().into_owned(),
             downloaded: network,
@@ -1018,21 +1210,14 @@ mod tests {
             Err(format!("fail:{origin}"))
         })
         .unwrap_err();
-        assert_eq!(
-            tried,
-            vec![
-                OFFICIAL_IP.to_string(),
-                OFFICIAL.to_string(),
-                RAW.to_string()
-            ]
-        );
-        assert!(err.contains(OFFICIAL_IP) && err.contains(OFFICIAL) && err.contains(RAW));
+        assert_eq!(tried, vec![OFFICIAL.to_string(), RAW.to_string()]);
+        assert!(err.contains(OFFICIAL) && err.contains(RAW));
         assert!(!err.contains(CDN));
 
         let mut tried_ok = Vec::new();
         let hit = try_metadata_origins(|origin| {
             tried_ok.push(origin.to_string());
-            if origin == OFFICIAL_IP {
+            if origin == OFFICIAL {
                 Ok("from-official")
             } else {
                 Err("unexpected".into())
@@ -1040,7 +1225,13 @@ mod tests {
         })
         .unwrap();
         assert_eq!(hit, "from-official");
-        assert_eq!(tried_ok, vec![OFFICIAL_IP.to_string()]);
+        assert_eq!(tried_ok, vec![OFFICIAL.to_string()]);
+
+        // Bare IP origin must not be allowed.
+        let ip_uri: ureq::http::Uri = "https://47.93.41.226:8443/updates/channels.json"
+            .parse()
+            .unwrap();
+        assert!(!allowed_update_uri(&ip_uri, UpdateOrigin::Official));
     }
 
     #[test]
@@ -1150,5 +1341,101 @@ mod tests {
         assert!(is_newer_version("v0.8.0", "0.7.1"));
         assert!(!is_newer_version("0.7.1", "0.7.1"));
         assert!(!is_newer_version("0.6.9", "0.7.0"));
+    }
+
+    #[test]
+    fn anti_rollback_watermark_is_scoped_per_channel_and_enforces_epoch_version() {
+        let dir = std::env::temp_dir().join(format!(
+            "piulink-updates-wm-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ch_a = dir.join("win-suite");
+        let ch_b = dir.join("mac-arm64");
+        fs::create_dir_all(&ch_a).unwrap();
+        fs::create_dir_all(&ch_b).unwrap();
+
+        let rel_new = Release {
+            version: "0.7.3".into(),
+            tag: "v0.7.3".into(),
+            name: "PiuLink-v0.7.3-win-x64.exe".into(),
+            bytes: 1024,
+            sha256: "a".repeat(64),
+            map_sha256: "b".repeat(64),
+            cdn_url: String::new(),
+            epoch: 2,
+            min_compatible_protocol_version: "0.7.0".into(),
+        };
+        save_channel_watermark(&ch_a, &rel_new).unwrap();
+        let wm_a = load_channel_watermark(&ch_a).unwrap().unwrap();
+
+        let catalog = serde_json::json!({
+            "win-suite": {
+                "version": "0.7.2",
+                "tag": "v0.7.2",
+                "name": "PiuLink-v0.7.2-win-x64.exe",
+                "bytes": 1024,
+                "sha256": "a".repeat(64),
+                "mapSha256": "b".repeat(64),
+                "epoch": 2
+            },
+            "mac-arm64": {
+                "version": "0.7.1",
+                "tag": "v0.7.1",
+                "name": "PiuLink-v0.7.1-macos-arm64-unsigned.zip",
+                "bytes": 1024,
+                "sha256": "a".repeat(64),
+                "mapSha256": "b".repeat(64)
+            }
+        });
+        let raw = serde_json::to_vec(&catalog).unwrap();
+
+        // Older version on win-suite must be rejected against ch_a watermark.
+        assert!(
+            check_catalog_bytes_with_watermark(&raw, "win-suite", [0, 7, 0], Some(&wm_a))
+                .is_err()
+        );
+        // Same-epoch / lower-version on an independent channel (ch_b, no watermark) succeeds.
+        let wm_b = load_channel_watermark(&ch_b).unwrap();
+        assert!(wm_b.is_none());
+        assert!(
+            check_catalog_bytes_with_watermark(&raw, "mac-arm64", [0, 7, 0], wm_b.as_ref())
+                .unwrap()
+                .is_some()
+        );
+
+        // Corrupted persisted .watermark.json must fail closed rather than silently returning None.
+        fs::write(watermark_path(&ch_b), b"{corrupt").unwrap();
+        assert!(load_channel_watermark(&ch_b).is_err());
+        assert!(save_channel_watermark(&ch_b, &rel_new).is_err());
+        fs::write(
+            watermark_path(&ch_b),
+            br#"{"epoch":1,"version":"not-a-semver"}"#,
+        )
+        .unwrap();
+        assert!(load_channel_watermark(&ch_b).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleanup_old_cached_installers_keeps_target_and_watermark() {
+        let dir = std::env::temp_dir().join(format!(
+            "piulink-updates-clean-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let keep = dir.join("PiuLink-v0.7.5-win-x64.exe");
+        let stale = dir.join("PiuLink-v0.7.4-win-x64.exe");
+        let wm = watermark_path(&dir);
+        fs::write(&keep, b"new").unwrap();
+        fs::write(&stale, b"old").unwrap();
+        fs::write(&wm, b"{}").unwrap();
+
+        cleanup_old_cached_installers(&dir, "PiuLink-v0.7.5-win-x64.exe");
+
+        assert!(keep.exists());
+        assert!(!stale.exists());
+        assert!(wm.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

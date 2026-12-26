@@ -108,6 +108,10 @@ pub struct PlayerConfig {
     pub app_name: Option<String>,
     #[serde(default)]
     pub session_id: Option<String>,
+    #[serde(default)]
+    pub host_pin: Option<String>,
+    #[serde(default)]
+    pub https_port: Option<u16>,
 }
 
 fn default_width() -> u32 {
@@ -196,6 +200,8 @@ impl Default for PlayerConfig {
             capture_system_keys: default_capture_system_keys(),
             app_name: None,
             session_id: None,
+            host_pin: None,
+            https_port: None,
         }
     }
 }
@@ -214,12 +220,15 @@ pub enum CliAction {
     AccessAuthorize {
         target: String,
         request_approval: bool,
+        host_pin: Option<String>,
     },
     ListApps {
         target: String,
+        host_pin: Option<String>,
     },
     QuitApp {
         target: String,
+        host_pin: Option<String>,
     },
     PairHost {
         target: String,
@@ -399,26 +408,41 @@ impl PlayerConfig {
     }
 
     pub fn supported_video_formats(&self) -> u32 {
+        let caps = crate::native::probe_native_capabilities();
+        self.supported_video_formats_with_av1(caps.av1_hw)
+    }
+
+    pub fn supported_video_formats_with_av1(&self, av1_hw: bool) -> u32 {
         let codec = self.codec.trim().to_ascii_lowercase();
         let mut mask = match codec.as_str() {
-            "h264" | "avc" => VIDEO_FORMAT_H264,
-            "hevc" | "h265" => {
+            "h264" | "h.264" | "avc" => VIDEO_FORMAT_H264,
+            "hevc" | "h265" | "h.265" => {
                 let mut m = VIDEO_FORMAT_H265;
                 if self.hdr {
                     m |= VIDEO_FORMAT_H265_MAIN10;
                 }
                 m
             }
-            "av1" => {
+            "av1" if av1_hw => {
                 let mut m = VIDEO_FORMAT_AV1_MAIN8;
                 if self.hdr {
                     m |= VIDEO_FORMAT_AV1_MAIN10;
                 }
                 m
             }
+            "av1" => {
+                eprintln!(
+                    "PiuLinkStream: AV1 hardware decode is not supported on this Mac; falling back to HEVC/H.264"
+                );
+                let mut m = VIDEO_FORMAT_H264 | VIDEO_FORMAT_H265;
+                if self.hdr {
+                    m |= VIDEO_FORMAT_H265_MAIN10;
+                }
+                m
+            }
             _ => {
                 // Default auto to H.265/H.264 for rock-solid VideoToolbox hardware decode;
-                // users can still explicitly select "av1".
+                // users can still explicitly select "av1" on Macs with AV1 hardware decode.
                 let mut m = VIDEO_FORMAT_H264 | VIDEO_FORMAT_H265;
                 if self.hdr {
                     m |= VIDEO_FORMAT_H265_MAIN10;
@@ -496,29 +520,82 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliAction, String> {
             });
         }
         "--piulink-access-authorize" => {
-            let target = args
-                .get(1)
-                .ok_or("--piulink-access-authorize requires <host[:port]>")?
-                .to_string();
-            let request_approval = args.iter().skip(2).any(|a| a == "--request-approval");
+            let mut target = None;
+            let mut request_approval = false;
+            let mut host_pin = None;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--request-approval" => request_approval = true,
+                    "--host-pin" => {
+                        i += 1;
+                        host_pin = Some(
+                            args.get(i)
+                                .ok_or("--host-pin requires a 64-char SHA-256 hex fingerprint")?
+                                .clone(),
+                        );
+                    }
+                    other if !other.starts_with('-') && target.is_none() => {
+                        target = Some(other.to_string());
+                    }
+                    other => return Err(format!("unknown --piulink-access-authorize argument: {other}")),
+                }
+                i += 1;
+            }
+            let target = target.ok_or("--piulink-access-authorize requires <host[:port]>")?;
             return Ok(CliAction::AccessAuthorize {
                 target,
                 request_approval,
+                host_pin,
             });
         }
         "list" => {
-            let target = args
-                .get(1)
-                .ok_or("list requires <host[:port]>")?
-                .to_string();
-            return Ok(CliAction::ListApps { target });
+            let mut target = None;
+            let mut host_pin = None;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--host-pin" => {
+                        i += 1;
+                        host_pin = Some(
+                            args.get(i)
+                                .ok_or("--host-pin requires a 64-char SHA-256 hex fingerprint")?
+                                .clone(),
+                        );
+                    }
+                    other if !other.starts_with('-') && target.is_none() => {
+                        target = Some(other.to_string());
+                    }
+                    other => return Err(format!("unknown list argument: {other}")),
+                }
+                i += 1;
+            }
+            let target = target.ok_or("list requires <host[:port]>")?;
+            return Ok(CliAction::ListApps { target, host_pin });
         }
         "quit" => {
-            let target = args
-                .get(1)
-                .ok_or("quit requires <host[:port]>")?
-                .to_string();
-            return Ok(CliAction::QuitApp { target });
+            let mut target = None;
+            let mut host_pin = None;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--host-pin" => {
+                        i += 1;
+                        host_pin = Some(
+                            args.get(i)
+                                .ok_or("--host-pin requires a 64-char SHA-256 hex fingerprint")?
+                                .clone(),
+                        );
+                    }
+                    other if !other.starts_with('-') && target.is_none() => {
+                        target = Some(other.to_string());
+                    }
+                    other => return Err(format!("unknown quit argument: {other}")),
+                }
+                i += 1;
+            }
+            let target = target.ok_or("quit requires <host[:port]>")?;
+            return Ok(CliAction::QuitApp { target, host_pin });
         }
         "pair" => {
             let mut target = None;
@@ -639,6 +716,14 @@ fn parse_stream_subcommand(args: &[String]) -> Result<CliAction, String> {
                     args.get(i).ok_or("--ipc-socket requires a path")?,
                 ));
             }
+            "--content-adaptive" => {
+                cfg.content_adaptive = true;
+                cfg.content_adaptive_explicit = Some(true);
+            }
+            "--no-content-adaptive" => {
+                cfg.content_adaptive = false;
+                cfg.content_adaptive_explicit = Some(false);
+            }
             "--game-optimization" => cfg.game_optimization = true,
             "--no-game-optimization" => cfg.game_optimization = false,
             "--vsync" => cfg.vsync = true,
@@ -653,6 +738,23 @@ fn parse_stream_subcommand(args: &[String]) -> Result<CliAction, String> {
             "--no-background-gamepad" => cfg.background_gamepad = false,
             "--quit-after" => cfg.quit_after = true,
             "--no-quit-after" => cfg.quit_after = false,
+            "--host-pin" => {
+                i += 1;
+                cfg.host_pin = Some(
+                    args.get(i)
+                        .ok_or("--host-pin requires a 64-char SHA-256 hex fingerprint")?
+                        .clone(),
+                );
+            }
+            "--https-port" => {
+                i += 1;
+                cfg.https_port = Some(
+                    args.get(i)
+                        .ok_or("--https-port requires a port")?
+                        .parse()
+                        .map_err(|_| "--https-port must be an integer")?,
+                );
+            }
             other if !other.starts_with('-') => {
                 positionals.push(other.to_string());
             }
@@ -830,6 +932,23 @@ fn parse_direct_flags(args: &[String]) -> Result<CliAction, String> {
             "--no-background-gamepad" => cfg.background_gamepad = false,
             "--quit-after" => cfg.quit_after = true,
             "--no-quit-after" => cfg.quit_after = false,
+            "--host-pin" => {
+                i += 1;
+                cfg.host_pin = Some(
+                    args.get(i)
+                        .ok_or("--host-pin requires a 64-char SHA-256 hex fingerprint")?
+                        .clone(),
+                );
+            }
+            "--https-port" => {
+                i += 1;
+                cfg.https_port = Some(
+                    args.get(i)
+                        .ok_or("--https-port requires a port")?
+                        .parse()
+                        .map_err(|_| "--https-port must be an integer")?,
+                );
+            }
             "--capture-system-keys" => {
                 i += 1;
                 cfg.capture_system_keys = args
@@ -988,7 +1107,50 @@ mod tests {
         assert_eq!(
             parse_cli_args(&["list".into(), "192.168.1.30:47989".into()]).unwrap(),
             CliAction::ListApps {
-                target: "192.168.1.30:47989".into()
+                target: "192.168.1.30:47989".into(),
+                host_pin: None,
+            }
+        );
+        let pin = "A".repeat(64);
+        assert_eq!(
+            parse_cli_args(&[
+                "list".into(),
+                "127.0.0.1:58989".into(),
+                "--host-pin".into(),
+                pin.clone(),
+            ])
+            .unwrap(),
+            CliAction::ListApps {
+                target: "127.0.0.1:58989".into(),
+                host_pin: Some(pin.clone()),
+            }
+        );
+        assert_eq!(
+            parse_cli_args(&[
+                "quit".into(),
+                "127.0.0.1:58989".into(),
+                "--host-pin".into(),
+                pin.clone(),
+            ])
+            .unwrap(),
+            CliAction::QuitApp {
+                target: "127.0.0.1:58989".into(),
+                host_pin: Some(pin.clone()),
+            }
+        );
+        assert_eq!(
+            parse_cli_args(&[
+                "--piulink-access-authorize".into(),
+                "127.0.0.1:58011".into(),
+                "--request-approval".into(),
+                "--host-pin".into(),
+                pin.clone(),
+            ])
+            .unwrap(),
+            CliAction::AccessAuthorize {
+                target: "127.0.0.1:58011".into(),
+                request_approval: true,
+                host_pin: Some(pin),
             }
         );
         assert_eq!(
@@ -998,5 +1160,26 @@ mod tests {
                 pin: Some("1234".into()),
             }
         );
+    }
+
+    #[test]
+    fn av1_codec_respects_hardware_capability_and_falls_back() {
+        let mut cfg = PlayerConfig::default();
+        cfg.codec = "av1".into();
+        cfg.hdr = true;
+        cfg.enable_yuv444 = true;
+
+        let with_hw = cfg.supported_video_formats_with_av1(true);
+        assert_ne!(with_hw & VIDEO_FORMAT_AV1_MAIN8, 0);
+        assert_ne!(with_hw & VIDEO_FORMAT_AV1_MAIN10, 0);
+        assert_ne!(with_hw & VIDEO_FORMAT_AV1_HIGH8_444, 0);
+        assert_ne!(with_hw & VIDEO_FORMAT_AV1_HIGH10_444, 0);
+        assert_eq!(with_hw & (VIDEO_FORMAT_H264 | VIDEO_FORMAT_H265), 0);
+
+        let without_hw = cfg.supported_video_formats_with_av1(false);
+        assert_eq!(without_hw & 0xF000, 0);
+        assert_ne!(without_hw & VIDEO_FORMAT_H265, 0);
+        assert_ne!(without_hw & VIDEO_FORMAT_H265_MAIN10, 0);
+        assert_ne!(without_hw & VIDEO_FORMAT_H264, 0);
     }
 }

@@ -4,8 +4,12 @@ use crate::keymap::{
     PlayerHotkey, X11ButtonAction, BUTTON_ACTION_PRESS, BUTTON_ACTION_RELEASE, KEY_ACTION_DOWN,
     KEY_ACTION_UP,
 };
-use crate::yuv::{compute_video_viewport, normalize_pointer_to_viewport, VideoViewportRect};
+use crate::yuv::{
+    compute_video_viewport_with_top_bar, compute_zoomed_video_viewport_with_top_bar,
+    normalize_pointer_to_zoomed_viewport, VideoViewportRect, ViewportZoom, ZoomedViewportRect,
+};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void, CString};
 use std::ptr::{null, null_mut};
 
@@ -277,6 +281,17 @@ type FnXTranslateCoordinates = unsafe extern "C" fn(
     *mut c_int,
     *mut c_ulong,
 ) -> c_int;
+type FnXGetGeometry = unsafe extern "C" fn(
+    *mut c_void,
+    c_ulong,
+    *mut c_ulong,
+    *mut c_int,
+    *mut c_int,
+    *mut c_uint,
+    *mut c_uint,
+    *mut c_uint,
+    *mut c_uint,
+) -> c_int;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -322,6 +337,7 @@ struct X11Api {
     x_convert_selection: FnXConvertSelection,
     x_get_window_property: FnXGetWindowProperty,
     x_translate_coordinates: FnXTranslateCoordinates,
+    x_get_geometry: Option<FnXGetGeometry>,
 }
 
 impl X11Api {
@@ -362,6 +378,7 @@ impl X11Api {
                 x_convert_selection: lib.symbol("XConvertSelection")?,
                 x_get_window_property: lib.symbol("XGetWindowProperty")?,
                 x_translate_coordinates: lib.symbol("XTranslateCoordinates")?,
+                x_get_geometry: lib.symbol("XGetGeometry").ok(),
                 _lib: lib,
             })
         }
@@ -471,6 +488,8 @@ pub struct X11Window {
     height: usize,
     video_width: usize,
     video_height: usize,
+    top_bar_height: usize,
+    viewport_zoom: ViewportZoom,
     fullscreen: bool,
     desktop_mouse_mode: bool,
     relative_mouse: bool,
@@ -481,7 +500,9 @@ pub struct X11Window {
     capture_system_keys: bool,
     keyboard_grabbed: bool,
     has_focus: bool,
+    view_only: bool,
     suppress_next_warp: bool,
+    consumed_hotkey_keycodes: HashSet<u32>,
 }
 
 impl X11Window {
@@ -525,7 +546,7 @@ impl X11Window {
             return Err("XCreateSimpleWindow failed".to_string());
         }
 
-        let c_title = CString::new(title).unwrap_or_else(|_| CString::new("PiuLink").unwrap());
+        let c_title = sanitize_x11_title(title);
         unsafe {
             (api.x_store_name)(display, window, c_title.as_ptr());
             (api.x_select_input)(
@@ -606,6 +627,8 @@ impl X11Window {
             height: h,
             video_width: w,
             video_height: h,
+            top_bar_height: 0,
+            viewport_zoom: ViewportZoom::default(),
             fullscreen: false,
             desktop_mouse_mode,
             relative_mouse: !desktop_mouse_mode,
@@ -616,7 +639,9 @@ impl X11Window {
             capture_system_keys,
             keyboard_grabbed: false,
             has_focus: true,
+            view_only: false,
             suppress_next_warp: false,
+            consumed_hotkey_keycodes: HashSet::new(),
         };
         if fullscreen {
             win.set_fullscreen(true);
@@ -635,8 +660,81 @@ impl X11Window {
         }
     }
 
+    pub fn set_top_bar_height(&mut self, top_bar_height: usize) {
+        self.top_bar_height = top_bar_height;
+    }
+
+    pub fn set_viewport_zoom(&mut self, zoom: ViewportZoom) {
+        self.viewport_zoom = zoom;
+    }
+
+    pub fn viewport_zoom(&self) -> ViewportZoom {
+        self.viewport_zoom
+    }
+
+    pub fn effective_top_bar_height(&self) -> usize {
+        if self.fullscreen {
+            0
+        } else {
+            self.top_bar_height
+        }
+    }
+
     pub fn video_viewport(&self) -> VideoViewportRect {
-        compute_video_viewport(self.video_width, self.video_height, self.width, self.height)
+        compute_video_viewport_with_top_bar(
+            self.video_width,
+            self.video_height,
+            self.width,
+            self.height,
+            self.effective_top_bar_height(),
+        )
+    }
+
+    pub fn zoomed_video_viewport(&self) -> ZoomedViewportRect {
+        compute_zoomed_video_viewport_with_top_bar(
+            self.video_width,
+            self.video_height,
+            self.width,
+            self.height,
+            self.effective_top_bar_height(),
+            self.viewport_zoom.percent(),
+        )
+    }
+
+    fn drawable_zoomed_viewport(&self) -> ZoomedViewportRect {
+        if let Some(get_geom) = self.api.x_get_geometry {
+            let mut root_ret: c_ulong = 0;
+            let mut x_ret: c_int = 0;
+            let mut y_ret: c_int = 0;
+            let mut w_ret: c_uint = 0;
+            let mut h_ret: c_uint = 0;
+            let mut bw_ret: c_uint = 0;
+            let mut depth_ret: c_uint = 0;
+            let rc = unsafe {
+                get_geom(
+                    self.display,
+                    self.window,
+                    &mut root_ret,
+                    &mut x_ret,
+                    &mut y_ret,
+                    &mut w_ret,
+                    &mut h_ret,
+                    &mut bw_ret,
+                    &mut depth_ret,
+                )
+            };
+            if rc != 0 && w_ret > 0 && h_ret > 0 {
+                return compute_zoomed_video_viewport_with_top_bar(
+                    self.video_width,
+                    self.video_height,
+                    w_ret as usize,
+                    h_ret as usize,
+                    self.effective_top_bar_height(),
+                    self.viewport_zoom.percent(),
+                );
+            }
+        }
+        self.zoomed_video_viewport()
     }
 
     pub fn is_fullscreen(&self) -> bool {
@@ -648,11 +746,10 @@ impl X11Window {
     }
 
     pub fn set_title(&self, title: &str) {
-        if let Ok(c) = CString::new(title) {
-            unsafe {
-                (self.api.x_store_name)(self.display, self.window, c.as_ptr());
-                (self.api.x_flush)(self.display);
-            }
+        let c = sanitize_x11_title(title);
+        unsafe {
+            (self.api.x_store_name)(self.display, self.window, c.as_ptr());
+            (self.api.x_flush)(self.display);
         }
     }
 
@@ -688,7 +785,36 @@ impl X11Window {
         self.sync_keyboard_grab();
     }
 
+    pub fn set_view_only(&mut self, view_only: bool) {
+        self.view_only = view_only;
+        if view_only {
+            self.auto_relative_grab = false;
+            self.relative_mouse = false;
+            self.desktop_mouse_mode = true;
+            self.ungrab_pointer();
+            self.sync_keyboard_grab();
+        } else {
+            self.sync_keyboard_grab();
+            if self.desktop_mouse_mode
+                && self.remote_cursor_locked
+                && self.has_focus
+                && !self.auto_capture_escaped
+                && !self.pointer_grabbed
+                && self.grab_pointer()
+            {
+                self.relative_mouse = true;
+                self.auto_relative_grab = true;
+            }
+        }
+    }
+
     pub fn toggle_mouse_capture(&mut self) {
+        if self.view_only {
+            self.auto_relative_grab = false;
+            self.relative_mouse = false;
+            self.ungrab_pointer();
+            return;
+        }
         if self.auto_relative_grab && self.pointer_grabbed {
             // Manual ungrab chord (`Ctrl+Alt+Shift+Z`) while auto-captured by a 3D game:
             // release pointer until the user clicks back inside the stream window.
@@ -700,26 +826,32 @@ impl X11Window {
         }
         self.auto_capture_escaped = false;
         self.auto_relative_grab = false;
-        self.relative_mouse = !self.relative_mouse;
-        self.desktop_mouse_mode = !self.relative_mouse;
-        if self.relative_mouse {
-            self.grab_pointer();
+        let want_relative = !self.relative_mouse;
+        if want_relative {
+            if self.grab_pointer() {
+                self.relative_mouse = true;
+                self.desktop_mouse_mode = false;
+            }
         } else {
+            self.relative_mouse = false;
+            self.desktop_mouse_mode = true;
             self.ungrab_pointer();
         }
     }
 
     pub fn set_remote_cursor_shape(&mut self, shape: i32, view_only: bool) {
+        self.view_only = view_only;
         let locked = shape == 14;
         self.remote_cursor_locked = locked;
         if !self.desktop_mouse_mode {
             return;
         }
         if locked {
-            if !view_only && !self.auto_capture_escaped && !self.pointer_grabbed {
-                self.relative_mouse = true;
-                self.auto_relative_grab = true;
-                self.grab_pointer();
+            if self.has_focus && !self.view_only && !self.auto_capture_escaped && !self.pointer_grabbed {
+                if self.grab_pointer() {
+                    self.relative_mouse = true;
+                    self.auto_relative_grab = true;
+                }
             }
         } else {
             self.auto_capture_escaped = false;
@@ -731,9 +863,9 @@ impl X11Window {
         }
     }
 
-    fn grab_pointer(&mut self) {
+    fn grab_pointer(&mut self) -> bool {
         if self.pointer_grabbed {
-            return;
+            return true;
         }
         let mask = (BUTTON_PRESS_MASK | BUTTON_RELEASE_MASK | POINTER_MOTION_MASK) as c_uint;
         let rc = unsafe {
@@ -752,6 +884,9 @@ impl X11Window {
         if rc == 0 {
             self.pointer_grabbed = true;
             self.warp_to_center();
+            true
+        } else {
+            false
         }
     }
 
@@ -797,7 +932,9 @@ impl X11Window {
     }
 
     fn sync_keyboard_grab(&mut self) {
-        if should_grab_system_keys(self.capture_system_keys, self.fullscreen, self.has_focus) {
+        if !self.view_only
+            && should_grab_system_keys(self.capture_system_keys, self.fullscreen, self.has_focus)
+        {
             self.grab_keyboard();
         } else {
             self.ungrab_keyboard();
@@ -901,9 +1038,20 @@ impl X11Window {
                 FOCUS_IN => {
                     self.has_focus = true;
                     self.sync_keyboard_grab();
+                    if self.desktop_mouse_mode
+                        && self.remote_cursor_locked
+                        && !self.view_only
+                        && !self.auto_capture_escaped
+                        && !self.pointer_grabbed
+                        && self.grab_pointer()
+                    {
+                        self.relative_mouse = true;
+                        self.auto_relative_grab = true;
+                    }
                 }
                 FOCUS_OUT => {
                     self.has_focus = false;
+                    self.consumed_hotkey_keycodes.clear();
                     self.ungrab_keyboard();
                     if self.auto_relative_grab {
                         self.auto_relative_grab = false;
@@ -916,36 +1064,31 @@ impl X11Window {
                     let ke = unsafe { &mut *(&mut raw as *mut XEventRaw as *mut XKeyEvent) };
                     let keysym = unsafe { (self.api.x_lookup_keysym)(ke, 0) } as u32;
                     let modifiers = x11_state_to_modifiers(ke.state);
-                    if ev_type == KEY_PRESS {
-                        if let Some(hotkey) = detect_hotkey(keysym, modifiers) {
-                            out.push(WindowEvent::Hotkey(hotkey));
-                            continue;
-                        }
-                    }
-                    if let Some(vk) = x11_keysym_to_vk(keysym) {
-                        out.push(WindowEvent::Key {
-                            vk_moonlight: encode_moonlight_key(vk),
-                            action: if ev_type == KEY_PRESS {
-                                KEY_ACTION_DOWN
-                            } else {
-                                KEY_ACTION_UP
-                            },
-                            modifiers,
-                        });
+                    if let Some(event) = process_x11_key_event(
+                        ev_type == KEY_PRESS,
+                        ke.keycode,
+                        keysym,
+                        modifiers,
+                        &mut self.consumed_hotkey_keycodes,
+                    ) {
+                        out.push(event);
                     }
                 }
                 BUTTON_PRESS | BUTTON_RELEASE => {
                     let be = unsafe { &*(&raw as *const XEventRaw as *const XButtonEvent) };
-                    if ev_type == BUTTON_PRESS {
+                    if ev_type == BUTTON_PRESS
+                        && !self.view_only
+                        && self.has_focus
+                        && be.y >= self.effective_top_bar_height() as c_int
+                    {
                         if self.desktop_mouse_mode && self.remote_cursor_locked {
                             self.auto_capture_escaped = false;
-                            if !self.pointer_grabbed {
+                            if !self.pointer_grabbed && self.grab_pointer() {
                                 self.relative_mouse = true;
                                 self.auto_relative_grab = true;
-                                self.grab_pointer();
                             }
                         } else if self.relative_mouse && !self.pointer_grabbed {
-                            self.grab_pointer();
+                            let _ = self.grab_pointer();
                         }
                     }
                     if let Some(mapped) = map_x11_button(be.button) {
@@ -986,10 +1129,10 @@ impl X11Window {
                             self.warp_to_center();
                         }
                     } else {
-                        let (x, y, ref_w, ref_h) = normalize_pointer_to_viewport(
+                        let (x, y, ref_w, ref_h) = normalize_pointer_to_zoomed_viewport(
                             me.x,
                             me.y,
-                            self.video_viewport(),
+                            self.zoomed_video_viewport(),
                         );
                         out.push(WindowEvent::MouseAbsolute {
                             x,
@@ -1088,37 +1231,87 @@ impl X11Window {
             self.xdnd_state = XdndState::default();
             return None;
         }
-        let mut actual_type: c_ulong = 0;
-        let mut actual_format: c_int = 0;
-        let mut nitems: c_ulong = 0;
-        let mut bytes_after: c_ulong = 0;
-        let mut prop_ptr: *mut u8 = null_mut();
-        let rc = unsafe {
-            (self.api.x_get_window_property)(
-                self.display,
-                self.window,
-                se.property,
-                0,
-                16 * 1024,
-                1,
-                ANY_PROPERTY_TYPE,
-                &mut actual_type,
-                &mut actual_format,
-                &mut nitems,
-                &mut bytes_after,
-                &mut prop_ptr,
-            )
-        };
-        let paths = if rc == 0 && !prop_ptr.is_null() && actual_format == 8 && nitems > 0 {
-            let bytes = unsafe { std::slice::from_raw_parts(prop_ptr, nitems as usize) };
-            let text = String::from_utf8_lossy(bytes);
-            let parsed = parse_xdnd_uri_list(&text);
+        const MAX_XDND_BYTES: usize = 4 * 1024 * 1024;
+        let mut raw_bytes: Vec<u8> = Vec::new();
+        let mut long_offset: c_long = 0;
+        let mut truncated = false;
+        loop {
+            let mut actual_type: c_ulong = 0;
+            let mut actual_format: c_int = 0;
+            let mut nitems: c_ulong = 0;
+            let mut bytes_after: c_ulong = 0;
+            let mut prop_ptr: *mut u8 = null_mut();
+            let rc = unsafe {
+                (self.api.x_get_window_property)(
+                    self.display,
+                    self.window,
+                    se.property,
+                    long_offset,
+                    16 * 1024,
+                    0,
+                    ANY_PROPERTY_TYPE,
+                    &mut actual_type,
+                    &mut actual_format,
+                    &mut nitems,
+                    &mut bytes_after,
+                    &mut prop_ptr,
+                )
+            };
+            if rc != 0 || prop_ptr.is_null() || actual_format != 8 || nitems == 0 {
+                if !prop_ptr.is_null() {
+                    unsafe { (self.api.x_free)(prop_ptr.cast()) };
+                }
+                break;
+            }
+            let chunk = unsafe { std::slice::from_raw_parts(prop_ptr, nitems as usize) };
+            if raw_bytes.len().saturating_add(chunk.len()) > MAX_XDND_BYTES {
+                truncated = true;
+                unsafe { (self.api.x_free)(prop_ptr.cast()) };
+                break;
+            }
+            raw_bytes.extend_from_slice(chunk);
             unsafe { (self.api.x_free)(prop_ptr.cast()) };
-            parsed
-        } else {
+            if bytes_after == 0 {
+                break;
+            }
+            let advance = (nitems as usize) / 4;
+            if advance == 0 {
+                truncated = true;
+                break;
+            }
+            long_offset = long_offset.saturating_add(advance as c_long);
+        }
+        // Delete the transfer property now that we finished reading all chunks.
+        {
+            let mut actual_type: c_ulong = 0;
+            let mut actual_format: c_int = 0;
+            let mut nitems: c_ulong = 0;
+            let mut bytes_after: c_ulong = 0;
+            let mut prop_ptr: *mut u8 = null_mut();
+            let _ = unsafe {
+                (self.api.x_get_window_property)(
+                    self.display,
+                    self.window,
+                    se.property,
+                    0,
+                    0,
+                    1,
+                    ANY_PROPERTY_TYPE,
+                    &mut actual_type,
+                    &mut actual_format,
+                    &mut nitems,
+                    &mut bytes_after,
+                    &mut prop_ptr,
+                )
+            };
             if !prop_ptr.is_null() {
                 unsafe { (self.api.x_free)(prop_ptr.cast()) };
             }
+        }
+        let paths = if !truncated && !raw_bytes.is_empty() {
+            let text = String::from_utf8_lossy(&raw_bytes);
+            parse_xdnd_uri_list(&text)
+        } else {
             Vec::new()
         };
 
@@ -1138,7 +1331,7 @@ impl X11Window {
             );
         }
         let (drop_nx, drop_ny) =
-            normalize_drop_to_viewport(win_x, win_y, self.video_viewport());
+            normalize_drop_to_zoomed_viewport(win_x, win_y, self.drawable_zoomed_viewport());
         let accepted = !paths.is_empty();
         self.send_xdnd_finished(source, accepted);
         self.xdnd_state = XdndState::default();
@@ -1173,6 +1366,16 @@ impl X11Window {
     }
 }
 
+fn sanitize_x11_title(title: &str) -> CString {
+    let cleaned: String = title.chars().filter(|&c| c != '\0').collect();
+    let effective = if cleaned.trim().is_empty() {
+        "PiuLink"
+    } else {
+        cleaned.as_str()
+    };
+    CString::new(effective).unwrap_or_else(|_| CString::new("PiuLink").expect("static fallback"))
+}
+
 pub fn normalize_drop_to_viewport(
     win_x: i32,
     win_y: i32,
@@ -1183,6 +1386,51 @@ pub fn normalize_drop_to_viewport(
     let nx = ((win_x - vp.off_x as i32) as f32 / w).clamp(0.0, 1.0);
     let ny = ((win_y - vp.off_y as i32) as f32 / h).clamp(0.0, 1.0);
     (nx, ny)
+}
+
+pub fn normalize_drop_to_zoomed_viewport(
+    win_x: i32,
+    win_y: i32,
+    zvp: ZoomedViewportRect,
+) -> (f32, f32) {
+    let w = zvp.virt_w.max(1) as f32;
+    let h = zvp.virt_h.max(1) as f32;
+    let nx = ((win_x - zvp.virt_off_x) as f32 / w).clamp(0.0, 1.0);
+    let ny = ((win_y - zvp.virt_off_y) as f32 / h).clamp(0.0, 1.0);
+    (nx, ny)
+}
+
+pub fn parse_xdnd_uri_list_paths(raw: &str) -> Vec<std::path::PathBuf> {
+    let mut paths = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let rest = if let Some(r) = trimmed.strip_prefix("file://localhost") {
+            r
+        } else if let Some(r) = trimmed.strip_prefix("file://") {
+            r
+        } else {
+            continue;
+        };
+        let bytes = percent_decode_uri_bytes(rest);
+        if bytes.is_empty() {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            paths.push(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&bytes)));
+        }
+        #[cfg(not(unix))]
+        {
+            paths.push(std::path::PathBuf::from(
+                String::from_utf8_lossy(&bytes).into_owned(),
+            ));
+        }
+    }
+    paths
 }
 
 pub fn parse_xdnd_uri_list(raw: &str) -> Vec<String> {
@@ -1207,7 +1455,7 @@ pub fn parse_xdnd_uri_list(raw: &str) -> Vec<String> {
     paths
 }
 
-fn percent_decode_uri(input: &str) -> String {
+fn percent_decode_uri_bytes(input: &str) -> Vec<u8> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -1224,7 +1472,12 @@ fn percent_decode_uri(input: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8(out).unwrap_or_else(|_| input.to_owned())
+    out
+}
+
+fn percent_decode_uri(input: &str) -> String {
+    let bytes = percent_decode_uri_bytes(input);
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 fn intern(api: &X11Api, display: *mut c_void, name: &str) -> c_ulong {
@@ -1256,9 +1509,85 @@ pub fn should_grab_system_keys(capture_system_keys: bool, fullscreen: bool, has_
     capture_system_keys && fullscreen && has_focus
 }
 
+/// Classifies an X11 `KeyPress`/`KeyRelease` event, tracking consumed local hotkey keycodes so
+/// their paired `KeyRelease` is swallowed instead of leaking an unpaired `KEY_ACTION_UP` to the
+/// remote host (even if modifiers were released first).
+pub fn process_x11_key_event(
+    is_press: bool,
+    keycode: u32,
+    keysym: u32,
+    modifiers: u8,
+    consumed_hotkey_keycodes: &mut HashSet<u32>,
+) -> Option<WindowEvent> {
+    if is_press {
+        if let Some(hotkey) = detect_hotkey(keysym, modifiers) {
+            consumed_hotkey_keycodes.insert(keycode);
+            return Some(WindowEvent::Hotkey(hotkey));
+        }
+        consumed_hotkey_keycodes.remove(&keycode);
+    } else if consumed_hotkey_keycodes.remove(&keycode) {
+        return None;
+    }
+    let vk = x11_keysym_to_vk(keysym)?;
+    Some(WindowEvent::Key {
+        vk_moonlight: encode_moonlight_key(vk),
+        action: if is_press {
+            KEY_ACTION_DOWN
+        } else {
+            KEY_ACTION_UP
+        },
+        modifiers,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keymap::{MODIFIER_ALT, MODIFIER_CTRL, MODIFIER_SHIFT};
+
+    #[test]
+    fn consumed_local_zoom_hotkey_swallows_paired_key_release() {
+        let chord = MODIFIER_CTRL | MODIFIER_ALT | MODIFIER_SHIFT;
+        let mut consumed = HashSet::new();
+
+        // Ctrl+Alt+Shift+= (ZoomIn): press emits Hotkey, release is swallowed even if Shift released first.
+        match process_x11_key_event(true, 21, b'+' as u32, chord, &mut consumed) {
+            Some(WindowEvent::Hotkey(PlayerHotkey::ZoomIn)) => {}
+            other => panic!("expected ZoomIn hotkey, got {other:?}"),
+        }
+        assert!(consumed.contains(&21));
+        assert!(process_x11_key_event(false, 21, b'=' as u32, 0, &mut consumed).is_none());
+        assert!(!consumed.contains(&21));
+
+        // Ctrl+Alt+Shift+- (ZoomOut) and Ctrl+Alt+Shift+0 (ZoomReset) also swallow their releases.
+        match process_x11_key_event(true, 20, b'-' as u32, chord, &mut consumed) {
+            Some(WindowEvent::Hotkey(PlayerHotkey::ZoomOut)) => {}
+            other => panic!("expected ZoomOut hotkey, got {other:?}"),
+        }
+        assert!(process_x11_key_event(false, 20, b'-' as u32, chord, &mut consumed).is_none());
+
+        match process_x11_key_event(true, 19, b'0' as u32, chord, &mut consumed) {
+            Some(WindowEvent::Hotkey(PlayerHotkey::ZoomReset)) => {}
+            other => panic!("expected ZoomReset hotkey, got {other:?}"),
+        }
+        assert!(process_x11_key_event(false, 19, b')' as u32, 0, &mut consumed).is_none());
+
+        // Subsequent normal press/release of the same keycode forwards both DOWN and UP normally.
+        match process_x11_key_event(true, 21, b'=' as u32, 0, &mut consumed) {
+            Some(WindowEvent::Key {
+                action: KEY_ACTION_DOWN,
+                ..
+            }) => {}
+            other => panic!("expected normal Key DOWN, got {other:?}"),
+        }
+        match process_x11_key_event(false, 21, b'=' as u32, 0, &mut consumed) {
+            Some(WindowEvent::Key {
+                action: KEY_ACTION_UP,
+                ..
+            }) => {}
+            other => panic!("expected normal Key UP, got {other:?}"),
+        }
+    }
 
     #[test]
     fn should_grab_system_keys_requires_all_conditions() {
@@ -1286,5 +1615,27 @@ mod tests {
         assert_eq!(normalize_drop_to_viewport(500, 250, vp), (0.5, 0.5));
         assert_eq!(normalize_drop_to_viewport(0, 0, vp), (0.0, 0.0));
         assert_eq!(normalize_drop_to_viewport(1200, 900, vp), (1.0, 1.0));
+
+        // At 200% zoom on 1280x720, window (0,0) maps to (0.25, 0.25) and center (640,360) maps to (0.5, 0.5)
+        let zvp = compute_zoomed_video_viewport_with_top_bar(1920, 1080, 1280, 720, 0, 200);
+        assert_eq!(normalize_drop_to_zoomed_viewport(0, 0, zvp), (0.25, 0.25));
+        assert_eq!(normalize_drop_to_zoomed_viewport(640, 360, zvp), (0.5, 0.5));
+    }
+
+    #[test]
+    fn sanitize_title_strips_nul_bytes_and_percent_decode_handles_non_utf8() {
+        let title = sanitize_x11_title("PiuLink\0 — Host");
+        assert_eq!(title.to_str().unwrap(), "PiuLink — Host");
+        let empty = sanitize_x11_title("\0\0");
+        assert_eq!(empty.to_str().unwrap(), "PiuLink");
+
+        let decoded = parse_xdnd_uri_list("file:///tmp/my%20file_%FF.txt\n");
+        assert_eq!(decoded.len(), 1);
+        assert!(decoded[0].starts_with("/tmp/my file_"));
+        assert!(!decoded[0].contains("%20"));
+        assert_eq!(
+            percent_decode_uri_bytes("/tmp/a%20%FF"),
+            b"/tmp/a \xFF"
+        );
     }
 }

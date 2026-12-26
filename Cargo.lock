@@ -3873,6 +3873,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "socket2 0.6.5",
+ "subtle",
  "tokio",
  "ureq",
  "uuid",
@@ -4784,14 +4785,19 @@ dependencies = [
 
 [[package]]
 name = "piulink-apple-app"
-version = "0.7.3"
+version = "0.7.9"
 dependencies = [
  "cc",
+ "libc",
  "piulink-client-core",
  "piulink-matte-ui",
+ "rsa 0.9.10",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "uuid",
+ "x509-parser 0.18.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -4849,7 +4855,7 @@ dependencies = [
 
 [[package]]
 name = "piulink-host-core"
-version = "0.1.0"
+version = "0.7.9"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4876,7 +4882,7 @@ dependencies = [
 
 [[package]]
 name = "piulink-linux-client"
-version = "0.7.3"
+version = "0.7.9"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4903,7 +4909,7 @@ dependencies = [
 
 [[package]]
 name = "piulink-linux-host"
-version = "0.7.3"
+version = "0.7.9"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5089,7 +5095,7 @@ dependencies = [
 
 [[package]]
 name = "piulink-windows-client"
-version = "0.7.3"
+version = "0.7.9"
 dependencies = [
  "aes-gcm 0.10.3",
  "base64 0.22.1",
@@ -5138,7 +5144,7 @@ dependencies = [
 
 [[package]]
 name = "piulink-windows-host"
-version = "0.7.3"
+version = "0.7.9"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

@@ -95,6 +95,11 @@ pub(crate) const TOGGLE_SYSTEM_KEYS: i32 = 15;
 pub(super) const SYSTEM_KEYS_MENU_ITEM: usize = 48;
 pub(crate) const OPEN_FILE_TRANSFER: i32 = 16;
 pub(super) const OPEN_FILE_TRANSFER_MENU_ITEM: usize = 49;
+pub(crate) const TOGGLE_BORDERLESS_WINDOW: i32 = 23;
+pub(super) const BORDERLESS_WINDOW_MENU_ITEM: usize = 50;
+pub(crate) const SET_VIEWPORT_ZOOM: i32 = 24;
+pub(crate) const VIEWPORT_ZOOM_LEVELS: [u16; 4] = [100, 125, 150, 200];
+pub(super) const VIEWPORT_ZOOM_MENU_BASE: usize = 60;
 pub(crate) const SEND_SHORTCUT_PRESET: i32 = 17;
 pub(crate) const SEND_CUSTOM_SHORTCUT: i32 = 18;
 pub(super) const SHORTCUT_PRESET_BASE: usize = 100;
@@ -123,7 +128,7 @@ pub(crate) struct BuiltinShortcut {
     pub modifiers: u8,
 }
 
-pub(crate) const BUILTIN_SHORTCUTS: [BuiltinShortcut; 6] = [
+pub(crate) const BUILTIN_SHORTCUTS: [BuiltinShortcut; 7] = [
     BuiltinShortcut {
         en: "Ctrl+Alt+Del",
         zh: "Ctrl+Alt+Del",
@@ -159,6 +164,12 @@ pub(crate) const BUILTIN_SHORTCUTS: [BuiltinShortcut; 6] = [
         zh: "Alt+F4（关闭窗口）",
         vk: 0x73,
         modifiers: MOD_ALT,
+    },
+    BuiltinShortcut {
+        en: "Win+Ctrl+O (Host on-screen keyboard)",
+        zh: "Win+Ctrl+O（主机屏幕键盘）",
+        vk: 0x4F,
+        modifiers: MOD_META | MOD_CTRL,
     },
 ];
 

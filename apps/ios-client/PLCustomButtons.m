@@ -40,6 +40,7 @@ static const char PLCBModMeta  = 0x08;
 
 + (nullable instancetype)fromDictionary:(NSDictionary *)dict {
     if (![dict isKindOfClass:NSDictionary.class]) return nil;
+    if (![dict[@"keyCode"] isKindOfClass:NSNumber.class]) return nil;
     NSInteger keyCode = [dict[@"keyCode"] integerValue];
     if (keyCode <= 0) return nil;
     PLCustomScreenButton *btn = [PLCustomScreenButton new];
@@ -82,7 +83,13 @@ static const char PLCBModMeta  = 0x08;
         _model = model;
         self.multipleTouchEnabled = YES;
         self.exclusiveTouch = NO;
-        self.layer.borderWidth = 1.5;
+        self.isAccessibilityElement = YES;
+        self.accessibilityTraits = UIAccessibilityTraitButton;
+        self.layer.borderWidth = 1.75;
+        self.layer.shadowColor = UIColor.blackColor.CGColor;
+        self.layer.shadowOpacity = 0.55;
+        self.layer.shadowRadius = 4.0;
+        self.layer.shadowOffset = CGSizeMake(0, 1.5);
 
         _titleLabel = [[UILabel alloc] initWithFrame:self.bounds];
         _titleLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -92,6 +99,8 @@ static const char PLCBModMeta  = 0x08;
         _titleLabel.minimumScaleFactor = 0.55;
         _titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
         _titleLabel.textColor = UIColor.whiteColor;
+        _titleLabel.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.75];
+        _titleLabel.shadowOffset = CGSizeMake(0, 1);
         _titleLabel.userInteractionEnabled = NO;
         [self addSubview:_titleLabel];
 
@@ -102,6 +111,7 @@ static const char PLCBModMeta  = 0x08;
 
 - (void)syncAppearance {
     _titleLabel.text = _model.label;
+    self.accessibilityLabel = _model.label.length > 0 ? _model.label : @"Custom Button";
     self.layer.cornerRadius = MIN(CGRectGetWidth(self.bounds), CGRectGetHeight(self.bounds)) * 0.5;
     self.alpha = _editing ? MAX(0.85, _model.opacity) : _model.opacity;
     if (_editing && _selectedForEdit) {
@@ -109,12 +119,12 @@ static const char PLCBModMeta  = 0x08;
         self.layer.borderColor = [UIColor colorWithRed:150/255.0 green:190/255.0 blue:255/255.0 alpha:1.0].CGColor;
     } else if (_pressed) {
         self.backgroundColor = [UIColor colorWithRed:50/255.0 green:97/255.0 blue:231/255.0 alpha:0.90];
-        self.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.75].CGColor;
+        self.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.85].CGColor;
     } else {
-        self.backgroundColor = [UIColor colorWithRed:20/255.0 green:26/255.0 blue:38/255.0 alpha:0.82];
+        self.backgroundColor = [UIColor colorWithRed:20/255.0 green:26/255.0 blue:38/255.0 alpha:0.84];
         self.layer.borderColor = _editing
-            ? [UIColor colorWithRed:99/255.0 green:223/255.0 blue:182/255.0 alpha:0.8].CGColor
-            : [UIColor colorWithWhite:1 alpha:0.28].CGColor;
+            ? [UIColor colorWithRed:99/255.0 green:223/255.0 blue:182/255.0 alpha:0.9].CGColor
+            : [UIColor colorWithWhite:1 alpha:0.55].CGColor;
     }
 }
 
@@ -743,10 +753,15 @@ static const char PLCBModMeta  = 0x08;
         if (error && !*error) *error = [NSError errorWithDomain:@"PiuLink.CustomButtons" code:2 userInfo:@{NSLocalizedDescriptionKey: @"按键数据必须为数组"}];
         return NO;
     }
-    NSMutableArray<PLCustomScreenButton *> *next = [NSMutableArray array];
-    for (id obj in (NSArray *)parsed) {
+    NSArray *rawItems = (NSArray *)parsed;
+    NSMutableArray<PLCustomScreenButton *> *next = [NSMutableArray arrayWithCapacity:rawItems.count];
+    for (id obj in rawItems) {
         PLCustomScreenButton *btn = [PLCustomScreenButton fromDictionary:obj];
-        if (btn) [next addObject:btn];
+        if (!btn) {
+            if (error) *error = [NSError errorWithDomain:@"PiuLink.CustomButtons" code:3 userInfo:@{NSLocalizedDescriptionKey: @"包含无效或不兼容的按键定义"}];
+            return NO;
+        }
+        [next addObject:btn];
     }
     [self releaseAllKeys];
     _models = next;

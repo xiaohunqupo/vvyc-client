@@ -2,16 +2,17 @@
   "version": 1,
   "items": [
     {
-      "title": "PiuLink v0.7.3 已发布（新增 Android 手机被控端与全端安全稳定性修复）",
-      "body": "Windows（x64）、macOS（Apple Silicon + Intel x64）、Android（Universal + arm64-v8a）与 Linux（amd64）已更新至 0.7.3：新增实验性 Android 手机被控端（Phone Host，支持无障碍触控与桌面投屏），合入 B314–B322 跨平台设置/传输/虚拟按键修复以及社区审查与多项 P0 安全稳定性加固。iOS 与 HarmonyOS 将在后续单独补发。可前往官网或 GitHub Releases 下载更新。",
+      "id": "release-0.7.9",
+      "title": "PiuLink v0.7.9 已发布（三端播放器画布缩放与指针映射、Windows 全屏/HUD 修复、macOS 原生全屏与修饰键修复、多屏热切与全仓审计加固）",
+      "body": "Windows（x64）、Android（Universal + arm64-v8a）、macOS（Apple Silicon）与 Linux（amd64）已更新至 0.7.9：Windows、macOS 与 Linux 桌面播放器新增 100%–200% 画布缩放及缩放态精准指针映射；修复 Windows 全屏误触提示与 HUD 左侧边缘裁切问题；macOS 播放器支持原生 Ctrl+Cmd+F 全屏并修复 Caps Lock 与修饰键状态同步；加固三端多屏热切 requestId 绑定与状态收敛（B361），并完成 CLI/MCP/QoS/CNG/日志脱敏/Trace/Android Host 全仓审计修复（B360）。iOS、HarmonyOS 与 macOS x64 本次小版本暂未重新构建。",
       "locales": {
         "en": {
-          "title": "PiuLink v0.7.3 Released (Android Phone Host & Cross-Platform Fixes)",
-          "body": "Windows (x64), macOS (Apple Silicon + Intel x64), Android (Universal + arm64-v8a), and Linux (amd64) are updated to 0.7.3: adds experimental Android Phone Host support, B314–B322 cross-platform settings/transfer/virtual-key improvements, and community-review P0 security & stability fixes. iOS and HarmonyOS builds will follow separately. Download from the official site or GitHub Releases."
+          "title": "PiuLink v0.7.9 Released (Desktop Viewport Zoom & Pointer Mapping, Windows Fullscreen/HUD Fixes, macOS Native Fullscreen & Modifier Fixes, Multi-Display & Audit Hardening)",
+          "body": "Windows (x64), Android (Universal + arm64-v8a), macOS (Apple Silicon), and Linux (amd64) are updated to 0.7.9: adds 100%–200% viewport zoom with accurate pointer mapping across Windows, macOS, and Linux desktop players; fixes Windows fullscreen spurious toast and HUD left-edge clipping; adds native Ctrl+Cmd+F fullscreen and Caps Lock/modifier state fixes on macOS; hardens three-platform multi-display hot-switch requestId binding and state convergence (B361); and lands comprehensive audit fixes across CLI, MCP, QoS probing, Windows CNG keys, UTF-8 log redaction, tracing, and Android Host (B360). iOS, HarmonyOS, and macOS x64 are not rebuilt in this minor release."
         },
         "zh-TW": {
-          "title": "PiuLink v0.7.3 已發布（新增 Android 手機被控端與全端安全穩定性修復）",
-          "body": "Windows（x64）、macOS（Apple Silicon + Intel x64）、Android（Universal + arm64-v8a）與 Linux（amd64）已更新至 0.7.3：新增實驗性 Android 手機被控端（Phone Host，支援無障礙觸控與桌面投屏），合入 B314–B322 跨平台設定/傳輸/虛擬按鍵修復以及社群審查與多項 P0 安全穩定性加固。iOS 與 HarmonyOS 將於後續單獨補發。可前往官網或 GitHub Releases 下載更新。"
+          "title": "PiuLink v0.7.9 已發布（三端播放器畫布縮放與指標映射、Windows 全螢幕/HUD 修復、macOS 原生全螢幕與修飾鍵修復、多螢幕熱切與全倉審計加固）",
+          "body": "Windows（x64）、Android（Universal + arm64-v8a）、macOS（Apple Silicon）與 Linux（amd64）已更新至 0.7.9：Windows、macOS 與 Linux 桌面播放器新增 100%–200% 畫布縮放及縮放態精準指標映射；修復 Windows 全螢幕誤觸提示與 HUD 左側邊緣裁切問題；macOS 播放器支援原生 Ctrl+Cmd+F 全螢幕並修復 Caps Lock 與修飾鍵狀態同步；加固三端多螢幕熱切 requestId 綁定與狀態收斂（B361），並完成 CLI/MCP/QoS/CNG/日誌脫敏/Trace/Android Host 全倉審計修復（B360）。iOS、HarmonyOS 與 macOS x64 本次小版本暫未重新建置。"
         }
       }
     }

@@ -23,19 +23,69 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ptr::{null, null_mut},
     sync::{
-        atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU32, AtomicU64, AtomicU8},
+        atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering},
         mpsc, Arc, Mutex, OnceLock,
     },
     time::Duration,
 };
 use windows_sys::Win32::{
     Foundation::ERROR_SUCCESS,
+    Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH},
     System::Registry::{
         RegCloseKey, RegCreateKeyExW, RegGetValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
         KEY_SET_VALUE, KEY_WOW64_64KEY, REG_DWORD, RRF_RT_REG_DWORD,
     },
     UI::WindowsAndMessaging::WINDOWPLACEMENT,
 };
+
+static JSON_TEMP_SEQ_DEFAULT: AtomicU64 = AtomicU64::new(1);
+
+fn atomic_write_json_file(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let seq = JSON_TEMP_SEQ_DEFAULT.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = path.with_extension(format!("json.tmp-{}-{seq}", std::process::id()));
+    {
+        let mut tmp_file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        tmp_file.write_all(content.as_bytes())?;
+        tmp_file.sync_all()?;
+    }
+
+    let src_w: Vec<u16> = tmp_path
+        .as_os_str()
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let dst_w: Vec<u16> = path
+        .as_os_str()
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let mut last_err = None;
+    for attempt in 0..3u32 {
+        let ok = unsafe {
+            MoveFileExW(
+                src_w.as_ptr(),
+                dst_w.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok != 0 {
+            return Ok(());
+        }
+        last_err = Some(std::io::Error::last_os_error());
+        if attempt < 2 {
+            std::thread::sleep(Duration::from_millis(15u64 << attempt));
+        }
+    }
+    let _ = std::fs::remove_file(&tmp_path);
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("atomic JSON replace failed")))
+}
 
 const CLIENT_SETTINGS_KEY: *const u16 =
     windows_sys::core::w!(r"Software\vvyc\Client");
@@ -209,14 +259,8 @@ fn save_profile_hud_mode_to_path(
         let Ok(updated) = serde_json::to_string_pretty(&value) else {
             return;
         };
-        let tmp_path = path.with_extension(format!("json.tmp-{}", std::process::id()));
-        if std::fs::write(&tmp_path, &updated).is_ok() {
-            if std::fs::rename(&tmp_path, path).is_err() {
-                let _ = std::fs::write(path, &updated);
-                let _ = std::fs::remove_file(&tmp_path);
-            }
-        } else {
-            let _ = std::fs::write(path, &updated);
+        if let Err(err) = atomic_write_json_file(path, &updated) {
+            eprintln!("WARN: failed to persist profile HUD mode atomically: {err}");
         }
     }
 }
@@ -276,14 +320,8 @@ fn save_default_hud_mode_to_path(
         let Ok(updated) = serde_json::to_string_pretty(&value) else {
             return;
         };
-        let tmp_path = path.with_extension(format!("json.tmp-{}", std::process::id()));
-        if std::fs::write(&tmp_path, &updated).is_ok() {
-            if std::fs::rename(&tmp_path, path).is_err() {
-                let _ = std::fs::write(path, &updated);
-                let _ = std::fs::remove_file(&tmp_path);
-            }
-        } else {
-            let _ = std::fs::write(path, &updated);
+        if let Err(err) = atomic_write_json_file(path, &updated) {
+            eprintln!("WARN: failed to persist default HUD mode atomically: {err}");
         }
     }
 }
@@ -331,16 +369,8 @@ fn save_profile_display_mode_to_path(
         let Ok(updated) = serde_json::to_string_pretty(&value) else {
             return;
         };
-        let tmp_path = path.with_extension(format!("json.tmp-{}", std::process::id()));
-        if std::fs::write(&tmp_path, &updated).is_ok() {
-            if let Err(err) = std::fs::rename(&tmp_path, path) {
-                if let Err(fallback_err) = std::fs::write(path, &updated) {
-                    eprintln!("WARN: failed to persist display mode ({err}; fallback: {fallback_err})");
-                }
-                let _ = std::fs::remove_file(&tmp_path);
-            }
-        } else if let Err(err) = std::fs::write(path, &updated) {
-            eprintln!("WARN: failed to persist display mode: {err}");
+        if let Err(err) = atomic_write_json_file(path, &updated) {
+            eprintln!("WARN: failed to persist profile display mode atomically: {err}");
         }
     }
 }
@@ -369,16 +399,8 @@ fn save_display_mode_preference_to_path(path: &std::path::Path, mode: &str) {
         let Ok(updated) = serde_json::to_string_pretty(&value) else {
             return;
         };
-        let tmp_path = path.with_extension(format!("json.tmp-{}", std::process::id()));
-        if std::fs::write(&tmp_path, &updated).is_ok() {
-            if let Err(err) = std::fs::rename(&tmp_path, path) {
-                if let Err(fallback_err) = std::fs::write(path, &updated) {
-                    eprintln!("WARN: failed to persist default display mode ({err}; fallback: {fallback_err})");
-                }
-                let _ = std::fs::remove_file(&tmp_path);
-            }
-        } else if let Err(err) = std::fs::write(path, &updated) {
-            eprintln!("WARN: failed to persist default display mode: {err}");
+        if let Err(err) = atomic_write_json_file(path, &updated) {
+            eprintln!("WARN: failed to persist default display mode atomically: {err}");
         }
     }
 }
@@ -426,9 +448,6 @@ pub(super) fn log_stream_trace(event: &str, data: serde_json::Value) {
     if !stream_trace_enabled() {
         return;
     }
-    let Some(path) = stream_trace_log_path() else {
-        return;
-    };
     let ts_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -439,11 +458,7 @@ pub(super) fn log_stream_trace(event: &str, data: serde_json::Value) {
         "data": data,
     })
     .to_string();
-    let _ = piulink_client_app::append_bounded_log_line(
-        &path,
-        &line,
-        piulink_client_app::DEFAULT_GLOBAL_LOG_MAX_BYTES,
-    );
+    piulink_windows_player::append_stream_trace_line(&line);
 }
 
 fn load_bool_setting_at(subkey: *const u16, value_name: *const u16) -> bool {
@@ -546,6 +561,11 @@ impl PictureFormat {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct BorderlessWindowState {
+    pub(super) previous_style: u32,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum HotkeyAction {
     Close,
@@ -576,7 +596,9 @@ pub(super) struct State {
     pub(super) pointer_video_size: Cell<Option<(u32, u32)>>,
     pub(super) absolute: Cell<bool>,
     pub(super) windowed: Cell<Option<WINDOWPLACEMENT>>,
+    pub(super) borderless_window: Cell<Option<BorderlessWindowState>>,
     pub(super) compact: Cell<Option<CompactWindow>>,
+    pub(super) zoom_percent: Cell<u16>,
     pub(super) controls: Arc<Controls>,
     pub(super) chrome: RefCell<Option<std::rc::Rc<Chrome>>>,
     pub(super) show_toolbar: Cell<bool>,
@@ -609,6 +631,8 @@ pub(super) struct State {
     pub(super) auto_fit_debouncer: RefCell<piulink_client_app::AdaptiveResizeDebouncer>,
     pub(super) drop_hover: Cell<Option<DropHoverState>>,
     pub(super) drop_receiver: RefCell<Option<mpsc::Receiver<DropSignal>>>,
+    pub(super) lmb_drag_origin: Cell<Option<(i32, i32)>>,
+    pub(super) drag_out_emitted: Cell<bool>,
 }
 
 pub(super) struct Controls {
@@ -634,14 +658,23 @@ pub(super) struct Controls {
     pub(super) persist_hud_mode: AtomicBool,
     pub(super) last_hud_log_ms: AtomicU64,
     pub(super) cursor_hidden: AtomicBool,
+    pub(super) remote_cursor_hidden_acked: AtomicBool,
+    pub(super) remote_cursor_hide_sent_ms: AtomicU64,
+    pub(super) remote_cursor_hide_retries: AtomicU8,
     pub(super) remote_cursor_shape: AtomicU32,
     pub(super) fps_milli: AtomicI32,
     pub(super) focused: AtomicBool,
     pub(super) microphone: Option<Mutex<MicrophoneStatus>>,
     pub(super) microphone_intent: AtomicI32,
     pub(super) file_transfer_intent: AtomicBool,
+    pub(super) codec_switch_intent: AtomicU8, // 0=none, 1=H.264, 2=HEVC, 3=AV1
+    pub(super) can_switch_codec: bool,
+    pub(super) active_codec: u8, // 0=H.264, 1=HEVC, 2=AV1
+    pub(super) hevc_supported: bool,
+    pub(super) av1_supported: bool,
     pub(super) auto_fit_intent: Mutex<Option<piulink_client_app::AutoFitTarget>>,
     pub(super) pending_drops: Mutex<VecDeque<DroppedFilesEvent>>,
+    pub(super) drag_out_intent: AtomicBool,
     pub(super) virtual_file_drag: bool,
     pub(super) foundation_microphone: bool,
     pub(super) microphone_port: AtomicU16,
@@ -721,6 +754,14 @@ impl Controls {
 }
 
 impl State {
+    pub(super) fn is_borderless_window(&self) -> bool {
+        self.borderless_window.get().is_some()
+    }
+
+    pub(super) fn is_frameless(&self) -> bool {
+        self.windowed.get().is_some() || self.borderless_window.get().is_some()
+    }
+
     pub(super) fn enqueue(&self, event: Input) {
         let _ = self.input.send(event);
     }
@@ -744,6 +785,43 @@ pub(super) fn detect_macos_host(
     display_id.is_some_and(|id| id.starts_with("macos:"))
         || gfe_version.is_some_and(|v| v.to_ascii_lowercase().contains("mac"))
         || app_version.is_some_and(|v| v.to_ascii_lowercase().contains("mac"))
+}
+
+pub(super) const REMOTE_CURSOR_ACK_RETRY_MS: u64 = 400;
+pub(super) const REMOTE_CURSOR_ACK_GRACE_MS: u64 = 1_500;
+pub(super) const REMOTE_CURSOR_ACK_MAX_RETRIES: u8 = 2;
+
+pub(super) fn monotonic_now_ms() -> u64 {
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CursorAckWaitDecision {
+    Wait,
+    Retry,
+    FallbackShow,
+}
+
+/// Evaluates whether local cursor should remain hidden while awaiting host `0x55a1 op=4` ack.
+pub(super) fn cursor_ack_wait_decision(
+    sent_ms: u64,
+    retries: u8,
+    now_ms: u64,
+) -> CursorAckWaitDecision {
+    if sent_ms == 0 {
+        return CursorAckWaitDecision::FallbackShow;
+    }
+    let elapsed = now_ms.saturating_sub(sent_ms);
+    if elapsed >= REMOTE_CURSOR_ACK_GRACE_MS {
+        CursorAckWaitDecision::FallbackShow
+    } else if retries < REMOTE_CURSOR_ACK_MAX_RETRIES
+        && elapsed >= REMOTE_CURSOR_ACK_RETRY_MS.saturating_mul(u64::from(retries) + 1)
+    {
+        CursorAckWaitDecision::Retry
+    } else {
+        CursorAckWaitDecision::Wait
+    }
 }
 
 pub(super) fn new_state(
@@ -785,13 +863,36 @@ pub(super) fn new_state(
         config.gfe_version.as_deref(),
         config.app_version.as_deref(),
     );
+    let hevc_hw = piulink_windows_player::Decoder::supports_hardware(
+        piulink_windows_player::Codec::Hevc,
+        config.width,
+        config.height,
+        config.fps,
+    );
+    let active_codec = match super::config::resolve_video_codec(
+        &config.codec,
+        config.server_codec_modes,
+        config.hdr,
+        config.enable_yuv444,
+        hevc_hw,
+    ) {
+        Ok(piulink_windows_player::Codec::Hevc) => crate::stream_panel::CODEC_HEVC,
+        Ok(piulink_windows_player::Codec::Av1) => crate::stream_panel::CODEC_AV1,
+        _ => crate::stream_panel::CODEC_H264,
+    };
+    let hevc_supported = config
+        .server_codec_modes
+        .is_none_or(|modes| modes & 0x0100 != 0);
+    let av1_supported = config
+        .server_codec_modes
+        .is_none_or(|modes| modes & 0x010000 != 0);
     let controls = Arc::new(Controls {
         live_display: std::env::var_os("PIULINK_SESSION_DISPLAY_CONTROL")
             .is_some_and(|value| value == "1"),
         is_macos_host,
         bitrate_ceiling: ceiling as i32,
-        requested_bitrate: AtomicI32::new(0),
-        applied_bitrate: AtomicI32::new(0),
+        requested_bitrate: AtomicI32::new(-1),
+        applied_bitrate: AtomicI32::new(-1),
         rate_supported: AtomicBool::new(false),
         host_screen_off: AtomicBool::new(load_host_screen_off()),
         lock_on_disconnect: AtomicBool::new(load_lock_on_disconnect()),
@@ -812,6 +913,9 @@ pub(super) fn new_state(
         persist_hud_mode: AtomicBool::new(true),
         last_hud_log_ms: AtomicU64::new(0),
         cursor_hidden: AtomicBool::new(false),
+        remote_cursor_hidden_acked: AtomicBool::new(false),
+        remote_cursor_hide_sent_ms: AtomicU64::new(0),
+        remote_cursor_hide_retries: AtomicU8::new(0),
         remote_cursor_shape: AtomicU32::new(0),
         fps_milli: AtomicI32::new(0),
         focused: AtomicBool::new(false),
@@ -821,8 +925,14 @@ pub(super) fn new_state(
         .then(Mutex::default),
         microphone_intent: AtomicI32::new(0),
         file_transfer_intent: AtomicBool::new(false),
+        codec_switch_intent: AtomicU8::new(0),
+        can_switch_codec: has_bridge,
+        active_codec,
+        hevc_supported,
+        av1_supported,
         auto_fit_intent: Mutex::new(None),
         pending_drops: Mutex::new(VecDeque::new()),
+        drag_out_intent: AtomicBool::new(false),
         virtual_file_drag: !std::env::var_os("PIULINK_VIRTUAL_FILE_DRAG")
             .is_some_and(|value| value == "0"),
         foundation_microphone: std::env::var_os("PIULINK_SESSION_MICROPHONE")
@@ -855,7 +965,9 @@ pub(super) fn new_state(
         pointer_video_size: Cell::new(None),
         absolute: Cell::new(config.desktop_mouse_mode),
         windowed: Cell::new(None),
+        borderless_window: Cell::new(None),
         compact: Cell::new(None),
+        zoom_percent: Cell::new(100),
         controls,
         chrome: RefCell::new(None),
         show_toolbar: Cell::new(false),
@@ -895,6 +1007,8 @@ pub(super) fn new_state(
         auto_fit_debouncer: RefCell::new(piulink_client_app::AdaptiveResizeDebouncer::default()),
         drop_hover: Cell::new(None),
         drop_receiver: RefCell::new(None),
+        lmb_drag_origin: Cell::new(None),
+        drag_out_emitted: Cell::new(false),
         fullscreen_on_ready: Cell::new(matches!(
             config.display_mode.as_str(),
             "fullscreen" | "borderless"

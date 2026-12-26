@@ -206,6 +206,8 @@ public class Game extends ThemedActivity implements SurfaceHolder.Callback,
     InputCaptureProvider inputCaptureProvider;
     private final com.limelight.binding.input.RelativeMouseMotion relativeMouseMotion =
             new com.limelight.binding.input.RelativeMouseMotion();
+    private final com.limelight.binding.input.ExternalTrackpadScrollHelper externalTrackpadScroll =
+            new com.limelight.binding.input.ExternalTrackpadScrollHelper();
     private int modifierFlags = 0;
     private boolean grabbedInput = true;
     boolean cursorVisible = false;
@@ -286,7 +288,13 @@ public class Game extends ThemedActivity implements SurfaceHolder.Callback,
         @Override
         public void onReceive(Context context, Intent intent) {
             if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
-                LimeLog.info("Audio becoming noisy (headphones unplugged or BT disconnected)");
+                LimeLog.info("Audio becoming noisy (headphones unplugged or BT disconnected); muting stream audio");
+                AndroidAudioRenderer.setNoisyMuted(true);
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) {
+                        Toast.makeText(Game.this, R.string.audio_noisy_muted_toast, Toast.LENGTH_LONG).show();
+                    }
+                });
             }
         }
     };
@@ -358,7 +366,10 @@ PerformanceOverlayView performanceOverlayView;
     private View streamMenuFooter;
     View streamMenuClose;
     private View streamMenuCompactClose;
+    private View streamMenuCompactSettings;
     private View streamMenuCompactExit;
+    private TextView zoomUnlockPill;
+    private TextView gameLookExitPill;
     View streamMenuExit;
     private TextView streamToastPill;
     private TextView streamQuickPerfTile;
@@ -374,6 +385,7 @@ PerformanceOverlayView performanceOverlayView;
     private LinearLayout streamDisplayContent;
     private MonitorSelection.StreamDisplayAttachment streamDisplayAttachment;
     private TextView localCursorMenuButton;
+    private GameStreamBentoUiHelper.BentoToggleChip leftFloatingBallChip;
     private TextView hostScreenOffMenuButton;
     private boolean hostScreenOffEnabled;
     private int hostScreenOffPollGen;
@@ -398,6 +410,7 @@ PerformanceOverlayView performanceOverlayView;
     private String virtualControlsMode = VIRTUAL_CONTROLS_MODE_GAMEPAD;
     private boolean updatingVirtualControlSwitches;
     private boolean suppressDisconnectOnTransientActivity;
+    private static final String STATE_SUPPRESS_DISCONNECT_ON_TRANSIENT_ACTIVITY = "piulink.suppressDisconnectOnTransientActivity";
     private static final String STATE_PENDING_PRESET_IMPORT_KIND = "piulink.pendingPresetImportKind";
     private static final String STATE_PENDING_PRESET_EXPORT_KIND = "piulink.pendingPresetExportKind";
     private static final String STATE_PENDING_PRESET_EXPORT_NAME = "piulink.pendingPresetExportName";
@@ -715,6 +728,7 @@ PerformanceOverlayView performanceOverlayView;
         streamView = findViewById(R.id.surfaceView);
         touchCursor = findViewById(R.id.touchpadLocalCursor);
         layoutPrefs = android.preference.PreferenceManager.getDefaultSharedPreferences(this);
+        usePcKeyboard = layoutPrefs.getBoolean(StreamLayout.PC, false);
         viewport.setKeepKeyboardZoom(com.limelight.preferences.HostStreamPreferences.getBoolean(
                 this, initialHostUuid, StreamLayout.KEEP_KEYBOARD_ZOOM,
                 layoutPrefs.getBoolean(StreamLayout.KEEP_KEYBOARD_ZOOM, false)));
@@ -927,6 +941,10 @@ PerformanceOverlayView performanceOverlayView;
         hudMode = HudPreferences.getMode(hudPrefs);
         HudPreferences.setMode(hudPrefs, hudMode);
         prefConfig.enablePerfOverlay = hudMode != HUD_MODE_OFF;
+        if (hudMode == HUD_MODE_DETAILED) {
+            LimeLog.infoEvent("stream.hud.detailed_log_started", "stream-hud",
+                    "高级 HUD 已恢复，自动开始记录串流详细日志", null, null);
+        }
         performanceOverlayView.setClickable(true);
         performanceOverlayView.setOnClickListener(v -> cyclePerformanceOverlayMode());
         if (hudMode != HUD_MODE_OFF) {
@@ -1475,6 +1493,7 @@ PerformanceOverlayView performanceOverlayView;
         inputCaptureProvider.onWindowFocusChanged(hasFocus);
         if (!hasFocus) {
             relativeMouseMotion.reset();
+            externalTrackpadScroll.reset();
         }
     }
 
@@ -1781,6 +1800,7 @@ PerformanceOverlayView performanceOverlayView;
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
+        outState.putBoolean(STATE_SUPPRESS_DISCONNECT_ON_TRANSIENT_ACTIVITY, suppressDisconnectOnTransientActivity);
         if (pendingPresetImportKind != null) {
             outState.putString(STATE_PENDING_PRESET_IMPORT_KIND, pendingPresetImportKind.name());
         }
@@ -1797,6 +1817,8 @@ PerformanceOverlayView performanceOverlayView;
 
     private void restorePendingPresetState(Bundle savedInstanceState) {
         if (savedInstanceState == null) return;
+        suppressDisconnectOnTransientActivity = savedInstanceState.getBoolean(
+                STATE_SUPPRESS_DISCONNECT_ON_TRANSIENT_ACTIVITY, false);
         String importKind = savedInstanceState.getString(STATE_PENDING_PRESET_IMPORT_KIND);
         if (importKind != null) {
             try {
@@ -1829,6 +1851,7 @@ PerformanceOverlayView performanceOverlayView;
         dismissTvReconnect();
         cancelActiveTouches();
         gestureHintHandler.removeCallbacksAndMessages(null);
+        if (shortcutRailController != null) shortcutRailController.cancelPendingActions();
         if (streamView != null) streamView.removeCallbacks(panFrame);
         panFrameTime = 0;
         if (inputHints != null) { inputHints.close(); inputHints = null; }
@@ -2093,6 +2116,7 @@ PerformanceOverlayView performanceOverlayView;
         mouseInputStats.reset();
         touchInputStats.reset();
         relativeMouseMotion.reset();
+        externalTrackpadScroll.reset();
         if (!grab) {
             releaseForwardedKeys();
             releaseActiveShortcutRailChord();
@@ -2763,7 +2787,7 @@ PerformanceOverlayView performanceOverlayView;
         if (inputHints != null) inputHints.setRunning(connected && activityResumed && !leavingStream && !inPictureInPicture());
     }
     private boolean canAutoShowKeyboard() {
-        return prefConfig.autoTextKeyboard && canSendRemoteText() && !softwareKeyboardVisible && !hasPhysicalKeyboard();
+        return prefConfig.autoTextKeyboard && canSendRemoteText() && !softwareKeyboardVisible && !pcKeyboardVisible() && !hasPhysicalKeyboard();
     }
 
     private void enableStreamInputCapture() {
@@ -2897,6 +2921,12 @@ PerformanceOverlayView performanceOverlayView;
             usePcKeyboard = enabled;
             prefs.edit().putBoolean(StreamLayout.PC, enabled).apply();
             showStreamToast(enabled ? "已切换内置 PC 键盘" : "已切换系统输入法");
+            setStreamMenuOpen(false, false);
+            if (enabled) {
+                showPcKeyboard();
+            } else {
+                hidePcKeyboard();
+            }
         });
         GameStreamBentoUiHelper.addChipRow(this, keyboardCard, "快捷开关", null, kbChips);
     }
@@ -2929,6 +2959,10 @@ PerformanceOverlayView performanceOverlayView;
         addBottomStickyModifierChip(controlRow, "Alt", KeyboardPacket.MODIFIER_ALT);
         addBottomStickyModifierChip(controlRow, "Shift", KeyboardPacket.MODIFIER_SHIFT);
         addBottomStickyModifierChip(controlRow, "Win", KeyboardPacket.MODIFIER_META);
+
+        android.widget.Button capsBtn = createBottomControlChip("Caps", "大小写锁定 (Caps Lock)");
+        capsBtn.setOnClickListener(v -> sendTouchChord(KeyEvent.KEYCODE_CAPS_LOCK, (byte) 0));
+        controlRow.addView(capsBtn);
 
         View divider = new View(this);
         divider.setBackgroundColor(0x1F0F172A);
@@ -3130,9 +3164,25 @@ PerformanceOverlayView performanceOverlayView;
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 android.view.Gravity.BOTTOM | android.view.Gravity.CENTER_HORIZONTAL);
-        lp.bottomMargin = dpToPixels(2);
+        lp.bottomMargin = computeBottomPillMargin(0);
         content.addView(pill, lp);
         bottomShortcutExpandPill = pill;
+    }
+
+    private int computeBottomPillMargin(int barLift) {
+        int navBottomInset = 0;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && keyboardLayoutRoot != null) {
+            android.view.WindowInsets insets = keyboardLayoutRoot.getRootWindowInsets();
+            if (insets != null) {
+                navBottomInset = insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom;
+            }
+        } else if (keyboardLayoutRoot != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            android.view.WindowInsets insets = keyboardLayoutRoot.getRootWindowInsets();
+            if (insets != null) {
+                navBottomInset = insets.getStableInsetBottom();
+            }
+        }
+        return Math.max(navBottomInset + dpToPixels(6), barLift + dpToPixels(8));
     }
 
     SharedPreferences layoutPrefs;
@@ -3177,7 +3227,18 @@ PerformanceOverlayView performanceOverlayView;
             bottomShortcutBar.setVisibility(nextVisibility);
             if (barActive && bottomShortcutCollapsed) {
                 ensureBottomShortcutExpandPill();
-                if (bottomShortcutExpandPill != null) bottomShortcutExpandPill.setVisibility(View.VISIBLE);
+                if (bottomShortcutExpandPill != null) {
+                    ViewGroup.LayoutParams rawLp = bottomShortcutExpandPill.getLayoutParams();
+                    if (rawLp instanceof FrameLayout.LayoutParams) {
+                        int lift = (int) Math.max(0f, -bottomShortcutBar.getTranslationY());
+                        int desiredMargin = computeBottomPillMargin(lift);
+                        if (((FrameLayout.LayoutParams) rawLp).bottomMargin != desiredMargin) {
+                            ((FrameLayout.LayoutParams) rawLp).bottomMargin = desiredMargin;
+                            bottomShortcutExpandPill.setLayoutParams(rawLp);
+                        }
+                    }
+                    bottomShortcutExpandPill.setVisibility(View.VISIBLE);
+                }
             } else if (bottomShortcutExpandPill != null) {
                 bottomShortcutExpandPill.setVisibility(View.GONE);
             }
@@ -3384,29 +3445,35 @@ PerformanceOverlayView performanceOverlayView;
         if (!streamMenuOpen && !isHidingOverlays) {
             streamMenuHandle.setVisibility(StreamLayout.leftHandleHidden(layoutPrefs) ? View.GONE : View.VISIBLE);
         }
+        View dockContainer = rightDockContainer();
         LinearLayout dock = findViewById(R.id.streamQuickDock);
-        if (dock == null) return;
+        if (dock == null || dockContainer == null) return;
         int buttonHeight = StreamLayout.RIGHT_HEIGHT.read(layoutPrefs);
         int buttonWidth = StreamLayout.RIGHT_WIDTH.read(layoutPrefs);
         int itemCount = Math.max(1, dock.getChildCount());
         int totalHeight = buttonHeight * itemCount;
         int maxHeightDp = Math.max(buttonHeight, Math.round(height / getResources().getDisplayMetrics().density));
-        sizeEdgeControl(dock, buttonWidth, Math.min(totalHeight, maxHeightDp), StreamLayout.RIGHT_Y.read(layoutPrefs),
+        sizeEdgeControl(dockContainer, buttonWidth, Math.min(totalHeight, maxHeightDp), StreamLayout.RIGHT_Y.read(layoutPrefs),
                 StreamLayout.RIGHT_INSET.read(layoutPrefs), true, height);
         int padding = dpToPixels(Math.max(6, Math.min(buttonHeight, buttonWidth) / 4));
         for (int i = 0; i < dock.getChildCount(); i++) {
             View child = dock.getChildAt(i);
             child.setLayoutParams(new LinearLayout.LayoutParams(-1, dpToPixels(buttonHeight)));
             child.setPadding(padding, padding, padding, padding);
-            installRightDockChildDrag(child, dock);
+            installRightDockChildDrag(child, dockContainer);
         }
         scheduleEdgeHandleIdleDim();
+    }
+
+    View rightDockContainer() {
+        View scroll = findViewById(R.id.streamQuickDockScroll);
+        return scroll != null ? scroll : findViewById(R.id.streamQuickDock);
     }
 
     private void scheduleEdgeHandleIdleDim() {
         edgeDimHandler.removeCallbacks(edgeDimRunnable);
         if (streamMenuHandle != null) streamMenuHandle.animate().alpha(1f).setDuration(120).start();
-        View dock = findViewById(R.id.streamQuickDock);
+        View dock = rightDockContainer();
         if (dock != null) dock.animate().alpha(1f).setDuration(120).start();
         if (layoutPrefs != null && StreamLayout.handleAutoDim(layoutPrefs)) {
             edgeDimHandler.postDelayed(edgeDimRunnable, 4000);
@@ -3418,7 +3485,7 @@ PerformanceOverlayView performanceOverlayView;
         if (streamMenuHandle != null && streamMenuHandle.getVisibility() == View.VISIBLE) {
             streamMenuHandle.animate().alpha(0.35f).setDuration(260).start();
         }
-        View dock = findViewById(R.id.streamQuickDock);
+        View dock = rightDockContainer();
         if (dock != null && dock.getVisibility() == View.VISIBLE) {
             dock.animate().alpha(0.35f).setDuration(260).start();
         }
@@ -3582,6 +3649,9 @@ PerformanceOverlayView performanceOverlayView;
         }
         if (streamMenuFooter != null) {
             streamMenuFooter.setVisibility(compactPhoneLandscape ? View.GONE : View.VISIBLE);
+        }
+        if (streamMenuCompactSettings != null) {
+            streamMenuCompactSettings.setVisibility(compactPhoneLandscape ? View.VISIBLE : View.GONE);
         }
         if (streamMenuCompactExit != null) {
             streamMenuCompactExit.setVisibility(compactPhoneLandscape ? View.VISIBLE : View.GONE);
@@ -3881,7 +3951,8 @@ PerformanceOverlayView performanceOverlayView;
     }
 
     void updatePointerTracking() {
-        if (inputHints != null && UiHelper.isTouchscreenClient(this)) inputHints.trackViewport(softwareKeyboardVisible,
+        if (inputHints != null && UiHelper.isTouchscreenClient(this)) inputHints.trackViewport(
+                softwareKeyboardVisible || pcKeyboardVisible(),
                 viewport.isZoomed() || (touchCursorAck && !touchPointerKnown));
     }
 
@@ -4783,6 +4854,64 @@ PerformanceOverlayView performanceOverlayView;
         }
     }
 
+    private TextView createFloatingStatusExitPill(String text, View.OnClickListener onClick) {
+        android.view.View decor = getWindow() != null ? getWindow().getDecorView() : null;
+        if (decor == null || !(decor.findViewById(android.R.id.content) instanceof FrameLayout)) {
+            return null;
+        }
+        FrameLayout content = (FrameLayout) decor.findViewById(android.R.id.content);
+        TextView pill = new TextView(this);
+        pill.setText(text);
+        pill.setTextSize(12f);
+        pill.setTextColor(0xFFFFFFFF);
+        pill.setGravity(android.view.Gravity.CENTER);
+        pill.setPadding(dpToPixels(14), dpToPixels(6), dpToPixels(14), dpToPixels(6));
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(0xCC0F172A);
+        bg.setCornerRadius(dpToPixels(999));
+        bg.setStroke(Math.max(1, dpToPixels(1)), 0x668EC5D0);
+        pill.setBackground(bg);
+        pill.setElevation(dpToPixels(12));
+        pill.setOnClickListener(onClick);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL);
+        lp.topMargin = dpToPixels(12);
+        content.addView(pill, lp);
+        return pill;
+    }
+
+    private void updateFloatingModePills() {
+        if (gameLookMode) {
+            if (gameLookExitPill == null) {
+                gameLookExitPill = createFloatingStatusExitPill(
+                        getString(R.string.stream_tool_game_look) + " · " + getString(R.string.screen_close_panel),
+                        v -> setGameLookMode(false));
+            }
+            if (gameLookExitPill != null) {
+                gameLookExitPill.setVisibility(View.VISIBLE);
+            }
+        } else if (gameLookExitPill != null) {
+            gameLookExitPill.setVisibility(View.GONE);
+        }
+
+        if (zoomLocked) {
+            if (zoomUnlockPill == null) {
+                zoomUnlockPill = createFloatingStatusExitPill(
+                        getString(R.string.stream_toast_zoom_lock_on) + " · " + getString(R.string.screen_close_panel),
+                        v -> setZoomLocked(false));
+                if (zoomUnlockPill != null && zoomUnlockPill.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+                    ((FrameLayout.LayoutParams) zoomUnlockPill.getLayoutParams()).topMargin = dpToPixels(52);
+                }
+            }
+            if (zoomUnlockPill != null) {
+                zoomUnlockPill.setVisibility(View.VISIBLE);
+            }
+        } else if (zoomUnlockPill != null) {
+            zoomUnlockPill.setVisibility(View.GONE);
+        }
+    }
+
     void setGameLookMode(boolean enabled) {
         if (this.gameLookMode == enabled) return;
         this.gameLookMode = enabled;
@@ -4795,6 +4924,7 @@ PerformanceOverlayView performanceOverlayView;
             }
         }
         showStreamToast(getString(enabled ? R.string.stream_toast_game_look_on : R.string.stream_toast_game_look_off));
+        updateFloatingModePills();
         refreshRightDock();
         updateStreamMenuSettingStates();
     }
@@ -4804,7 +4934,9 @@ PerformanceOverlayView performanceOverlayView;
         this.zoomLocked = enabled;
         viewport.setZoomLocked(enabled);
         showStreamToast(getString(enabled ? R.string.stream_toast_zoom_lock_on : R.string.stream_toast_zoom_lock_off));
+        updateFloatingModePills();
         refreshRightDock();
+        updateStreamMenuSettingStates();
     }
 
     private boolean handleGameLookTouch(MotionEvent event) {
@@ -4846,8 +4978,12 @@ PerformanceOverlayView performanceOverlayView;
                 gameLookLastX = curX;
                 gameLookLastY = curY;
 
-                gameLookAccumX += totalDx * GAME_LOOK_SENSITIVITY;
-                gameLookAccumY += totalDy * GAME_LOOK_SENSITIVITY;
+                float userSpeed = prefConfig != null
+                        ? Math.max(0.2f, Math.min(3.0f, prefConfig.touchpadSpeedPercent / 100f))
+                        : 1f;
+                float sensitivity = GAME_LOOK_SENSITIVITY * userSpeed;
+                gameLookAccumX += totalDx * sensitivity;
+                gameLookAccumY += totalDy * sensitivity;
                 int sendX = Math.round(gameLookAccumX);
                 int sendY = Math.round(gameLookAccumY);
                 if ((sendX != 0 || sendY != 0) && conn != null) {
@@ -4877,15 +5013,16 @@ PerformanceOverlayView performanceOverlayView;
 
     void refreshRightDock() {
         LinearLayout dock = findViewById(R.id.streamQuickDock);
-        if (dock != null) {
+        View dockContainer = rightDockContainer();
+        if (dock != null && dockContainer != null) {
             populateRightDock(dock);
             boolean showRightDock = StreamLayout.rightDockEnabled(layoutPrefs);
             if (usesBottomShortcuts()) {
-                dock.setVisibility(showRightDock ? View.VISIBLE : View.GONE);
+                dockContainer.setVisibility(showRightDock ? View.VISIBLE : View.GONE);
             } else {
                 boolean railAvailable = prefConfig.shortcutRailEnabled
                         && !ShortcutRailConfiguration.orderedSelection(prefConfig.shortcutRailActions).isEmpty();
-                dock.setVisibility(showRightDock && railAvailable && !shortcutRailOpen ? View.VISIBLE : View.GONE);
+                dockContainer.setVisibility(showRightDock && railAvailable && !shortcutRailOpen ? View.VISIBLE : View.GONE);
             }
         }
     }
@@ -5039,10 +5176,13 @@ PerformanceOverlayView performanceOverlayView;
                 pinchMidY = my;
                 return true;
             }
+            boolean directPan = !prefConfig.touchscreenTrackpad && !zoomLocked;
             if (pinchSpan > 0 && span > 0) {
-                viewport.pinch(span / pinchSpan, mx, my);
+                float anchorX = directPan ? pinchMidX : mx;
+                float anchorY = directPan ? pinchMidY : my;
+                viewport.pinch(span / pinchSpan, anchorX, anchorY);
             }
-            if (!prefConfig.touchscreenTrackpad && viewport.isZoomed()) {
+            if (directPan && viewport.isZoomed()) {
                 viewport.pan(mx - pinchMidX, my - pinchMidY);
             }
             applyViewport();
@@ -5117,7 +5257,7 @@ PerformanceOverlayView performanceOverlayView;
             showMicMessage(R.string.mic_host_unavailable);
             return;
         }
-        if (!connected || !activityResumed || leavingStream || serverCert == null) {
+        if (!connected || !activityResumed || leavingStream || serverCert == null || isFinishing() || isDestroyed()) {
             showMicMessage(R.string.mic_session_required);
             return;
         }
@@ -5126,10 +5266,6 @@ PerformanceOverlayView performanceOverlayView;
             return;
         }
         boolean hasMicPermission = checkCallingOrSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
-        if (hasMicPermission && !hasWindowFocus()) {
-            showMicMessage(R.string.mic_session_required);
-            return;
-        }
         micMessage = null;
         micPermissionPending = true;
         if (!hasMicPermission) {
@@ -5169,11 +5305,11 @@ PerformanceOverlayView performanceOverlayView;
     }
 
     private void startGrantedMicrophone() {
-        if (!micPermissionPending || !micPermissionGranted || !activityResumed || !hasWindowFocus() ||
-                !hostMicAvailable()) return;
+        if (!micPermissionPending || !micPermissionGranted || !activityResumed ||
+                isFinishing() || isDestroyed() || !hostMicAvailable()) return;
         micPermissionPending = micPermissionGranted = false;
         updatePipAutoEnter();
-        if (!connected || leavingStream || isFinishing() || inPictureInPicture()) {
+        if (!connected || leavingStream || isFinishing() || isDestroyed() || inPictureInPicture()) {
             updateMicControls();
             return;
         }
@@ -5319,6 +5455,7 @@ PerformanceOverlayView performanceOverlayView;
         streamMenuFooter = findViewById(R.id.streamMenuFooter);
         streamMenuClose = findViewById(R.id.streamMenuClose);
         streamMenuCompactClose = findViewById(R.id.streamMenuCompactClose);
+        streamMenuCompactSettings = findViewById(R.id.streamMenuCompactSettings);
         streamMenuCompactExit = findViewById(R.id.streamMenuCompactExit);
         streamMenuHandle = findViewById(R.id.streamMenuHandle);
         streamToastPill = findViewById(R.id.streamToastPill);
@@ -5390,9 +5527,10 @@ PerformanceOverlayView performanceOverlayView;
                 if (!streamMenuOpen && streamMenuHandle != null) {
                     streamMenuHandle.setVisibility(hidden ? View.GONE : View.VISIBLE);
                 }
-                if (hidden) showStreamToast("左侧悬浮球已隐藏，按返回键可随时打开菜单");
+                if (hidden) showStreamToast("左侧悬浮球已隐藏，按返回键可恢复并打开菜单");
                 else showStreamToast("左侧悬浮球 · 已显示");
             });
+            leftFloatingBallChip = overlayChips[1];
             overlayChips[2] = new GameStreamBentoUiHelper.BentoToggleChip(
                     this, "▤ 右快捷栏", StreamLayout.rightDockEnabled(layoutPrefs), v -> {
                 boolean visible = !overlayChips[2].isActive();
@@ -5510,6 +5648,13 @@ PerformanceOverlayView performanceOverlayView;
             setupBottomShortcuts(keyboardCard);
         }
         addInputQuickActionPair(keyboardCard);
+        addStreamBentoRow(keyboardCard, R.drawable.ic_stream_keyboard, R.string.stream_send_host_osk,
+                false, view -> {
+                    sendTouchChord(KeyEvent.KEYCODE_O,
+                            (byte) (KeyboardPacket.MODIFIER_META | KeyboardPacket.MODIFIER_CTRL));
+                    setStreamMenuOpen(false, false);
+                    showStreamToast(getString(R.string.stream_toast_sent_host_osk));
+                });
         addStreamBentoRow(keyboardCard, R.drawable.ic_stream_keyboard, R.string.stream_send_ctrl_alt_del,
                 false, view -> sendCtrlAltDel());
         streamInputShortcutsCard = keyboardCard;
@@ -5644,6 +5789,12 @@ PerformanceOverlayView performanceOverlayView;
             else disconnectFromStreamMenu();
         };
         streamMenuExit = addStreamFooterExitPill(findViewById(R.id.streamMenuFooter), exitListener);
+        if (streamMenuCompactSettings != null) {
+            streamMenuCompactSettings.setOnClickListener(view -> {
+                setStreamMenuOpen(false, false);
+                startActivity(new Intent(this, com.limelight.preferences.StreamSettings.class));
+            });
+        }
         if (streamMenuCompactExit != null) {
             android.graphics.drawable.GradientDrawable exitBg = new android.graphics.drawable.GradientDrawable();
             exitBg.setColor(0x2ECF5F55);
@@ -5686,6 +5837,9 @@ PerformanceOverlayView performanceOverlayView;
                 zOrderAnchor,
                 currentHostUuid(),
                 new com.limelight.piulink.virtualkeys.VirtualKeyInputDispatcher.Sink() {
+                    private double virtualMouseDragRemX;
+                    private double virtualMouseDragRemY;
+
                     @Override
                     public void sendKeyboard(short keyWithPrefix, byte direction, byte modifiers) {
                         if (connected && conn != null) {
@@ -5700,7 +5854,35 @@ PerformanceOverlayView performanceOverlayView;
                                 onLocalMouseButton(button);
                                 conn.sendMouseButtonDown(button);
                             } else {
+                                if (button == com.limelight.nvstream.input.MouseButtonPacket.BUTTON_LEFT) {
+                                    virtualMouseDragRemX = 0.0;
+                                    virtualMouseDragRemY = 0.0;
+                                }
                                 conn.sendMouseButtonUp(button);
+                            }
+                        }
+                    }
+
+                    @Override
+                    public void sendMouseMove(int deltaX, int deltaY) {
+                        if (connected && conn != null) {
+                            double viewW = streamView != null && streamView.getWidth() > 0
+                                    ? streamView.getWidth() : REFERENCE_HORIZ_RES;
+                            double viewH = streamView != null && streamView.getHeight() > 0
+                                    ? streamView.getHeight() : REFERENCE_VERT_RES;
+                            double speed = prefConfig != null
+                                    ? Math.max(0.2, Math.min(3.0, prefConfig.touchpadSpeedPercent / 100.0))
+                                    : 1.0;
+                            double exactX = deltaX * (REFERENCE_HORIZ_RES / viewW) * speed + virtualMouseDragRemX;
+                            double exactY = deltaY * (REFERENCE_VERT_RES / viewH) * speed + virtualMouseDragRemY;
+                            long roundedX = Math.round(exactX);
+                            long roundedY = Math.round(exactY);
+                            virtualMouseDragRemX = exactX - roundedX;
+                            virtualMouseDragRemY = exactY - roundedY;
+                            int scaledX = (int) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, roundedX));
+                            int scaledY = (int) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, roundedY));
+                            if (scaledX != 0 || scaledY != 0) {
+                                moveTouchPointer(scaledX, scaledY);
                             }
                         }
                     }
@@ -5896,35 +6078,53 @@ PerformanceOverlayView performanceOverlayView;
         showStreamToast("开始上传 " + uris.size() + " 个文件到电脑...");
         new Thread(() -> {
             int sent = 0;
+            int failed = 0;
+            String lastError = null;
             try (com.limelight.piulink.transfer.FileTransferClient client =
                          new com.limelight.piulink.transfer.FileTransferClient(this, hostAddr)) {
                 client.prepareForSending(computer, () -> runOnUiThread(() -> showStreamToast("请在电脑端确认文件传输授权")));
                 for (android.net.Uri uri : uris) {
-                    String name = "file.bin";
-                    long size = -1;
-                    try (android.database.Cursor c = getContentResolver().query(uri, null, null, null, null)) {
-                        if (c != null && c.moveToFirst()) {
-                            int nameIdx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
-                            int sizeIdx = c.getColumnIndex(android.provider.OpenableColumns.SIZE);
-                            if (nameIdx >= 0 && !c.isNull(nameIdx)) name = c.getString(nameIdx);
-                            if (sizeIdx >= 0 && !c.isNull(sizeIdx)) size = c.getLong(sizeIdx);
+                    try {
+                        String name = "file.bin";
+                        long size = -1;
+                        try (android.database.Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+                            if (c != null && c.moveToFirst()) {
+                                int nameIdx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+                                int sizeIdx = c.getColumnIndex(android.provider.OpenableColumns.SIZE);
+                                if (nameIdx >= 0 && !c.isNull(nameIdx)) name = c.getString(nameIdx);
+                                if (sizeIdx >= 0 && !c.isNull(sizeIdx)) size = c.getLong(sizeIdx);
+                            }
                         }
-                    }
-                    if (size < 0) {
-                        try (android.content.res.AssetFileDescriptor afd = getContentResolver().openAssetFileDescriptor(uri, "r")) {
-                            if (afd != null) size = afd.getLength();
+                        if (size < 0) {
+                            try (android.content.res.AssetFileDescriptor afd = getContentResolver().openAssetFileDescriptor(uri, "r")) {
+                                if (afd != null) size = afd.getLength();
+                            }
                         }
+                        if (size < 0) throw new java.io.IOException("无法读取文件大小：" + name);
+                        final String fileName = name;
+                        try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+                            if (in == null) throw new java.io.IOException("无法读取文件：" + fileName);
+                            client.send(fileName, size, in, null);
+                        }
+                        sent++;
+                    } catch (Exception itemEx) {
+                        failed++;
+                        lastError = itemEx.getMessage();
                     }
-                    if (size < 0) throw new java.io.IOException("无法读取文件大小：" + name);
-                    final String fileName = name;
-                    try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
-                        if (in == null) throw new java.io.IOException("无法读取文件：" + fileName);
-                        client.send(fileName, size, in, null);
-                    }
-                    sent++;
                 }
                 final int totalSent = sent;
-                runOnUiThread(() -> showStreamToast("已发送 " + totalSent + " 个文件到电脑 Downloads/PiuLink"));
+                final int totalFailed = failed;
+                final String err = lastError;
+                runOnUiThread(() -> {
+                    if (totalFailed == 0) {
+                        showStreamToast("已发送 " + totalSent + " 个文件到电脑 Downloads/PiuLink");
+                    } else if (totalSent > 0) {
+                        showStreamToast("已发送 " + totalSent + " 个文件，" + totalFailed + " 个失败"
+                                + (err != null && !err.isEmpty() ? "：" + err : ""));
+                    } else {
+                        showStreamToast("文件上传失败" + (err != null && !err.isEmpty() ? "：" + err : ""));
+                    }
+                });
             } catch (Exception e) {
                 runOnUiThread(() -> showStreamToast("文件上传失败：" + e.getMessage()));
             }
@@ -7136,6 +7336,7 @@ private String hudModeKey(int mode) {
                     }
                 });
         try {
+            setStreamMenuOpen(false, false);
             virtualControlsPresetManager.show();
         } catch (RuntimeException e) {
             virtualControlsPresetManager = null;
@@ -7445,6 +7646,26 @@ private String hudModeKey(int mode) {
         return GameTouchAndPenHelper.trySendPenEvent(streamView, conn, view, event);
     }
 
+    private void sendHighResScroll(short vertical, short horizontal) {
+        if (conn == null) return;
+        if (vertical != 0) conn.sendMouseHighResScroll(vertical);
+        if (horizontal != 0) conn.sendMouseHighResHScroll(horizontal);
+    }
+
+    private float getVerticalScrollFactorPx() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            return android.view.ViewConfiguration.get(this).getScaledVerticalScrollFactor();
+        }
+        return 64f * getResources().getDisplayMetrics().density;
+    }
+
+    private float getHorizontalScrollFactorPx() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            return android.view.ViewConfiguration.get(this).getScaledHorizontalScrollFactor();
+        }
+        return 64f * getResources().getDisplayMetrics().density;
+    }
+
     private boolean trySendTouchEvent(View view, MotionEvent event) {
         return GameTouchAndPenHelper.trySendTouchEvent(streamView, conn, view, event);
     }
@@ -7469,12 +7690,12 @@ private String hudModeKey(int mode) {
         }
         else if ((eventSource & InputDevice.SOURCE_CLASS_POINTER) != 0 ||
                  (eventSource & InputDevice.SOURCE_CLASS_POSITION) != 0 ||
-                 eventSource == InputDevice.SOURCE_MOUSE_RELATIVE)
+                 event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE))
         {
             // This case is for mice and non-finger touch devices
-            if (eventSource == InputDevice.SOURCE_MOUSE ||
+            if (event.isFromSource(InputDevice.SOURCE_MOUSE) ||
                     (eventSource & InputDevice.SOURCE_CLASS_POSITION) != 0 || // SOURCE_TOUCHPAD
-                    eventSource == InputDevice.SOURCE_MOUSE_RELATIVE ||
+                    event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE) ||
                     (event.getPointerCount() >= 1 &&
                             (event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE ||
                                     event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS ||
@@ -7487,10 +7708,12 @@ private String hudModeKey(int mode) {
                 int buttonState = event.getButtonState();
                 int changedButtons = buttonState ^ lastButtonState;
 
+                boolean twoFingerSwipe = com.limelight.binding.input.ExternalTrackpadScrollHelper.isTwoFingerSwipeEvent(event);
+
                 // The DeX touchpad on the Fold 4 sends proper right click events using BUTTON_SECONDARY,
                 // but doesn't send BUTTON_PRIMARY for a regular click. Instead it sends ACTION_DOWN/UP,
                 // so we need to fix that up to look like a sane input event to process it correctly.
-                if (eventSource == 12290) {
+                if (eventSource == 12290 && !twoFingerSwipe) {
                     if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
                         buttonState |= MotionEvent.BUTTON_PRIMARY;
                     }
@@ -7509,15 +7732,48 @@ private String hudModeKey(int mode) {
                 // Ignore mouse input if we're not capturing from our input source
                 if (!inputCaptureProvider.isCapturingActive()) {
                     relativeMouseMotion.reset();
+                    externalTrackpadScroll.reset();
                     // We return true here because otherwise the events may end up causing
                     // Android to synthesize d-pad events.
                     return true;
                 }
 
+                // Suppress cursor movement when translating multi-finger trackpad scroll,
+                // while still letting mouse button deltas and lastButtonState stay in sync.
+                boolean suppressCursorMove = false;
+                // Android 14+ delivers uncaptured external trackpad two-finger scroll via
+                // CLASSIFICATION_TWO_FINGER_SWIPE touch events rather than ACTION_SCROLL.
+                if (twoFingerSwipe) {
+                    externalTrackpadScroll.handleTwoFingerSwipe(
+                            event,
+                            getVerticalScrollFactorPx(),
+                            getHorizontalScrollFactorPx(),
+                            this::sendHighResScroll);
+                    relativeMouseMotion.reset();
+                    suppressCursorMove = true;
+                }
+                // Pointer-captured external touchpads emit raw multi-finger SOURCE_TOUCHPAD
+                // events without system gesture recognition; translate two-finger drag to scroll
+                // and suppress cursor movement until all fingers lift.
+                else if (event.isFromSource(InputDevice.SOURCE_TOUCHPAD)
+                        && event.getActionMasked() != MotionEvent.ACTION_SCROLL) {
+                    suppressCursorMove = externalTrackpadScroll.handleCapturedTouchpadMotion(
+                            event,
+                            getVerticalScrollFactorPx(),
+                            getHorizontalScrollFactorPx(),
+                            this::sendHighResScroll);
+                    if (suppressCursorMove) {
+                        relativeMouseMotion.reset();
+                    }
+                }
+
                 // Always update the position before sending any button events. If we're
                 // dealing with a stylus without hover support, our position might be
                 // significantly different than before.
-                if (inputCaptureProvider.eventHasRelativeMouseAxes(event)) {
+                if (suppressCursorMove) {
+                    // Handled by external trackpad multi-finger scroll above.
+                }
+                else if (inputCaptureProvider.eventHasRelativeMouseAxes(event)) {
                     if (event.getActionMasked() == MotionEvent.ACTION_MOVE ||
                             event.getActionMasked() == MotionEvent.ACTION_HOVER_MOVE) {
                         mouseInputStats.record(event.getHistorySize() > 0 ? event.getHistoricalEventTime(0) :
@@ -7543,27 +7799,29 @@ private String hudModeKey(int mode) {
                     }
                 }
                 else if ((eventSource & InputDevice.SOURCE_CLASS_POSITION) != 0) {
-                    // If this input device is not associated with the view itself (like a trackpad),
-                    // we'll convert the device-specific coordinates to use to send the cursor position.
-                    // This really isn't ideal but it's probably better than nothing.
-                    //
-                    // Trackpad on newer versions of Android (Oreo and later) should be caught by the
-                    // relative axes case above. If we get here, we're on an older version that doesn't
-                    // support pointer capture.
-                    InputDevice device = event.getDevice();
-                    if (device != null) {
-                        InputDevice.MotionRange xRange = device.getMotionRange(MotionEvent.AXIS_X, eventSource);
-                        InputDevice.MotionRange yRange = device.getMotionRange(MotionEvent.AXIS_Y, eventSource);
+                    if (event.getActionMasked() != MotionEvent.ACTION_SCROLL) {
+                        // If this input device is not associated with the view itself (like a trackpad),
+                        // we'll convert the device-specific coordinates to use to send the cursor position.
+                        // This really isn't ideal but it's probably better than nothing.
+                        //
+                        // Trackpad on newer versions of Android (Oreo and later) should be caught by the
+                        // relative axes case above. If we get here, we're on an older version that doesn't
+                        // support pointer capture.
+                        InputDevice device = event.getDevice();
+                        if (device != null) {
+                            InputDevice.MotionRange xRange = device.getMotionRange(MotionEvent.AXIS_X, eventSource);
+                            InputDevice.MotionRange yRange = device.getMotionRange(MotionEvent.AXIS_Y, eventSource);
 
-                        // All touchpads coordinate planes should start at (0, 0)
-                        if (xRange != null && yRange != null && xRange.getMin() == 0 && yRange.getMin() == 0) {
-                            int xMax = (int)xRange.getMax();
-                            int yMax = (int)yRange.getMax();
+                            // All touchpads coordinate planes should start at (0, 0)
+                            if (xRange != null && yRange != null && xRange.getMin() == 0 && yRange.getMin() == 0) {
+                                int xMax = (int)xRange.getMax();
+                                int yMax = (int)yRange.getMax();
 
-                            // Touchpads must be smaller than (65535, 65535)
-                            if (xMax <= Short.MAX_VALUE && yMax <= Short.MAX_VALUE) {
-                                conn.sendMousePosition((short)event.getX(), (short)event.getY(),
-                                                       (short)xMax, (short)yMax);
+                                // Touchpads must be smaller than (65535, 65535)
+                                if (xMax <= Short.MAX_VALUE && yMax <= Short.MAX_VALUE) {
+                                    conn.sendMousePosition((short)event.getX(), (short)event.getY(),
+                                                           (short)xMax, (short)yMax);
+                                }
                             }
                         }
                     }
@@ -7578,9 +7836,8 @@ private String hudModeKey(int mode) {
                 }
 
                 if (event.getActionMasked() == MotionEvent.ACTION_SCROLL) {
-                    // Send the vertical scroll packet
-                    conn.sendMouseHighResScroll((short)(event.getAxisValue(MotionEvent.AXIS_VSCROLL) * 120));
-                    conn.sendMouseHighResHScroll((short)(event.getAxisValue(MotionEvent.AXIS_HSCROLL) * 120));
+                    // Send vertical and horizontal high-res scroll packets with fractional accumulation
+                    externalTrackpadScroll.handleActionScroll(event, this::sendHighResScroll);
                 }
 
                 if ((changedButtons & MotionEvent.BUTTON_PRIMARY) != 0) {
@@ -7879,6 +8136,10 @@ private String hudModeKey(int mode) {
 
         }
 
+        if (com.limelight.binding.input.ExternalTrackpadScrollHelper.isTwoFingerSwipeEvent(event)) {
+            return handleMotionEvent(view, event);
+        }
+
         if (gameLookMode && event.getPointerCount() > 0
                 && event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
                 && (virtualKeyOverlay == null || !virtualKeyOverlay.isEditMode())
@@ -7921,7 +8182,8 @@ private String hudModeKey(int mode) {
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) consumeOverlayGesture = false;
             return true;
         }
-        if (action == MotionEvent.ACTION_DOWN) {
+        if (action == MotionEvent.ACTION_DOWN
+                && !com.limelight.binding.input.ExternalTrackpadScrollHelper.isTwoFingerSwipeEvent(event)) {
             boolean openRight = !isHidingOverlays && containsRawPoint(shortcutRailTrigger, event.getRawX(), event.getRawY());
             boolean touchLeftHandle = !isHidingOverlays && containsRawPoint(streamMenuHandle, event.getRawX(), event.getRawY());
             if (openRight) {
@@ -7929,7 +8191,7 @@ private String hudModeKey(int mode) {
             } else if (touchLeftHandle) {
                 // Let streamMenuHandle's OnTouchListener handle both vertical drag and tap-to-open.
                 return super.dispatchTouchEvent(event);
-            } else if (streamMenuOpen && containsRawPoint(findViewById(R.id.streamQuickDock), event.getRawX(), event.getRawY())) {
+            } else if (streamMenuOpen && containsRawPoint(rightDockContainer(), event.getRawX(), event.getRawY())) {
                 // The visible dock remains actionable even while the opposite menu is open.
                 setStreamMenuOpen(false, false);
                 return super.dispatchTouchEvent(event);
@@ -8079,7 +8341,20 @@ private String hudModeKey(int mode) {
             return;
         }
         if (!television && connected && !leavingStream) {
-            if (StreamLayout.leftHandleHidden(layoutPrefs)) {
+            boolean leftHidden = StreamLayout.leftHandleHidden(layoutPrefs);
+            boolean handleNotVisible = streamMenuHandle != null
+                    && streamMenuHandle.getVisibility() != View.VISIBLE;
+            if (leftHidden || handleNotVisible) {
+                if (isHidingOverlays && !inPictureInPicture()) {
+                    isHidingOverlays = false;
+                }
+                if (leftHidden) {
+                    layoutPrefs.edit().putBoolean(StreamLayout.LEFT_HANDLE_HIDDEN, false).apply();
+                    if (leftFloatingBallChip != null) {
+                        leftFloatingBallChip.setActive(true);
+                    }
+                    showStreamToast("已恢复悬浮球并打开菜单");
+                }
                 showStreamMenu();
                 return;
             }
@@ -8663,6 +8938,9 @@ private String hudModeKey(int mode) {
             com.limelight.piulink.PiuLinkRustBridge.setNdkFirstFrameListener(this::onFirstVideoFrameRendered);
             com.limelight.piulink.PiuLinkRustBridge.nativeAttachStreamSurface(holder.getSurface());
             decoderRenderer.setRenderTarget(holder);
+            if (streamView != null) {
+                streamView.post(this::updateSoftwareKeyboardState);
+            }
         }
     }
 
@@ -8713,9 +8991,11 @@ private String hudModeKey(int mode) {
         surfaceCreated = false;
 
         if (attemptedConnection) {
-            if (backgroundSession != null && !leavingStream && !isFinishing() && !pipExited) {
-                // BackgroundStreamService keeps the session alive across Activity stop;
-                // detach the destroyed surface without tearing down NvConnection.
+            boolean keepAliveForPicker = suppressDisconnectOnTransientActivity && (connected || connecting);
+            if ((backgroundSession != null || keepAliveForPicker) && !leavingStream && !isFinishing() && !pipExited) {
+                // BackgroundStreamService or the system document picker keeps the
+                // session alive across Activity stop; detach the destroyed surface
+                // without tearing down NvConnection.
                 com.limelight.piulink.PiuLinkRustBridge.nativeDetachStreamSurface();
                 decoderRenderer.setRenderTarget(null);
                 return;

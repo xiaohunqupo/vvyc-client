@@ -9,13 +9,15 @@ use super::{
     win32::*,
 };
 use super::theme::{
-    BITRATES, BITRATE, BUILTIN_SHORTCUTS, COMPACT_MENU_ITEM, DISCONNECT, DISPLAY_MODE,
-    FIRST_DISPLAY_TOKEN, FRAME_RATES, HOST_SCREEN_OFF_MENU_ITEM, LOCK_ON_DISCONNECT_MENU_ITEM,
-    MAX_CUSTOM_SHORTCUTS, OPEN_FILE_TRANSFER, OPEN_FILE_TRANSFER_MENU_ITEM, REFRESH_DISPLAY_MENU,
-    SEND_CTRL_ALT_DEL, SEND_CTRL_ALT_DEL_MENU_ITEM, SEND_CUSTOM_SHORTCUT, SEND_SHORTCUT_PRESET,
-    SHORTCUT_CUSTOM_BASE, SHORTCUT_PRESET_BASE, SIZE_EDGES, SYSTEM_KEYS_MENU_ITEM, TOGGLE_COMPACT,
-    TOGGLE_HOST_SCREEN_OFF, TOGGLE_LOCK_ON_DISCONNECT, TOGGLE_MICROPHONE, TOGGLE_SYSTEM_KEYS,
-    TOGGLE_VIEW_ONLY, VIEW_ONLY_MENU_ITEM,
+    BITRATES, BITRATE, BORDERLESS_WINDOW_MENU_ITEM, BUILTIN_SHORTCUTS, COMPACT_MENU_ITEM,
+    DISCONNECT, DISPLAY_MODE, FIRST_DISPLAY_TOKEN, FRAME_RATES, HOST_SCREEN_OFF_MENU_ITEM,
+    LOCK_ON_DISCONNECT_MENU_ITEM, MAX_CUSTOM_SHORTCUTS, OPEN_FILE_TRANSFER,
+    OPEN_FILE_TRANSFER_MENU_ITEM, REFRESH_DISPLAY_MENU, SEND_CTRL_ALT_DEL,
+    SEND_CTRL_ALT_DEL_MENU_ITEM, SEND_CUSTOM_SHORTCUT, SEND_SHORTCUT_PRESET, SET_VIEWPORT_ZOOM,
+    SHORTCUT_CUSTOM_BASE, SHORTCUT_PRESET_BASE, SIZE_EDGES, SYSTEM_KEYS_MENU_ITEM,
+    TOGGLE_BORDERLESS_WINDOW, TOGGLE_COMPACT, TOGGLE_HOST_SCREEN_OFF, TOGGLE_LOCK_ON_DISCONNECT,
+    TOGGLE_MICROPHONE, TOGGLE_SYSTEM_KEYS, TOGGLE_VIEW_ONLY, VIEWPORT_ZOOM_LEVELS,
+    VIEWPORT_ZOOM_MENU_BASE, VIEW_ONLY_MENU_ITEM,
 };
 #[cfg(target_os = "windows")]
 use super::theme::{MINIMIZE, TOGGLE_CURSOR, TOGGLE_FULLSCREEN, TOGGLE_MUTE, TOGGLE_STATS};
@@ -65,6 +67,15 @@ pub(super) fn menu_action(id: usize) -> MenuAction {
         LOCK_ON_DISCONNECT_MENU_ITEM => (TOGGLE_LOCK_ON_DISCONNECT, 0),
         SYSTEM_KEYS_MENU_ITEM => (TOGGLE_SYSTEM_KEYS, 0),
         OPEN_FILE_TRANSFER_MENU_ITEM => (OPEN_FILE_TRANSFER, 0),
+        BORDERLESS_WINDOW_MENU_ITEM => (TOGGLE_BORDERLESS_WINDOW, 0),
+        id if (VIEWPORT_ZOOM_MENU_BASE..VIEWPORT_ZOOM_MENU_BASE + VIEWPORT_ZOOM_LEVELS.len())
+            .contains(&id) =>
+        {
+            (
+                SET_VIEWPORT_ZOOM,
+                i32::from(VIEWPORT_ZOOM_LEVELS[id - VIEWPORT_ZOOM_MENU_BASE]),
+            )
+        }
         id if (SHORTCUT_PRESET_BASE..SHORTCUT_PRESET_BASE + BUILTIN_SHORTCUTS.len())
             .contains(&id) =>
         {
@@ -94,7 +105,7 @@ pub unsafe extern "C" fn pl_client_stream_menu_show(
     #[cfg(target_os = "windows")]
     {
         show_menu(
-            window, state, tick, context, None, None, None, None, None, None, None,
+            window, state, tick, context, None, None, None, None, None, None, None, None,
         )
     }
     #[cfg(not(target_os = "windows"))]
@@ -112,12 +123,15 @@ pub(crate) struct MicrophoneMenu<'a> {
 }
 
 #[cfg(target_os = "windows")]
+#[allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn native_menu(
     window: Handle,
     state: &MenuState,
     anchor: (i32, i32),
     microphone: Option<MicrophoneMenu<'_>>,
     compact: Option<bool>,
+    borderless_window: Option<bool>,
     view_only: Option<bool>,
     host_screen_off: Option<bool>,
     lock_on_disconnect: Option<bool>,
@@ -131,6 +145,7 @@ pub(crate) unsafe fn native_menu(
         Some(anchor),
         microphone,
         compact,
+        borderless_window,
         view_only,
         host_screen_off,
         lock_on_disconnect,
@@ -139,6 +154,7 @@ pub(crate) unsafe fn native_menu(
 }
 
 #[cfg(target_os = "windows")]
+#[allow(clippy::too_many_arguments)]
 unsafe fn show_menu(
     window: Handle,
     state: *const MenuState,
@@ -147,6 +163,7 @@ unsafe fn show_menu(
     anchor: Option<(i32, i32)>,
     microphone: Option<MicrophoneMenu<'_>>,
     compact: Option<bool>,
+    borderless_window: Option<bool>,
     view_only: Option<bool>,
     host_screen_off: Option<bool>,
     lock_on_disconnect: Option<bool>,
@@ -229,6 +246,17 @@ unsafe fn show_menu(
             menu.append(DISABLED, 0, status);
         }
     }
+    if let Some(zoom_menu) = Menu::new() {
+        for (idx, &pct) in VIEWPORT_ZOOM_LEVELS.iter().enumerate() {
+            let label = if pct == 100 {
+                local("100% (Reset)", "100%（重置）").to_string()
+            } else {
+                format!("{pct}%")
+            };
+            zoom_menu.append(0, VIEWPORT_ZOOM_MENU_BASE + idx, &label);
+        }
+        menu.submenu(zoom_menu, local("Viewport zoom", "画面缩放"));
+    }
     if let Some(screen_off) = host_screen_off {
         menu.append(
             checked(screen_off),
@@ -245,6 +273,17 @@ unsafe fn show_menu(
             local("Full screen", "进入全屏")
         },
     );
+    if let Some(borderless) = borderless_window {
+        menu.append(
+            checked(borderless),
+            BORDERLESS_WINDOW_MENU_ITEM,
+            if borderless {
+                local("Restore window border", "恢复窗口边框")
+            } else {
+                local("Borderless window", "无边框窗口")
+            },
+        );
+    }
     menu.append(
         0,
         MINIMIZE as usize,

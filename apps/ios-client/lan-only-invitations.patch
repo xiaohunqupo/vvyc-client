@@ -7,7 +7,7 @@
 +#endif
 --- a/Limelight/Network/DiscoveryManager.m
 +++ b/Limelight/Network/DiscoveryManager.m
-@@ -85,2 +85,7 @@
+@@ -86,2 +86,7 @@
 -    NSString* uuid = [self hostID:link];
 -    if (!uuid) return nil;
 +    MobileAccessInvite *invite = MobileParseAccessInvite(link, NULL);
@@ -17,31 +17,31 @@
 +                                             @"此邀请仅用于局域网直连。");
 +        return nil;
 +    }
-@@ -115,0 +121,6 @@
+@@ -116,0 +122,6 @@
 +#if !TARGET_OS_TV
 ++ (BOOL)isLANOnly:(NSString *)link {
 +    return link.length && MobileParseAccessInvite(link, NULL).lanOnly;
 +}
 +#endif
 +
-@@ -129 +140,5 @@
+@@ -130 +141,5 @@
 -    return [[self localAddresses:link] arrayByAddingObjectsFromArray:[self directoryAddresses:link errorText:message]];
 +    NSArray<NSString *> *local = [self localAddresses:link];
 +#if !TARGET_OS_TV
 +    if ([self isLANOnly:link]) return local;
 +#endif
 +    return [local arrayByAddingObjectsFromArray:[self directoryAddresses:link errorText:message]];
-@@ -131,0 +147,3 @@
+@@ -132,0 +148,3 @@
 +#if !TARGET_OS_TV
 +    if ([self isLANOnly:link]) return @[];
 +#endif
-@@ -334,0 +353,5 @@
+@@ -335,0 +354,5 @@
 +#if !TARGET_OS_TV
 +    BOOL lanOnly = [PiuLinkInvite isLANOnly:invitation];
 +#else
 +    BOOL lanOnly = NO;
 +#endif
-@@ -339,0 +363,7 @@
+@@ -340,0 +364,7 @@
 +#if !TARGET_OS_TV
 +        if (!hostAddress && lanOnly) {
 +            callback(nil, PLClientText(@"The invited host did not respond at its local endpoints. Connect to the same network or ask for a new invitation.",
@@ -49,7 +49,7 @@
 +            return;
 +        }
 +#endif
-@@ -414,0 +445,8 @@
+@@ -415,0 +446,8 @@
 +        if (!invitation) {
 +            NSString *saved = [PiuLinkInvite savedLink:host.uuid];
 +            if ([PiuLinkInvite isLANOnly:saved] && ![[PiuLinkInvite localAddresses:saved] containsObject:hostAddress]) {
@@ -58,10 +58,10 @@
 +                return;
 +            }
 +        }
-@@ -457 +495 @@
+@@ -458 +496 @@
 -            else if (standardLanIPv4) {
 +            else if (standardLanIPv4 && !lanOnly) {
-@@ -562,0 +601,8 @@
+@@ -563,0 +602,8 @@
 +#if !TARGET_OS_TV
 +        NSString *saved = [PiuLinkInvite savedLink:existingHost.uuid];
 +        // An mDNS refresh must not replace an explicit invitation endpoint with

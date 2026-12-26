@@ -2,6 +2,7 @@ use super::approvals::{ApprovalDecision, PendingApprovalQueue, PendingApprovalSu
 use super::auth::{canonical_peer_ip, is_paired_or_dev_loopback, match_paired_client_cert};
 use super::device_access::handle_device_access_v1;
 use super::routes::{handle_http_request_io, refresh_displays_if_configured};
+use super::transfer_server::LinuxFileTransferServer;
 use super::transport::{
     build_tls_server_config, set_remaining_read_timeout, write_http_json, PrefixedStream,
 };
@@ -175,6 +176,7 @@ pub struct CompanionServer {
     display_refresher: DisplayRefresherCell,
     lock_state_probe: LockStateProbeCell,
     stream_disconnect: StreamDisconnectCell,
+    transfer_server: Option<LinuxFileTransferServer>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -187,13 +189,19 @@ fn bind_dual_stack_ipv6(port: u16) -> std::io::Result<TcpListener> {
             return Err(std::io::Error::last_os_error());
         }
         let reuse: libc::c_int = 1;
-        let _ = libc::setsockopt(
+        if libc::setsockopt(
             fd,
             libc::SOL_SOCKET,
             libc::SO_REUSEADDR,
             (&reuse as *const libc::c_int).cast(),
             std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        );
+        ) != 0
+        {
+            eprintln!(
+                "[piulink-linux-host] companion setsockopt(SO_REUSEADDR) failed: {}",
+                std::io::Error::last_os_error()
+            );
+        }
         let v6only: libc::c_int = 0;
         if libc::setsockopt(
             fd,
@@ -456,6 +464,24 @@ impl CompanionServer {
             }
         });
 
+        let transfer_server = if bind_addr.port() != 0 {
+            match LinuxFileTransferServer::start(
+                bind_addr.ip(),
+                state.clone(),
+                tls_config.clone(),
+            ) {
+                Ok(srv) => Some(srv),
+                Err(err) => {
+                    eprintln!(
+                        "[piulink-linux-host] WARN: failed to start file transfer server on port 48012: {err}"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         Ok(Self {
             addr,
             stop,
@@ -467,6 +493,7 @@ impl CompanionServer {
             display_refresher,
             lock_state_probe,
             stream_disconnect,
+            transfer_server,
             thread: Some(thread),
         })
     }
@@ -560,6 +587,9 @@ impl CompanionServer {
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         self.approvals.notify_all_shutdown();
+        if let Some(mut ft) = self.transfer_server.take() {
+            ft.stop();
+        }
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }

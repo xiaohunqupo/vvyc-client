@@ -48,17 +48,12 @@ pub struct Bridge {
     file: File,
     pending: Vec<u8>,
     outgoing: VecDeque<u8>,
+    initial_playing_synced: bool,
 }
 
 impl Bridge {
     pub fn open(name: &str) -> io::Result<Self> {
-        let server_pid = name
-            .strip_prefix("piulink-engine-")
-            .and_then(|value| value.split_once('-'))
-            .and_then(|(pid, _)| pid.parse::<u32>().ok())
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "Invalid control pipe origin")
-            })?;
+        let server_pid = parse_control_pipe_server_pid(name)?;
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -82,6 +77,7 @@ impl Bridge {
             file,
             pending: Vec::new(),
             outgoing: VecDeque::new(),
+            initial_playing_synced: false,
         })
     }
 
@@ -99,11 +95,14 @@ impl Bridge {
         display: bool,
         rate: BitrateTelemetry,
     ) -> io::Result<()> {
-        let request = if display {
+        let request = if display && !first {
             stream_bar::pl_client_stream_display_take()
         } else {
             0
         };
+        if !first {
+            self.initial_playing_synced = true;
+        }
         self.telemetry(fps, first, display, request, Some(rate))
     }
 
@@ -113,6 +112,13 @@ impl Bridge {
 
     pub fn request_open_file_transfer(&mut self) -> io::Result<()> {
         self.send(serde_json::json!({ "protocolVersion": 1, "openFileTransfer": true }))
+    }
+
+    pub fn request_switch_codec(&mut self, codec: &str) -> io::Result<()> {
+        self.send(serde_json::json!({
+            "protocolVersion": 1,
+            "switchVideoCodec": codec,
+        }))
     }
 
     pub fn request_auto_fit_stream(
@@ -149,6 +155,13 @@ impl Bridge {
         }))
     }
 
+    pub fn request_drag_out(&mut self) -> io::Result<()> {
+        self.send(serde_json::json!({
+            "protocolVersion": 1,
+            "requestDragOut": true,
+        }))
+    }
+
     pub fn poll(
         &mut self,
         fps: f64,
@@ -156,11 +169,13 @@ impl Bridge {
         ceiling: i32,
         mut microphone: impl FnMut(MicrophoneStatus),
         mut on_display_fps: impl FnMut(u16),
+        mut on_display_changed: impl FnMut(),
     ) -> io::Result<Option<Input>> {
         self.flush()?;
         if live {
             let request = stream_bar::pl_client_stream_display_take();
-            if request != 0 {
+            if request != 0 || !self.initial_playing_synced {
+                self.initial_playing_synced = true;
                 self.telemetry(fps, false, live, request, None)?;
             }
         }
@@ -188,9 +203,22 @@ impl Bridge {
         }
         if available != 0 {
             let mut input = [0; 4096];
-            let count = self
+            let count = match self
                 .file
-                .read(&mut input[..(available as usize).min(4096)])?;
+                .read(&mut input[..(available as usize).min(4096)])
+            {
+                Ok(n) => n,
+                Err(error)
+                    if matches!(
+                        error.raw_os_error(),
+                        Some(code)
+                            if code == ERROR_NO_DATA as i32 || code == ERROR_IO_PENDING as i32
+                    ) =>
+                {
+                    0
+                }
+                Err(error) => return Err(error),
+            };
             if count > LIMIT - self.pending.len() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -218,6 +246,7 @@ impl Bridge {
             if unsafe {
                 stream_bar::pl_client_stream_display_menu_update(message.as_ptr(), message.len())
             } {
+                on_display_changed();
                 continue;
             }
             let mut value = 0;
@@ -243,6 +272,7 @@ impl Bridge {
                     if (15..=480).contains(&value) {
                         on_display_fps(value as u16);
                     }
+                    on_display_changed();
                     None
                 }
                 _ => None,
@@ -312,5 +342,46 @@ impl Bridge {
             }
         }
         Ok(())
+    }
+}
+
+fn parse_control_pipe_server_pid(name: &str) -> io::Result<u32> {
+    if name.is_empty()
+        || name.len() > 160
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid control pipe name",
+        ));
+    }
+    name.strip_prefix("piulink-engine-")
+        .and_then(|value| value.split_once('-'))
+        .and_then(|(pid, suffix)| {
+            if suffix.is_empty() {
+                None
+            } else {
+                pid.parse::<u32>().ok()
+            }
+        })
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid control pipe origin"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_control_pipe_server_pid;
+
+    #[test]
+    fn control_pipe_name_validates_strict_character_allowlist() {
+        assert_eq!(
+            parse_control_pipe_server_pid("piulink-engine-1234-abc_DEF").unwrap(),
+            1234
+        );
+        assert!(parse_control_pipe_server_pid(r"piulink-engine-1234-..\evil").is_err());
+        assert!(parse_control_pipe_server_pid("piulink-engine-1234-a/b").is_err());
+        assert!(parse_control_pipe_server_pid("piulink-engine-1234-a b").is_err());
+        assert!(parse_control_pipe_server_pid("piulink-engine-1234-").is_err());
     }
 }

@@ -1,8 +1,13 @@
 package main
 
 import (
+	"context"
+	"net"
+	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -169,4 +174,162 @@ func TestRevokeRoomRequiresOwnerAndClearsPunchState(t *testing.T) {
 	}
 	punches.Unlock()
 	callAPI("POST", "v1/resolve", otherRoom, "", 200)
+}
+
+func TestResolvePeerIPFailClosed(t *testing.T) {
+	// Empty RemoteAddr must fail-closed and never trust X-PiuLink-Peer.
+	req := httptest.NewRequest("POST", prefix+"v1/resolve", nil)
+	req.RemoteAddr = ""
+	req.Header.Set("X-PiuLink-Peer", "203.0.113.10")
+	if got := resolvePeerIP(req); got != "" {
+		t.Fatalf("empty RemoteAddr trusted X-PiuLink-Peer: got %q, want empty", got)
+	}
+
+	// Unparseable RemoteAddr must also fail-closed.
+	req = httptest.NewRequest("POST", prefix+"v1/resolve", nil)
+	req.RemoteAddr = "not-an-ip"
+	req.Header.Set("X-PiuLink-Peer", "203.0.113.10")
+	if got := resolvePeerIP(req); got != "" {
+		t.Fatalf("unparseable RemoteAddr trusted X-PiuLink-Peer: got %q, want empty", got)
+	}
+
+	// Untrusted public RemoteAddr must ignore X-PiuLink-Peer.
+	req = httptest.NewRequest("POST", prefix+"v1/resolve", nil)
+	req.RemoteAddr = "198.51.100.7:44321"
+	req.Header.Set("X-PiuLink-Peer", "203.0.113.10")
+	if got := resolvePeerIP(req); got != "198.51.100.7" {
+		t.Fatalf("untrusted RemoteAddr got %q, want 198.51.100.7", got)
+	}
+
+	// Loopback RemoteAddr honors X-PiuLink-Peer.
+	req = httptest.NewRequest("POST", prefix+"v1/resolve", nil)
+	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header.Set("X-PiuLink-Peer", "203.0.113.10")
+	if got := resolvePeerIP(req); got != "203.0.113.10" {
+		t.Fatalf("loopback RemoteAddr got %q, want 203.0.113.10", got)
+	}
+}
+
+func TestServeHTTPWithGracefulShutdownFlushesUsageStats(t *testing.T) {
+	dir := t.TempDir()
+	statsPath := filepath.Join(dir, "usage-daily.jsonl")
+	stats := newUsageStatsTracker(statsPath, "test-node")
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	inHandler := make(chan struct{})
+	releaseHandler := make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/work", func(w http.ResponseWriter, r *http.Request) {
+		close(inHandler)
+		<-releaseHandler
+		stats.RecordPublish("room-shutdown-test", 1, time.Now().UTC())
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	server := &http.Server{Handler: mux}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- serveHTTPWithGracefulShutdown(ctx, server, ln, stats, 5*time.Second, nil, nil)
+	}()
+
+	reqDone := make(chan int, 1)
+	go func() {
+		resp, reqErr := http.Get("http://" + ln.Addr().String() + "/work")
+		if reqErr != nil {
+			reqDone <- 0
+			return
+		}
+		_ = resp.Body.Close()
+		reqDone <- resp.StatusCode
+	}()
+
+	select {
+	case <-inHandler:
+	case <-time.After(2 * time.Second):
+		t.Fatal("request did not reach handler")
+	}
+
+	// Trigger graceful shutdown while the request is in flight.
+	cancel()
+	time.Sleep(30 * time.Millisecond)
+	close(releaseHandler)
+
+	if code := <-reqDone; code != http.StatusNoContent {
+		t.Fatalf("in-flight request status = %d, want 204", code)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("graceful shutdown returned error: %v", err)
+	}
+
+	records, err := loadUsageDailyRecords(statsPath)
+	if err != nil {
+		t.Fatalf("expected usage stats flushed on shutdown: %v", err)
+	}
+	day := time.Now().UTC().Format("2006-01-02")
+	if rec, ok := records[day]; !ok || rec.ActiveHosts != 1 {
+		t.Fatalf("expected flushed usage record with ActiveHosts=1, got %+v", records)
+	}
+}
+
+func TestServeHTTPWithGracefulShutdownWaitsForBackgroundGoroutinesBeforeFlush(t *testing.T) {
+	dir := t.TempDir()
+	statsPath := filepath.Join(dir, "usage-daily.jsonl")
+	stats := newUsageStatsTracker(statsPath, "test-node-bg")
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	bgCtx, cancelBg := context.WithCancel(ctx)
+	server := &http.Server{Handler: http.NewServeMux()}
+
+	bgStarted := make(chan struct{})
+	releaseBg := make(chan struct{})
+	var bgWG sync.WaitGroup
+	bgWG.Add(1)
+	go func() {
+		defer bgWG.Done()
+		close(bgStarted)
+		<-bgCtx.Done()
+		<-releaseBg
+		stats.RecordPunchOutcome(punchAuditRecord{Outcome: "host_never_joined"}, time.Now().UTC())
+	}()
+
+	<-bgStarted
+	done := make(chan error, 1)
+	go func() {
+		done <- serveHTTPWithGracefulShutdown(ctx, server, ln, stats, 5*time.Second, cancelBg, &bgWG)
+	}()
+
+	// Trigger graceful shutdown; HTTP server drains immediately, but shutdown
+	// must wait for the tracked background goroutine before calling Flush.
+	cancel()
+	select {
+	case err := <-done:
+		t.Fatalf("shutdown returned before background goroutine finished (err=%v)", err)
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	close(releaseBg)
+	if err := <-done; err != nil {
+		t.Fatalf("graceful shutdown returned error: %v", err)
+	}
+
+	records, err := loadUsageDailyRecords(statsPath)
+	if err != nil {
+		t.Fatalf("expected usage stats flushed after background goroutine exit: %v", err)
+	}
+	day := time.Now().UTC().Format("2006-01-02")
+	rec, ok := records[day]
+	if !ok || rec.PunchTotal != 1 || rec.PunchExpired != 1 {
+		t.Fatalf("expected background goroutine stats included in final flush, got %+v", records)
+	}
 }

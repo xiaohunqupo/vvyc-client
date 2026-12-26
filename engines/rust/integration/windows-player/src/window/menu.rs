@@ -4,12 +4,13 @@ use piulink_windows_player::Input;
 use std::ptr::null;
 use std::sync::{atomic::Ordering, Mutex};
 use windows_sys::Win32::{
-    Foundation::HWND,
-    Graphics::Gdi::InvalidateRect,
+    Foundation::{HWND, POINT},
+    Graphics::Gdi::{InvalidateRect, ScreenToClient},
     UI::{
         Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture},
         WindowsAndMessaging::{
-            IsZoomed, PostMessageW, ShowWindow, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WM_CLOSE,
+            GetCursorPos, IsZoomed, PostMessageW, ShowWindow, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+            WM_CLOSE,
         },
     },
 };
@@ -23,7 +24,7 @@ impl State {
                 chrome.button(
                     client_area(window),
                     point,
-                    self.windowed.get().is_some(),
+                    self.is_frameless(),
                     !self.playing.get(),
                     self.show_toolbar.get(),
                     self.show_guide.get(),
@@ -71,15 +72,25 @@ impl State {
                 ShowWindow(window, command);
             }
             Button::ExitFullscreen => {
-                self.toggle_fullscreen(window);
-                super::state::save_display_mode_preference(if self.windowed.get().is_some() {
-                    self.fullscreen_mode_name
-                } else {
-                    "windowed"
-                });
+                if self.windowed.get().is_some() {
+                    self.toggle_fullscreen(window);
+                    super::state::save_display_mode_preference(if self.windowed.get().is_some() {
+                        self.fullscreen_mode_name
+                    } else {
+                        "windowed"
+                    });
+                } else if self.is_borderless_window() {
+                    self.toggle_borderless_window(window);
+                }
             }
             Button::DismissGuide => {
                 self.dismiss_guide(window);
+            }
+            Button::DisplayTab(token) => {
+                self.switch_display_by_token(window, token);
+            }
+            Button::MoreDisplays => {
+                self.open_menu_with_view(window, crate::stream_panel::PanelView::Quality);
             }
             Button::Close | Button::Leave => {
                 self.release_keys();
@@ -89,7 +100,77 @@ impl State {
         }
     }
 
+    pub(super) unsafe fn switch_display_by_token(&self, window: HWND, token: i32) {
+        if !self.controls.live_display {
+            stream_bar::push_hot_apply_toast("当前会话暂不支持远端多屏切换");
+            InvalidateRect(window, null(), 0);
+            return;
+        }
+        let captures = stream_bar::capture_display_items();
+        let is_current = captures
+            .iter()
+            .any(|item| item.token == token && item.current);
+        let status = stream_bar::pl_client_stream_display_status();
+        if is_current && status != stream_bar::DISPLAY_PENDING {
+            InvalidateRect(window, null(), 0);
+            return;
+        }
+        if status == stream_bar::DISPLAY_PENDING {
+            stream_bar::push_hot_apply_toast("正在切换屏幕，请稍候…");
+        } else {
+            stream_bar::pl_client_stream_display_queue(token);
+        }
+        InvalidateRect(window, null(), 0);
+    }
+
+    pub(super) unsafe fn switch_display_by_index(&self, window: HWND, index: usize) {
+        if !self.controls.live_display {
+            stream_bar::push_hot_apply_toast("当前会话暂不支持远端多屏切换");
+            InvalidateRect(window, null(), 0);
+            return;
+        }
+        let captures = stream_bar::capture_display_items();
+        if captures.is_empty() {
+            stream_bar::push_hot_apply_toast("正在同步远端屏幕列表，请稍候…");
+            InvalidateRect(window, null(), 0);
+            return;
+        }
+        let Some(target) = captures.get(index) else {
+            if captures.len() == 1 {
+                stream_bar::push_hot_apply_toast("当前主机仅连接 1 块屏幕");
+            } else {
+                stream_bar::push_hot_apply_toast(format!(
+                    "未找到屏幕 {}（当前共 {} 块屏幕）",
+                    index + 1,
+                    captures.len()
+                ));
+            }
+            InvalidateRect(window, null(), 0);
+            return;
+        };
+        let status = stream_bar::pl_client_stream_display_status();
+        if target.current && status != stream_bar::DISPLAY_PENDING {
+            stream_bar::push_hot_apply_toast(format!("当前已在屏幕 {}", index + 1));
+            InvalidateRect(window, null(), 0);
+            return;
+        }
+        if status == stream_bar::DISPLAY_PENDING {
+            stream_bar::push_hot_apply_toast("正在切换屏幕，请稍候…");
+        } else {
+            stream_bar::pl_client_stream_display_queue(target.token);
+        }
+        InvalidateRect(window, null(), 0);
+    }
+
     pub(super) unsafe fn open_menu(&self, window: HWND) {
+        self.open_menu_with_view(window, crate::stream_panel::PanelView::Main);
+    }
+
+    pub(super) unsafe fn open_menu_with_view(
+        &self,
+        window: HWND,
+        initial_view: crate::stream_panel::PanelView,
+    ) {
         self.pointer_lock_suspended.set(true);
         self.release(window);
         self.suspend_system_keys();
@@ -107,7 +188,7 @@ impl State {
             } else {
                 0
             },
-            requested_kbps: controls.requested_bitrate.load(Ordering::Relaxed),
+            requested_kbps: controls.requested_bitrate.load(Ordering::Relaxed).max(0),
             applied_kbps: controls.applied_bitrate.load(Ordering::Acquire),
             can_restore_auto: controls.can_restore_auto && bitrate_supported,
             auto_active: controls.auto_active.load(Ordering::Relaxed),
@@ -132,7 +213,7 @@ impl State {
             .borrow()
             .as_ref()
             .map_or((area.right / 2, 40), |chrome| {
-                chrome.menu_anchor(area, self.windowed.get().is_some())
+                chrome.menu_anchor(area, self.is_frameless())
             });
         let compact = Some(self.compact.get().is_some());
         let view_only = Some(self.view_only());
@@ -154,12 +235,21 @@ impl State {
             match (pic_dims, fps_val) {
                 (Some((w, h)), fps) if fps > 0 => format!("{w}×{h} · {fps} FPS"),
                 (Some((w, h)), _) => format!("{w}×{h}"),
-                _ => if state.fullscreen { "全屏模式" } else { "窗口模式" }.to_string(),
+                _ => if state.fullscreen {
+                    "全屏模式"
+                } else if self.is_borderless_window() {
+                    "无边框窗口"
+                } else {
+                    "窗口模式"
+                }
+                .to_string(),
             }
         };
         let custom_shortcuts = stream_bar::load_custom_shortcuts();
         let panel_snap = crate::stream_panel::PanelSnapshot {
             fullscreen: state.fullscreen,
+            borderless_window: self.is_borderless_window(),
+            zoom_percent: self.zoom_percent.get(),
             hud_mode: match controls.hud_mode_value() {
                 piulink_client_app::HudMode::Off => 0,
                 piulink_client_app::HudMode::Simple => 1,
@@ -167,6 +257,7 @@ impl State {
             },
             muted: state.muted,
             desktop_mouse: state.local_cursor_available,
+            local_cursor_hidden: controls.cursor_hidden.load(Ordering::Relaxed),
             compact: compact.unwrap_or(false),
             view_only: view_only.unwrap_or(false),
             host_screen_off: host_screen_off.unwrap_or(false),
@@ -180,12 +271,21 @@ impl State {
             ceiling_kbps: state.ceiling_kbps,
             requested_kbps: state.requested_kbps,
             auto_active: state.auto_active,
+            active_codec: controls.active_codec,
+            hevc_supported: controls.hevc_supported,
+            av1_supported: controls.av1_supported,
+            can_switch_codec: controls.can_switch_codec,
             display_status: stream_bar::pl_client_stream_display_status(),
             display_items: stream_bar::display_items_snapshot(),
             status_summary,
             custom_shortcuts: custom_shortcuts.clone(),
         };
-        let action = crate::stream_panel::show_stream_panel(window, anchor, panel_snap);
+        let action = crate::stream_panel::show_stream_panel_with_view(
+            window,
+            anchor,
+            panel_snap,
+            initial_view,
+        );
         self.menu_open.set(false);
         self.pointer_lock_suspended.set(false);
         if self.pending_close.replace(false) {
@@ -283,6 +383,25 @@ impl State {
                 }
             }
             stream_bar::TOGGLE_COMPACT => self.toggle_compact(window),
+            stream_bar::TOGGLE_BORDERLESS_WINDOW => self.toggle_borderless_window(window),
+            stream_bar::SET_VIEWPORT_ZOOM => {
+                let next = super::layout::normalize_zoom_percent(action.value.max(0) as u16);
+                self.zoom_percent.set(next);
+                if self.absolute.get() && !self.relative_mouse.active() && !self.view_only() {
+                    let mut pt = POINT::default();
+                    if GetCursorPos(&mut pt) != 0
+                        && ScreenToClient(window, &mut pt) != 0
+                        && self.video_point(window, (pt.x, pt.y))
+                    {
+                        self.move_mouse(window, (pt.x, pt.y));
+                    }
+                }
+                stream_bar::push_hot_apply_toast(if next == 100 {
+                    "画面缩放 · 已重置为 100%".to_string()
+                } else {
+                    format!("画面缩放 · {next}%")
+                });
+            }
             stream_bar::TOGGLE_VIEW_ONLY if !self.controls.view_only_locked => {
                 self.toggle_view_only(window);
                 stream_bar::push_hot_apply_toast(if self.view_only() {
@@ -318,9 +437,9 @@ impl State {
             stream_bar::SEND_SHORTCUT_PRESET => {
                 if !self.view_only() {
                     let presets = if controls.is_macos_host {
-                        &stream_bar::MACOS_BUILTIN_SHORTCUTS
+                        &stream_bar::MACOS_BUILTIN_SHORTCUTS[..]
                     } else {
-                        &stream_bar::BUILTIN_SHORTCUTS
+                        &stream_bar::BUILTIN_SHORTCUTS[..]
                     };
                     if let Some(preset) = presets.get(action.value as usize) {
                         self.send_key_chord(preset.vk, preset.modifiers, preset.zh);
@@ -340,6 +459,23 @@ impl State {
                 } else {
                     controls.file_transfer_intent.store(true, Ordering::Release);
                     stream_bar::push_hot_apply_toast("正在打开文件传输窗口…");
+                }
+            }
+            crate::stream_panel::SET_VIDEO_CODEC => {
+                let code = action.value.clamp(0, 2) as u8;
+                let label = crate::stream_panel::codec_label(code);
+                let supported = match code {
+                    crate::stream_panel::CODEC_HEVC => controls.hevc_supported,
+                    crate::stream_panel::CODEC_AV1 => controls.av1_supported,
+                    _ => true,
+                };
+                if !controls.can_switch_codec {
+                    stream_bar::push_hot_apply_toast("独立播放模式不支持热切换编解码器");
+                } else if !supported {
+                    stream_bar::push_hot_apply_toast(format!("当前主机不支持 {label}"));
+                } else if code != controls.active_codec {
+                    controls.codec_switch_intent.store(code + 1, Ordering::Release);
+                    stream_bar::push_hot_apply_toast(format!("正在切换至 {label} 并自动重连…"));
                 }
             }
             stream_bar::TOGGLE_LOCK_ON_DISCONNECT => {

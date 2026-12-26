@@ -290,6 +290,8 @@ pub struct HostState {
     pub(crate) identity: HostIdentity,
     pub(crate) companion_port: u16,
     pub(crate) stop: AtomicBool,
+    pub(crate) text_focus: AtomicBool,
+    pub(crate) hevc_supported: AtomicBool,
     pub(crate) screen: RwLock<(u32, u32, u32)>,
     pub(crate) events: Mutex<VecDeque<HostEvent>>,
     pub(crate) clipboard: Mutex<(String, u64)>,
@@ -328,7 +330,7 @@ impl HostState {
             screen_height,
             refresh_hz,
             active_session: self.rtsp_manager.is_session_active(),
-            access_password: self.identity.access_password.clone(),
+            access_password: self.identity.access_password(),
             pending_pin_client: self.pin_gate.pending_client_name(),
             pending_approval_client: self.approval_gate.pending_client_name(),
             paired_count: self.identity.paired_count(),
@@ -397,6 +399,8 @@ impl AndroidHostRuntime {
             identity,
             companion_port,
             stop: AtomicBool::new(false),
+            text_focus: AtomicBool::new(false),
+            hevc_supported: AtomicBool::new(true),
             screen: RwLock::new((screen_w, screen_h, refresh_hz)),
             events: Mutex::new(VecDeque::new()),
             clipboard: Mutex::new((String::new(), 0)),
@@ -488,6 +492,18 @@ impl AndroidHostRuntime {
         clip.1 = clip.1.wrapping_add(1);
     }
 
+    pub fn set_text_focus(&self, active: bool) {
+        self.state.text_focus.store(active, Ordering::Release);
+    }
+
+    pub fn set_hevc_supported(&self, supported: bool) {
+        self.state.hevc_supported.store(supported, Ordering::Release);
+    }
+
+    pub fn rotate_access_password(&self) -> Result<String> {
+        self.state.identity.rotate_access_password()
+    }
+
     pub fn state(&self) -> &Arc<HostState> {
         &self.state
     }
@@ -519,20 +535,35 @@ fn global_slot() -> &'static Mutex<Option<AndroidHostRuntime>> {
     GLOBAL_RUNTIME.get_or_init(|| Mutex::new(None))
 }
 
+fn clone_global_state() -> Option<Arc<HostState>> {
+    let slot = global_slot().lock().unwrap();
+    slot.as_ref().map(|rt| Arc::clone(rt.state()))
+}
+
 pub fn start_host(config: HostConfig) -> Result<HostStatus> {
-    let mut slot = global_slot().lock().unwrap();
-    if let Some(mut existing) = slot.take() {
-        existing.stop();
+    let existing = {
+        let mut slot = global_slot().lock().unwrap();
+        slot.take()
+    };
+    if let Some(mut old) = existing {
+        old.stop();
     }
     let runtime = AndroidHostRuntime::start(config)?;
     let status = runtime.status();
-    *slot = Some(runtime);
+    let mut slot = global_slot().lock().unwrap();
+    if let Some(mut raced) = slot.replace(runtime) {
+        drop(slot);
+        raced.stop();
+    }
     Ok(status)
 }
 
 pub fn stop_host() -> Result<HostStatus> {
-    let mut slot = global_slot().lock().unwrap();
-    if let Some(mut runtime) = slot.take() {
+    let existing = {
+        let mut slot = global_slot().lock().unwrap();
+        slot.take()
+    };
+    if let Some(mut runtime) = existing {
         Ok(runtime.stop())
     } else {
         Ok(HostStatus::default())
@@ -540,85 +571,107 @@ pub fn stop_host() -> Result<HostStatus> {
 }
 
 pub fn host_status() -> HostStatus {
-    let slot = global_slot().lock().unwrap();
-    match slot.as_ref() {
-        Some(rt) => rt.status(),
+    match clone_global_state() {
+        Some(state) => {
+            let running = !state.stop.load(Ordering::Acquire);
+            state.snapshot_status(running)
+        }
         None => HostStatus::default(),
     }
 }
 
 pub fn submit_pin(pin: &str) -> Result<()> {
-    let slot = global_slot().lock().unwrap();
-    match slot.as_ref() {
-        Some(rt) => rt.submit_pin(pin),
-        None => bail!("Android Host is not running"),
-    }
+    let Some(state) = clone_global_state() else {
+        bail!("Android Host is not running");
+    };
+    state.pin_gate.submit(pin)
 }
 
 pub fn cancel_pin() -> Result<()> {
-    let slot = global_slot().lock().unwrap();
-    match slot.as_ref() {
-        Some(rt) => {
-            rt.cancel_pin();
-            Ok(())
-        }
-        None => bail!("Android Host is not running"),
-    }
+    let Some(state) = clone_global_state() else {
+        bail!("Android Host is not running");
+    };
+    state.pin_gate.cancel();
+    Ok(())
 }
 
 pub fn decide_approval(allow: bool) -> Result<()> {
-    let slot = global_slot().lock().unwrap();
-    match slot.as_ref() {
-        Some(rt) => rt.decide_approval(allow),
-        None => bail!("Android Host is not running"),
-    }
+    let Some(state) = clone_global_state() else {
+        bail!("Android Host is not running");
+    };
+    state.approval_gate.decide(allow)
 }
 
 pub fn list_peers() -> Value {
-    let slot = global_slot().lock().unwrap();
-    match slot.as_ref() {
-        Some(rt) => rt.list_peers(),
+    match clone_global_state() {
+        Some(state) => state.identity.list_peers(),
         None => json!({ "status": false, "named_certs": [] }),
     }
 }
 
 pub fn remove_peer(uuid: &str) -> Result<bool> {
-    let slot = global_slot().lock().unwrap();
-    match slot.as_ref() {
-        Some(rt) => rt.remove_peer(uuid),
-        None => bail!("Android Host is not running"),
-    }
+    let Some(state) = clone_global_state() else {
+        bail!("Android Host is not running");
+    };
+    state.identity.remove_peer(uuid)
 }
 
 pub fn update_screen(width: u32, height: u32, refresh_hz: u32) {
-    let slot = global_slot().lock().unwrap();
-    if let Some(rt) = slot.as_ref() {
-        rt.update_screen(width, height, refresh_hz);
+    if width >= 64 && height >= 64 && refresh_hz >= 1 {
+        if let Some(state) = clone_global_state() {
+            *state.screen.write().unwrap() = (width, height, refresh_hz);
+        }
     }
 }
 
 pub fn push_video_access_unit(data: &[u8], is_keyframe: bool, pts_us: u64) -> bool {
-    let slot = global_slot().lock().unwrap();
-    slot.as_ref()
-        .is_some_and(|rt| rt.push_video_access_unit(data, is_keyframe, pts_us))
+    let Some(state) = clone_global_state() else {
+        return false;
+    };
+    state
+        .rtsp_manager
+        .push_video_access_unit(data, is_keyframe, pts_us, &state)
 }
 
 pub fn push_audio_opus(data: &[u8]) -> bool {
-    let slot = global_slot().lock().unwrap();
-    slot.as_ref().is_some_and(|rt| rt.push_audio_opus(data))
+    let Some(state) = clone_global_state() else {
+        return false;
+    };
+    state.rtsp_manager.push_audio_opus(data, &state)
 }
 
 pub fn poll_events(max: usize) -> Vec<HostEvent> {
-    let slot = global_slot().lock().unwrap();
-    match slot.as_ref() {
-        Some(rt) => rt.poll_events(max),
-        None => Vec::new(),
-    }
+    let Some(state) = clone_global_state() else {
+        return Vec::new();
+    };
+    let mut q = state.events.lock().unwrap();
+    let take = max.min(q.len());
+    q.drain(..take).collect()
 }
 
 pub fn set_clipboard(text: String) {
-    let slot = global_slot().lock().unwrap();
-    if let Some(rt) = slot.as_ref() {
-        rt.set_clipboard(text);
+    if let Some(state) = clone_global_state() {
+        let mut clip = state.clipboard.lock().unwrap();
+        clip.0 = text;
+        clip.1 = clip.1.wrapping_add(1);
     }
+}
+
+pub fn set_text_focus(active: bool) {
+    if let Some(state) = clone_global_state() {
+        state.text_focus.store(active, Ordering::Release);
+    }
+}
+
+pub fn set_hevc_supported(supported: bool) {
+    if let Some(state) = clone_global_state() {
+        state.hevc_supported.store(supported, Ordering::Release);
+    }
+}
+
+pub fn rotate_access_password() -> Result<String> {
+    let Some(state) = clone_global_state() else {
+        bail!("Android Host is not running");
+    };
+    state.identity.rotate_access_password()
 }

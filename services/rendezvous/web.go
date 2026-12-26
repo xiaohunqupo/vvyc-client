@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/sha512"
 	_ "embed"
@@ -10,7 +12,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -28,10 +33,16 @@ var webPage = func() []byte {
 	return bytes.Replace(webPageRaw, []byte(`<script src="./web.js" defer></script>`), []byte(tag), 1)
 }()
 
+const (
+	webTurnCredentialTTL     = 10 * time.Minute
+	maxWebIceRequestsPerRoom = 8
+)
+
 type webRoom struct {
 	until, offerUntil time.Time
 	id, state, peer   string
 	offer, answer     webDescription
+	iceCount          int
 }
 type webDescription struct {
 	SDP string `json:"sdp"`
@@ -50,7 +61,104 @@ type webSignal struct {
 	Description webDescription `json:"description,omitempty"`
 }
 
+func writeWebRateLimited(w http.ResponseWriter, retry time.Duration) {
+	secs := int(retry.Seconds()) + 1
+	if secs < 1 {
+		secs = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	w.WriteHeader(http.StatusTooManyRequests)
+}
+
+func buildWebTurnServer(turnURL, roomKey string, now time.Time) (map[string]any, bool) {
+	if secret := strings.TrimSpace(os.Getenv("PIULINK_WEB_TURN_SECRET")); secret != "" {
+		expires := now.Add(webTurnCredentialTTL).Unix()
+		tag := strings.TrimSpace(os.Getenv("PIULINK_WEB_TURN_USER"))
+		if tag == "" {
+			prefixLen := min(12, len(roomKey))
+			tag = "web-" + roomKey[:prefixLen]
+		}
+		username := strconv.FormatInt(expires, 10) + ":" + tag
+		mac := hmac.New(sha1.New, []byte(secret))
+		_, _ = mac.Write([]byte(username))
+		credential := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+		return map[string]any{
+			"urls":       turnURL,
+			"username":   username,
+			"credential": credential,
+		}, true
+	}
+	user := strings.TrimSpace(os.Getenv("PIULINK_WEB_TURN_USER"))
+	pass := strings.TrimSpace(os.Getenv("PIULINK_WEB_TURN_PASS"))
+	if user == "" || pass == "" {
+		return nil, false
+	}
+	return map[string]any{
+		"urls":       turnURL,
+		"username":   user,
+		"credential": pass,
+	}, true
+}
+
 func (d *directory) serveWeb(w http.ResponseWriter, r *http.Request) bool {
+	if r.URL.Path == prefix+"web/v1/ice" {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != "GET" {
+			w.WriteHeader(405)
+			return true
+		}
+		key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || !credential.MatchString(key) {
+			w.WriteHeader(401)
+			return true
+		}
+		now := d.now()
+		if ok, retry := d.webIceRateLimiter().allow(resolvePeerIP(r), now); !ok {
+			writeWebRateLimited(w, retry)
+			return true
+		}
+		d.Lock()
+		room := d.webRooms[key]
+		active := room != nil && now.Before(room.until)
+		overRoomQuota := false
+		if active {
+			if room.iceCount >= maxWebIceRequestsPerRoom {
+				overRoomQuota = true
+			} else {
+				room.iceCount++
+			}
+		}
+		d.Unlock()
+		if !active {
+			w.WriteHeader(404)
+			return true
+		}
+		if overRoomQuota {
+			writeWebRateLimited(w, time.Minute)
+			return true
+		}
+		stunHost := strings.TrimSpace(os.Getenv("PIULINK_PUBLIC_STUN_HOST"))
+		if stunHost == "" {
+			stunHost = "piulink.atipiu.org"
+		}
+		urls := []string{"stun:" + stunHost + ":3478"}
+		for _, extra := range extraStunServers {
+			urls = append(urls, "stun:"+extra)
+		}
+		servers := []map[string]any{{"urls": urls}}
+		if turn := strings.TrimSpace(os.Getenv("PIULINK_WEB_TURN_URL")); turn != "" {
+			if turnEntry, hasTurn := buildWebTurnServer(turn, key, now); hasTurn {
+				servers = append(servers, turnEntry)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]any{"iceServers": servers}); err != nil {
+			log.Printf("encode web/v1/ice response failed: %v", err)
+		}
+		return true
+	}
 	host := r.URL.Path == prefix+"web/v1/host"
 	connect := r.URL.Path == prefix+"web/v1/connect"
 	if !host && !connect && r.URL.Path != prefix+"web" && r.URL.Path != prefix+"web.js" {
@@ -106,7 +214,9 @@ func (d *directory) serveWeb(w http.ResponseWriter, r *http.Request) bool {
 	defer func() {
 		d.Unlock()
 		if result != nil {
-			json.NewEncoder(w).Encode(result)
+			if err := json.NewEncoder(w).Encode(result); err != nil {
+				log.Printf("encode web signal response failed: %v", err)
+			}
 		}
 	}()
 	now := d.now()
@@ -121,14 +231,19 @@ func (d *directory) serveWeb(w http.ResponseWriter, r *http.Request) bool {
 	room := d.webRooms[key]
 	if host && q.Action == "poll" {
 		if room == nil {
+			rawPeer := resolvePeerIP(r)
+			if ok, retry := d.webHostRateLimiterLocked().allow(rawPeer, now); !ok {
+				writeWebRateLimited(w, retry)
+				return true
+			}
 			if len(d.webRooms) >= 256 {
 				w.WriteHeader(503)
 				return true
 			}
-			peer := r.Header.Get("X-PiuLink-Peer")
+			peer := normalizePeerKey(rawPeer)
 			count := 0
 			for _, v := range d.webRooms {
-				if v.peer == peer {
+				if normalizePeerKey(v.peer) == peer {
 					count++
 				}
 			}

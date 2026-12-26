@@ -5,6 +5,8 @@
 mod approval_dialog;
 #[cfg(windows)]
 mod cli;
+#[cfg(windows)]
+mod mcp;
 mod terminal;
 
 use anyhow::{bail, Result};
@@ -137,6 +139,7 @@ struct HostArgs {
     pipe_name: Option<String>,
     data_dir: Option<PathBuf>,
     companion_port: Option<u16>,
+    bind_ip: Option<std::net::IpAddr>,
     loopback: bool,
     silent: bool,
     prelogin_bridge: bool,
@@ -186,6 +189,13 @@ fn parse_args(args: &[String]) -> Result<HostArgs> {
                     bail!("--companion-port requires a value");
                 };
                 parsed.companion_port = Some(val.parse()?);
+            }
+            "--bind" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    bail!("--bind requires an IP address");
+                };
+                parsed.bind_ip = Some(val.parse()?);
             }
             flag @ ("--msi-install-display"
             | "--msi-rollback-display"
@@ -271,23 +281,92 @@ struct SingleInstanceGuard {
 #[cfg(windows)]
 impl SingleInstanceGuard {
     fn acquire(pipe_name: &str) -> Result<Self> {
-        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
-        use windows_sys::Win32::System::Threading::CreateMutexW;
+        use std::ptr::null_mut;
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, GetLastError, LocalFree, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS,
+            HLOCAL,
+        };
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+        use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW};
+
+        const SYNCHRONIZE: u32 = 0x0010_0000;
 
         let sanitized: String = pipe_name
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
-        let mutex_name = format!("Local\\vvyc-host.Instance.{sanitized}");
-        let wide: Vec<u16> = mutex_name.encode_utf16().chain(std::iter::once(0)).collect();
-        let handle = unsafe { CreateMutexW(std::ptr::null(), 1, wide.as_ptr()) };
+        // Use Global\ namespace with restricted DACL so Session 0 service and interactive
+        // desktop sessions enforce cross-session mutual exclusion, falling back to Local\
+        // only when SeCreateGlobalPrivilege is absent and no Global mutex exists.
+        let global_name = format!("Global\\vvyc-host.Instance.{sanitized}");
+        let global_w: Vec<u16> = global_name.encode_utf16().chain(Some(0)).collect();
+        let sddl_w: Vec<u16> = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;IU)"
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+        let sd_ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl_w.as_ptr(),
+                SDDL_REVISION_1 as u32,
+                &mut sd,
+                null_mut(),
+            )
+        } != 0;
+        struct SdGuard(PSECURITY_DESCRIPTOR);
+        impl Drop for SdGuard {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    unsafe { LocalFree(self.0 as HLOCAL) };
+                }
+            }
+        }
+        let _sd_guard = SdGuard(sd);
+        let mut sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: if sd_ok { sd } else { null_mut() },
+            bInheritHandle: 0,
+        };
+
+        let mut active_name = global_name.clone();
+        let mut handle = unsafe {
+            CreateMutexW(
+                if sd_ok { &mut sa } else { std::ptr::null() },
+                1,
+                global_w.as_ptr(),
+            )
+        };
+        if handle.is_null() && unsafe { GetLastError() } == ERROR_ACCESS_DENIED {
+            let existing = unsafe { OpenMutexW(SYNCHRONIZE, 0, global_w.as_ptr()) };
+            if !existing.is_null() {
+                unsafe { CloseHandle(existing) };
+                let msg = format!(
+                    "Another vvyc-host instance is already running for pipe '{pipe_name}' (mutex='{global_name}', current_pid={}).",
+                    std::process::id()
+                );
+                return Err(anyhow::Error::new(AlreadyRunningError(msg)));
+            }
+            active_name = format!("Local\\vvyc-host.Instance.{sanitized}");
+            let local_w: Vec<u16> = active_name.encode_utf16().chain(Some(0)).collect();
+            handle = unsafe { CreateMutexW(std::ptr::null(), 1, local_w.as_ptr()) };
+        }
+
         if handle.is_null() {
-            bail!("Failed to create single-instance mutex '{mutex_name}'.");
+            bail!("Failed to create single-instance mutex '{active_name}'.");
         }
         if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
             unsafe { CloseHandle(handle) };
             let msg = format!(
-                "Another vvyc-host instance is already running for pipe '{pipe_name}' (mutex='{mutex_name}', current_pid={}). If this happened after an upgrade, check for a leftover vvyc-host.exe process holding the lock or run 'vvyc-host.exe --exit'.",
+                "Another vvyc-host instance is already running for pipe '{pipe_name}' (mutex='{active_name}', current_pid={}). If this happened after an upgrade, check for a leftover vvyc-host.exe process holding the lock or run 'vvyc-host.exe --exit'.",
                 std::process::id()
             );
             return Err(anyhow::Error::new(AlreadyRunningError(msg)));
@@ -437,7 +516,7 @@ fn run() -> Result<()> {
             }
         }
         #[cfg(windows)]
-        {
+        if real_host_mode || args.pipe_name.is_some() {
             let file_strs: Vec<String> = args
                 .send_files
                 .iter()
@@ -480,7 +559,7 @@ fn run() -> Result<()> {
         let path = shared_text::path_for(id);
         let text = shared_text::read_shared_text(id)?;
         #[cfg(windows)]
-        {
+        if real_host_mode || args.pipe_name.is_some() {
             let req = WireRequest {
                 version: 1,
                 command: "sendSharedText".to_string(),
@@ -560,10 +639,18 @@ fn run() -> Result<()> {
             COMPANION_PORT
         }
     });
-    let bind_ip: [u8; 4] = if args.loopback {
-        [127, 0, 0, 1]
+    let bind_ip: std::net::IpAddr = if args.loopback {
+        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+    } else if let Some(explicit) = args.bind_ip.or_else(|| {
+        std::env::var("PIULINK_HOST_BIND_IP")
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+    }) {
+        explicit
+    } else if args.pipe_name.is_some() {
+        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
     } else {
-        [0, 0, 0, 0]
+        std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)
     };
     let bind_addr: SocketAddr = (bind_ip, companion_port).into();
     let terminal_history_dir = if real_host_mode {
@@ -734,10 +821,11 @@ fn run() -> Result<()> {
 
     let state = Arc::new(Mutex::new(runtime));
 
+    let mut bg_threads: Vec<std::thread::JoinHandle<()>> = Vec::new();
     if real_host_mode {
         let state_probe = state.clone();
         let host_fp_probe = host_fp_for_bg.clone();
-        std::thread::spawn(move || {
+        bg_threads.push(std::thread::spawn(move || {
             let vdev = vdev_mgr_for_probe.probe();
             let ssh = ssh_for_probe.probe_status();
             let (ts_ready, ts_ip) = HostRuntimeState::probe_tailscale_status();
@@ -754,7 +842,7 @@ fn run() -> Result<()> {
                 rt.cached_tailscale_ip = ts_ip;
                 rt.active_stream_count = active_streams;
             }
-        });
+        }));
     }
 
     let recovery_exit = recovery.clone();
@@ -762,7 +850,7 @@ fn run() -> Result<()> {
     if real_host_mode {
         let stop_approve = stop.clone();
         let auth_approve = shared_authority.clone();
-        std::thread::spawn(move || {
+        bg_threads.push(std::thread::spawn(move || {
             let mut tracker = approval_dialog::ApprovalPromptTracker::new();
             while !stop_approve.load(std::sync::atomic::Ordering::Relaxed) {
                 let pending = auth_approve
@@ -815,16 +903,21 @@ fn run() -> Result<()> {
                 } else {
                     tracker.clear();
                 }
-                std::thread::sleep(std::time::Duration::from_millis(200));
+                for _ in 0..4 {
+                    if stop_approve.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
             }
-        });
+        }));
     }
     if real_host_mode {
         let stop_watch = stop.clone();
         let recovery_watch = recovery;
         let state_watch = state.clone();
         let host_fp_watch = host_fp_for_bg.clone();
-        std::thread::spawn(move || {
+        bg_threads.push(std::thread::spawn(move || {
             let mut watcher = RecoveryWatcherState::default();
 
             let poll_streams = || {
@@ -905,9 +998,14 @@ fn run() -> Result<()> {
                         }
                     }
                 }
-                std::thread::sleep(std::time::Duration::from_millis(1500));
+                for _ in 0..30 {
+                    if stop_watch.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
             }
-        });
+        }));
     }
 
     if !args.silent {
@@ -924,6 +1022,11 @@ fn run() -> Result<()> {
     };
     #[cfg(not(windows))]
     let serve_result: Result<()> = Ok(());
+
+    stop.store(true, std::sync::atomic::Ordering::Release);
+    for handle in bg_threads {
+        let _ = handle.join();
+    }
 
     match &serve_result {
         Ok(()) => append_runtime_diag_log(&runtime_log_dir, "HOST_CLEAN_EXIT reason=pipe_server_stopped"),
@@ -1056,10 +1159,18 @@ fn run_prelogin_bridge(config: &HostConfig, args: &HostArgs) -> Result<()> {
     let admin_port_exit = config.derived_ports().admin;
 
     let companion_port = args.companion_port.unwrap_or(COMPANION_PORT);
-    let bind_ip: [u8; 4] = if args.loopback {
-        [127, 0, 0, 1]
+    let bind_ip: std::net::IpAddr = if args.loopback {
+        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+    } else if let Some(explicit) = args.bind_ip.or_else(|| {
+        std::env::var("PIULINK_HOST_BIND_IP")
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+    }) {
+        explicit
+    } else if args.pipe_name.is_some() {
+        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
     } else {
-        [0, 0, 0, 0]
+        std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)
     };
     let bind_addr: SocketAddr = (bind_ip, companion_port).into();
     let mut companion_ctx = CompanionContext::new(host_fingerprint)
@@ -1190,49 +1301,196 @@ fn run_prelogin_bridge(config: &HostConfig, args: &HostArgs) -> Result<()> {
 }
 
 #[cfg(windows)]
+fn open_parent_process_sync_handle() -> (windows_sys::Win32::Foundation::HANDLE, bool) {
+    use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, HANDLE};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess};
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+
+    #[repr(C)]
+    struct ProcessBasicInformation {
+        exit_status: i32,
+        peb_base_address: *mut std::ffi::c_void,
+        affinity_mask: usize,
+        base_priority: i32,
+        unique_process_id: usize,
+        inherited_from_unique_process_id: usize,
+    }
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(
+            process_handle: HANDLE,
+            process_information_class: u32,
+            process_information: *mut std::ffi::c_void,
+            process_information_length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+    }
+
+    let mut pbi: ProcessBasicInformation = unsafe { std::mem::zeroed() };
+    let status = unsafe {
+        NtQueryInformationProcess(
+            GetCurrentProcess(),
+            0, // ProcessBasicInformation
+            (&mut pbi as *mut ProcessBasicInformation).cast(),
+            std::mem::size_of::<ProcessBasicInformation>() as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    if status != 0 || pbi.inherited_from_unique_process_id == 0 {
+        return (std::ptr::null_mut(), false);
+    }
+    let parent_pid = pbi.inherited_from_unique_process_id as u32;
+    let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, parent_pid) };
+    if handle.is_null() {
+        let err = std::io::Error::last_os_error();
+        let parent_exited = err.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32);
+        return (std::ptr::null_mut(), parent_exited);
+    }
+    (handle, false)
+}
+
+#[cfg(windows)]
 fn wait_for_prelogin_handoff_event() {
-    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-    use windows_sys::Win32::System::Threading::{OpenEventW, WaitForSingleObject, INFINITE};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{
+        OpenEventW, WaitForMultipleObjects, WaitForSingleObject,
+    };
     const SYNCHRONIZE: u32 = 0x0010_0000;
     const WAIT_FAILED: u32 = 0xFFFF_FFFF;
+    const HANDOFF_WAIT_SLICE_MS: u32 = 30 * 60 * 1000;
+    const MAX_UNMONITORED_HANDOFF_WAIT: std::time::Duration =
+        std::time::Duration::from_secs(2 * 60 * 60);
+    const MAX_OVERALL_HANDOFF_WAIT: std::time::Duration =
+        std::time::Duration::from_secs(24 * 60 * 60);
 
     let Ok(event_name) = std::env::var("PIULINK_PRELOGIN_HANDOFF_EVENT") else {
-        loop {
-            std::thread::sleep(std::time::Duration::from_secs(60));
-        }
+        eprintln!("[piulink-host] PIULINK_PRELOGIN_HANDOFF_EVENT is not set; exiting prelogin bridge");
+        return;
     };
     let trimmed = event_name.trim();
     if trimmed.is_empty() {
-        loop {
-            std::thread::sleep(std::time::Duration::from_secs(60));
-        }
+        eprintln!("[piulink-host] PIULINK_PRELOGIN_HANDOFF_EVENT is empty; exiting prelogin bridge");
+        return;
     }
+    let (parent_handle, parent_already_exited) = open_parent_process_sync_handle();
+    if parent_already_exited {
+        eprintln!("[piulink-host] parent process already exited; exiting prelogin bridge");
+        return;
+    }
+
+    let stop_handle: HANDLE = std::env::var("PIULINK_SERVICE_STOP_EVENT")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let w: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
+            unsafe { OpenEventW(SYNCHRONIZE, 0, w.as_ptr()) }
+        })
+        .unwrap_or(std::ptr::null_mut());
+
     let wide: Vec<u16> = trimmed.encode_utf16().chain(std::iter::once(0)).collect();
-    // OpenEventW can fail transiently (event not created yet); retry for a
-    // bounded window before falling back to the wait-forever path below.
     let mut handle = unsafe { OpenEventW(SYNCHRONIZE, 0, wide.as_ptr()) };
     let mut attempts = 0u32;
     while handle.is_null() && attempts < 60 {
+        if !stop_handle.is_null()
+            && unsafe { WaitForSingleObject(stop_handle, 0) } == WAIT_OBJECT_0
+        {
+            unsafe { CloseHandle(stop_handle) };
+            if !parent_handle.is_null() {
+                unsafe { CloseHandle(parent_handle) };
+            }
+            return;
+        }
+        if !parent_handle.is_null()
+            && unsafe { WaitForSingleObject(parent_handle, 0) } == WAIT_OBJECT_0
+        {
+            eprintln!("[piulink-host] parent process exited while waiting for handoff event; exiting prelogin bridge");
+            unsafe { CloseHandle(parent_handle) };
+            if !stop_handle.is_null() {
+                unsafe { CloseHandle(stop_handle) };
+            }
+            return;
+        }
         std::thread::sleep(std::time::Duration::from_secs(1));
         handle = unsafe { OpenEventW(SYNCHRONIZE, 0, wide.as_ptr()) };
         attempts += 1;
     }
     if handle.is_null() {
-        loop {
-            std::thread::sleep(std::time::Duration::from_secs(60));
+        eprintln!("[piulink-host] prelogin handoff event '{trimmed}' unavailable after 60s; exiting");
+        if !stop_handle.is_null() {
+            unsafe { CloseHandle(stop_handle) };
         }
+        if !parent_handle.is_null() {
+            unsafe { CloseHandle(parent_handle) };
+        }
+        return;
     }
+
+    let mut handles: Vec<HANDLE> = Vec::with_capacity(3);
+    handles.push(handle);
+    let stop_idx = if !stop_handle.is_null() {
+        handles.push(stop_handle);
+        Some(handles.len() - 1)
+    } else {
+        None
+    };
+    let parent_idx = if !parent_handle.is_null() {
+        handles.push(parent_handle);
+        Some(handles.len() - 1)
+    } else {
+        None
+    };
+
+    let started = std::time::Instant::now();
+    let deadline = if parent_idx.is_some() {
+        MAX_OVERALL_HANDOFF_WAIT
+    } else {
+        MAX_UNMONITORED_HANDOFF_WAIT
+    };
     loop {
-        let wait = unsafe { WaitForSingleObject(handle, INFINITE) };
-        if wait == WAIT_OBJECT_0 {
-            break;
+        let wait = unsafe {
+            WaitForMultipleObjects(
+                handles.len() as u32,
+                handles.as_ptr(),
+                0,
+                HANDOFF_WAIT_SLICE_MS,
+            )
+        };
+        if wait == WAIT_TIMEOUT {
+            let elapsed = started.elapsed();
+            eprintln!(
+                "[piulink-host] prelogin handoff wait timed out after {}s (deadline={}s, parent_monitored={})",
+                elapsed.as_secs(),
+                deadline.as_secs(),
+                parent_idx.is_some()
+            );
+            if elapsed >= deadline {
+                eprintln!(
+                    "[piulink-host] prelogin handoff wait exceeded overall deadline ({}s); exiting cleanly",
+                    deadline.as_secs()
+                );
+                break;
+            }
+            continue;
         }
         if wait == WAIT_FAILED {
             let err = std::io::Error::last_os_error();
-            eprintln!("[piulink-host] WaitForSingleObject on prelogin handoff event failed: {err}");
-            std::thread::sleep(std::time::Duration::from_secs(1));
+            eprintln!("[piulink-host] WaitForMultipleObjects on prelogin handoff failed: {err}");
             break;
         }
+        let signaled_idx = (wait - WAIT_OBJECT_0) as usize;
+        if parent_idx == Some(signaled_idx) {
+            eprintln!("[piulink-host] parent process exited; exiting prelogin bridge");
+        } else if stop_idx == Some(signaled_idx) {
+            eprintln!("[piulink-host] service stop event signaled; exiting prelogin bridge");
+        }
+        break;
+    }
+    if !parent_handle.is_null() {
+        unsafe { CloseHandle(parent_handle) };
+    }
+    if !stop_handle.is_null() {
+        unsafe { CloseHandle(stop_handle) };
     }
     unsafe { CloseHandle(handle) };
 }
@@ -1252,6 +1510,33 @@ fn enable_per_monitor_v2_dpi_awareness() {
     }
 }
 
+#[cfg(windows)]
+fn attach_parent_console_preserving_stdio() {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_UNKNOWN};
+    use windows_sys::Win32::System::Console::{
+        AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE,
+        STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+
+    let std_ids = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE];
+    let saved: [_; 3] = std_ids.map(|id| {
+        let handle = unsafe { GetStdHandle(id) };
+        let valid = !handle.is_null() && handle != INVALID_HANDLE_VALUE;
+        let redirected = valid && unsafe { GetFileType(handle) } != FILE_TYPE_UNKNOWN;
+        (id, handle, redirected)
+    });
+    if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } != 0 {
+        for (id, handle, redirected) in saved {
+            if redirected {
+                unsafe {
+                    let _ = SetStdHandle(id, handle);
+                }
+            }
+        }
+    }
+}
+
 fn main() -> ExitCode {
     #[cfg(windows)]
     piulink_host_core::product::migrate_windows_product_dirs();
@@ -1260,11 +1545,7 @@ fn main() -> ExitCode {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     if raw_args.first().map(String::as_str) == Some("--cli") {
         #[cfg(windows)]
-        unsafe {
-            windows_sys::Win32::System::Console::AttachConsole(
-                windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS,
-            );
-        }
+        attach_parent_console_preserving_stdio();
         return ExitCode::from(cli::run_cli(&raw_args[1..]));
     }
     #[cfg(windows)]
@@ -1274,8 +1555,12 @@ fn main() -> ExitCode {
         Err(err) => {
             eprintln!("vvyc-host error: {err}");
             if err.downcast_ref::<AlreadyRunningError>().is_some() {
+                if !raw_args.iter().any(|a| a.eq_ignore_ascii_case("--silent")) {
+                    eprintln!("vvyc-host error: {err}");
+                }
                 ExitCode::from(EXIT_ALREADY_RUNNING)
             } else {
+                eprintln!("vvyc-host error: {err}");
                 ExitCode::FAILURE
             }
         }

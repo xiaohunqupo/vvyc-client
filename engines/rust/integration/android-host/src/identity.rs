@@ -11,10 +11,11 @@ use rustls::{DigitallySignedStruct, DistinguishedName, ServerConfig, SignatureSc
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 use x509_parser::parse_x509_certificate;
 
@@ -244,12 +245,15 @@ pub struct HostIdentity {
     pub cert_der: CertificateDer<'static>,
     pub cert_signature: Vec<u8>,
     pub fingerprint: String,
-    pub access_password: String,
     pub signing_key: RsaPrivateKey,
+    id_path: PathBuf,
+    key_pem: String,
+    access_password: RwLock<String>,
     resolver: Arc<SingleCertAndKey>,
     paired_path: PathBuf,
     peers: Mutex<Vec<PairedPeer>>,
     trusted_ders: Arc<RwLock<HashSet<Vec<u8>>>>,
+    password_backoff: Mutex<HashMap<String, (u32, Option<Instant>, Instant)>>,
 }
 
 impl HostIdentity {
@@ -335,20 +339,126 @@ impl HostIdentity {
             cert_der,
             cert_signature,
             fingerprint,
-            access_password: id_file.access_password,
             signing_key,
+            id_path,
+            key_pem: id_file.key_pem,
+            access_password: RwLock::new(id_file.access_password),
             resolver,
             paired_path,
             peers: Mutex::new(peers),
             trusted_ders: Arc::new(RwLock::new(trusted)),
+            password_backoff: Mutex::new(HashMap::new()),
         })
     }
 
-    pub fn verify_access_password(&self, candidate: &str) -> bool {
+    pub fn access_password(&self) -> String {
+        self.access_password
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Generates and persists a fresh 6-digit access password, clearing failed backoff lockouts.
+    pub fn rotate_access_password(&self) -> Result<String> {
+        let prev = self.access_password();
+        let mut next = generate_access_password();
+        for _ in 0..8 {
+            if next != prev {
+                break;
+            }
+            next = generate_access_password();
+        }
+        let updated = IdentityFile {
+            unique_id: self.unique_id.clone(),
+            cert_pem: String::from_utf8_lossy(&self.cert_pem).into_owned(),
+            key_pem: self.key_pem.clone(),
+            access_password: next.clone(),
+        };
+        write_json_atomic(&self.id_path, &updated)?;
+        *self
+            .access_password
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = next.clone();
+        self.password_backoff
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        Ok(next)
+    }
+
+    pub fn verify_access_password(&self, peer_key: &str, candidate: &str) -> bool {
+        const MAX_BACKOFF_ENTRIES: usize = 256;
+        const IDLE_TTL: Duration = Duration::from_secs(600);
+        let expected = self.access_password();
+
+        Self::verify_access_password_inner(
+            &self.password_backoff,
+            &expected,
+            peer_key,
+            candidate,
+            Instant::now(),
+            MAX_BACKOFF_ENTRIES,
+            IDLE_TTL,
+        )
+    }
+
+    fn verify_access_password_inner(
+        backoff_mutex: &Mutex<HashMap<String, (u32, Option<Instant>, Instant)>>,
+        expected_password: &str,
+        peer_key: &str,
+        candidate: &str,
+        now: Instant,
+        max_entries: usize,
+        idle_ttl: Duration,
+    ) -> bool {
         use subtle::ConstantTimeEq;
-        let a = self.access_password.trim().as_bytes();
+
+        let bucket_key = normalize_backoff_peer_key(peer_key);
+        let mut guard = backoff_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, &mut (_, until, last_seen)| {
+            until.is_some_and(|u| u > now)
+                || now.saturating_duration_since(last_seen) < idle_ttl
+        });
+
+        if let Some(&(_, Some(until), _)) = guard.get(&bucket_key) {
+            if now < until {
+                return false;
+            }
+        }
+
+        if !guard.contains_key(&bucket_key) && guard.len() >= max_entries {
+            let evictable_key = guard
+                .iter()
+                .filter(|(_, (_, until, _))| until.map_or(true, |u| u <= now))
+                .min_by_key(|(_, (_, _, last_seen))| *last_seen)
+                .map(|(k, _)| k.clone());
+            if let Some(oldest_unlocked) = evictable_key {
+                guard.remove(&oldest_unlocked);
+            } else {
+                // Every slot holds an active lockout (`until > now`): never evict an active
+                // lockout and fail closed so an attacker cannot bypass backoff via table saturation.
+                return false;
+            }
+        }
+
+        let a = expected_password.trim().as_bytes();
         let b = candidate.trim().as_bytes();
-        !a.is_empty() && a.len() == b.len() && bool::from(a.ct_eq(b))
+        let ok = !a.is_empty() && a.len() == b.len() && bool::from(a.ct_eq(b));
+        if ok {
+            guard.remove(&bucket_key);
+        } else {
+            let entry = guard
+                .entry(bucket_key)
+                .or_insert((0, None, now));
+            entry.0 = entry.0.saturating_add(1);
+            entry.2 = now;
+            if entry.0 >= 5 {
+                let shift = (entry.0 - 5).min(6);
+                let secs = (5u64 << shift).min(300);
+                entry.1 = Some(now + Duration::from_secs(secs));
+            }
+        }
+        ok
     }
 
     /// Builds a rustls `ServerConfig` accepting any valid client certificate so Companion
@@ -531,10 +641,134 @@ fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let tmp = path.with_extension(format!("tmp.{}", Uuid::new_v4()));
     let bytes = serde_json::to_vec_pretty(value)?;
     fs::write(&tmp, &bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
     if let Err(err) = fs::rename(&tmp, path) {
         // On Windows, rename fails if target exists; fall back to direct overwrite.
         let _ = fs::remove_file(&tmp);
-        fs::write(path, &bytes).with_context(|| format!("failed to persist {}: {err}", path.display()))?;
+        fs::write(path, &bytes)
+            .with_context(|| format!("failed to persist {}: {err}", path.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        }
     }
     Ok(())
+}
+
+fn normalize_backoff_peer_key(peer_key: &str) -> String {
+    use std::net::{IpAddr, SocketAddr};
+
+    let trimmed = peer_key.trim();
+    let parsed_ip = trimmed
+        .parse::<SocketAddr>()
+        .map(|sa| sa.ip())
+        .ok()
+        .or_else(|| {
+            let unbracketed = trimmed
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+                .unwrap_or(trimmed);
+            let without_zone = unbracketed
+                .split_once('%')
+                .map(|(ip, _)| ip)
+                .unwrap_or(unbracketed);
+            without_zone.parse::<IpAddr>().ok()
+        });
+
+    match parsed_ip {
+        Some(IpAddr::V4(v4)) => v4.to_string(),
+        Some(IpAddr::V6(v6)) => {
+            if let Some(mapped_v4) = v6.to_ipv4_mapped() {
+                mapped_v4.to_string()
+            } else {
+                let segs = v6.segments();
+                format!(
+                    "v6:{:04x}:{:04x}:{:04x}:{:04x}::/64",
+                    segs[0], segs[1], segs[2], segs[3]
+                )
+            }
+        }
+        None => trimmed.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ipv6_addresses_share_same_slash64_backoff_bucket() {
+        let backoff = Mutex::new(HashMap::new());
+        let now = Instant::now();
+        let ttl = Duration::from_secs(600);
+        for i in 0..5 {
+            let peer = format!("2001:db8:abcd:1234::{:x}", i + 1);
+            assert!(!HostIdentity::verify_access_password_inner(
+                &backoff, "654321", &peer, "000000", now, 16, ttl
+            ));
+        }
+        // A 6th host address inside the same /64 must immediately hit the active lockout even with valid password.
+        assert!(!HostIdentity::verify_access_password_inner(
+            &backoff,
+            "654321",
+            "2001:db8:abcd:1234:ffff:eeee:dddd:cccc%wlan0",
+            "654321",
+            now + Duration::from_secs(1),
+            16,
+            ttl,
+        ));
+    }
+
+    #[test]
+    fn active_lockouts_are_never_evicted_by_peer_spray() {
+        let backoff = Mutex::new(HashMap::new());
+        let t0 = Instant::now();
+        let ttl = Duration::from_secs(600);
+        let max_entries = 4;
+
+        // Lock out victim IP (5 failures -> locked until t0 + 5s).
+        for _ in 0..5 {
+            assert!(!HostIdentity::verify_access_password_inner(
+                &backoff, "654321", "192.168.1.50", "111111", t0, max_entries, ttl
+            ));
+        }
+        // Spray single failures from 10 other IPs at t0 + 1s: unlocked entries rotate,
+        // but 192.168.1.50 must remain locked out.
+        for i in 0..10 {
+            let spray_ip = format!("10.0.0.{}", i + 1);
+            assert!(!HostIdentity::verify_access_password_inner(
+                &backoff,
+                "654321",
+                &spray_ip,
+                "111111",
+                t0 + Duration::from_secs(1),
+                max_entries,
+                ttl,
+            ));
+        }
+        assert!(!HostIdentity::verify_access_password_inner(
+            &backoff,
+            "654321",
+            "192.168.1.50",
+            "654321",
+            t0 + Duration::from_secs(2),
+            max_entries,
+            ttl,
+        ));
+        // Once lockout expires (t0 + 6s), valid password succeeds.
+        assert!(HostIdentity::verify_access_password_inner(
+            &backoff,
+            "654321",
+            "192.168.1.50",
+            "654321",
+            t0 + Duration::from_secs(6),
+            max_entries,
+            ttl,
+        ));
+    }
 }

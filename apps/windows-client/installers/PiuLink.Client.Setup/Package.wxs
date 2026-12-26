@@ -26,11 +26,11 @@
     <CustomAction Id="ConfigureRustStreamFailureRecovery" Directory="System64Folder"
                   ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;sc.exe failure vvyc-host reset= 86400 actions= restart/5000/restart/15000/restart/30000 | Out-Null; sc.exe failureflag vvyc-host 1 | Out-Null&quot;"
                   Execute="deferred" Impersonate="no" Return="ignore" />
-    <CustomAction Id="StopPiuLinkClientBeforeInstall" Directory="System64Folder"
-                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoP -W Hidden -C &quot;sps vvyc-host -Force -EA 0;$d='[INSTALLFOLDER]'.TrimEnd('\')+'\';gps|?{$_.Path -like ($d+'*')}|spps -Force -EA 0&quot;"
+    <CustomAction Id="StopPiuLinkClientBeforeInstall" Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand JAByAGEAdwAgAD0AIABbAEUAbgB2AGkAcgBvAG4AbQBlAG4AdABdADoAOgBDAHUAcgByAGUAbgB0AEQAaQByAGUAYwB0AG8AcgB5AAoAaQBmACAAKAAkAHIAYQB3ACkAIAB7AAoAIAAgACQAZABpAHIAIAA9ACAAWwBJAE8ALgBQAGEAdABoAF0AOgA6AEcAZQB0AEYAdQBsAGwAUABhAHQAaAAoACQAcgBhAHcAKQAuAFQAcgBpAG0ARQBuAGQAKAAnAFwAJwApACAAKwAgACcAXAAnAAoAIAAgACQAbgBhAG0AZQBzACAAPQAgAEAAKAAnAHYAdgB5AGMAJwAsACcAdgB2AHkAYwAtAGMAbABpACcALAAnAHYAdgB5AGMALQBzAHQAcgBlAGEAbQAnACwAJwB2AHYAeQBjAC0AaABvAHMAdAAnACwAJwB2AHYAeQBjAC0AaABvAHMAdAAtAGMAbABpACcALAAnAHYAdgB5AGMALQBzAHQAcgBlAGEAbQAtAGgAbwBzAHQAJwAsACcAdgB2AHkAYwAtAHMAdAByAGUAYQBtAC0AcwBlAHIAdgBpAGMAZQAnACwAJwB2AHYAeQBjAC0AdwBlAGIALQBoAG8AcwB0ACcALAAnAHYAdgB5AGMALQBkAGkAcgBlAGMAdAAnACkACgAgACAARwBlAHQALQBQAHIAbwBjAGUAcwBzACAALQBOAGEAbQBlACAAJABuAGEAbQBlAHMAIAAtAEUAcgByAG8AcgBBAGMAdABpAG8AbgAgAFMAaQBsAGUAbgB0AGwAeQBDAG8AbgB0AGkAbgB1AGUAIAB8ACAAVwBoAGUAcgBlAC0ATwBiAGoAZQBjAHQAIAB7ACAAJABfAC4AUABhAHQAaAAgAC0AYQBuAGQAIAAkAF8ALgBQAGEAdABoAC4AUwB0AGEAcgB0AHMAVwBpAHQAaAAoACQAZABpAHIALAAgAFsAUwB0AHIAaQBuAGcAQwBvAG0AcABhAHIAaQBzAG8AbgBdADoAOgBPAHIAZABpAG4AYQBsAEkAZwBuAG8AcgBlAEMAYQBzAGUAKQAgAH0AIAB8ACAAUwB0AG8AcAAtAFAAcgBvAGMAZQBzAHMAIAAtAEYAbwByAGMAZQAgAC0ARQByAHIAbwByAEEAYwB0AGkAbwBuACAAUwBpAGwAZQBuAHQAbAB5AEMAbwBuAHQAaQBuAHUAZQAKACAAIABmAG8AcgAgACgAJABpACAAPQAgADAAOwAgACQAaQAgAC0AbAB0ACAAMQA1ADsAIAAkAGkAKwArACkAIAB7AAoAIAAgACAAIABpAGYAIAAoAC0AbgBvAHQAIAAoAEcAZQB0AC0AUAByAG8AYwBlAHMAcwAgAC0ATgBhAG0AZQAgACQAbgBhAG0AZQBzACAALQBFAHIAcgBvAHIAQQBjAHQAaQBvAG4AIABTAGkAbABlAG4AdABsAHkAQwBvAG4AdABpAG4AdQBlACAAfAAgAFcAaABlAHIAZQAtAE8AYgBqAGUAYwB0ACAAewAgACQAXwAuAFAAYQB0AGgAIAAtAGEAbgBkACAAJABfAC4AUABhAHQAaAAuAFMAdABhAHIAdABzAFcAaQB0AGgAKAAkAGQAaQByACwAIABbAFMAdAByAGkAbgBnAEMAbwBtAHAAYQByAGkAcwBvAG4AXQA6ADoATwByAGQAaQBuAGEAbABJAGcAbgBvAHIAZQBDAGEAcwBlACkAIAB9ACkAKQAgAHsAIABiAHIAZQBhAGsAIAB9AAoAIAAgACAAIABTAHQAYQByAHQALQBTAGwAZQBlAHAAIAAtAE0AaQBsAGwAaQBzAGUAYwBvAG4AZABzACAAMgAwADAACgAgACAAfQAKAH0ACgA="
                   Execute="deferred" Impersonate="no" Return="ignore" />
-    <CustomAction Id="StopPiuLinkClientOnUninstall" Directory="System64Folder"
-                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoP -W Hidden -C &quot;sps vvyc-host -Force -EA 0;$d='[INSTALLFOLDER]'.TrimEnd('\')+'\';gps|?{$_.Path -like ($d+'*')}|spps -Force -EA 0&quot;"
+    <CustomAction Id="StopPiuLinkClientOnUninstall" Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand JAByAGEAdwAgAD0AIABbAEUAbgB2AGkAcgBvAG4AbQBlAG4AdABdADoAOgBDAHUAcgByAGUAbgB0AEQAaQByAGUAYwB0AG8AcgB5AAoAaQBmACAAKAAkAHIAYQB3ACkAIAB7AAoAIAAgACQAZABpAHIAIAA9ACAAWwBJAE8ALgBQAGEAdABoAF0AOgA6AEcAZQB0AEYAdQBsAGwAUABhAHQAaAAoACQAcgBhAHcAKQAuAFQAcgBpAG0ARQBuAGQAKAAnAFwAJwApACAAKwAgACcAXAAnAAoAIAAgACQAbgBhAG0AZQBzACAAPQAgAEAAKAAnAHYAdgB5AGMAJwAsACcAdgB2AHkAYwAtAGMAbABpACcALAAnAHYAdgB5AGMALQBzAHQAcgBlAGEAbQAnACwAJwB2AHYAeQBjAC0AaABvAHMAdAAnACwAJwB2AHYAeQBjAC0AaABvAHMAdAAtAGMAbABpACcALAAnAHYAdgB5AGMALQBzAHQAcgBlAGEAbQAtAGgAbwBzAHQAJwAsACcAdgB2AHkAYwAtAHMAdAByAGUAYQBtAC0AcwBlAHIAdgBpAGMAZQAnACwAJwB2AHYAeQBjAC0AdwBlAGIALQBoAG8AcwB0ACcALAAnAHYAdgB5AGMALQBkAGkAcgBlAGMAdAAnACkACgAgACAARwBlAHQALQBQAHIAbwBjAGUAcwBzACAALQBOAGEAbQBlACAAJABuAGEAbQBlAHMAIAAtAEUAcgByAG8AcgBBAGMAdABpAG8AbgAgAFMAaQBsAGUAbgB0AGwAeQBDAG8AbgB0AGkAbgB1AGUAIAB8ACAAVwBoAGUAcgBlAC0ATwBiAGoAZQBjAHQAIAB7ACAAJABfAC4AUABhAHQAaAAgAC0AYQBuAGQAIAAkAF8ALgBQAGEAdABoAC4AUwB0AGEAcgB0AHMAVwBpAHQAaAAoACQAZABpAHIALAAgAFsAUwB0AHIAaQBuAGcAQwBvAG0AcABhAHIAaQBzAG8AbgBdADoAOgBPAHIAZABpAG4AYQBsAEkAZwBuAG8AcgBlAEMAYQBzAGUAKQAgAH0AIAB8ACAAUwB0AG8AcAAtAFAAcgBvAGMAZQBzAHMAIAAtAEYAbwByAGMAZQAgAC0ARQByAHIAbwByAEEAYwB0AGkAbwBuACAAUwBpAGwAZQBuAHQAbAB5AEMAbwBuAHQAaQBuAHUAZQAKACAAIABmAG8AcgAgACgAJABpACAAPQAgADAAOwAgACQAaQAgAC0AbAB0ACAAMQA1ADsAIAAkAGkAKwArACkAIAB7AAoAIAAgACAAIABpAGYAIAAoAC0AbgBvAHQAIAAoAEcAZQB0AC0AUAByAG8AYwBlAHMAcwAgAC0ATgBhAG0AZQAgACQAbgBhAG0AZQBzACAALQBFAHIAcgBvAHIAQQBjAHQAaQBvAG4AIABTAGkAbABlAG4AdABsAHkAQwBvAG4AdABpAG4AdQBlACAAfAAgAFcAaABlAHIAZQAtAE8AYgBqAGUAYwB0ACAAewAgACQAXwAuAFAAYQB0AGgAIAAtAGEAbgBkACAAJABfAC4AUABhAHQAaAAuAFMAdABhAHIAdABzAFcAaQB0AGgAKAAkAGQAaQByACwAIABbAFMAdAByAGkAbgBnAEMAbwBtAHAAYQByAGkAcwBvAG4AXQA6ADoATwByAGQAaQBuAGEAbABJAGcAbgBvAHIAZQBDAGEAcwBlACkAIAB9ACkAKQAgAHsAIABiAHIAZQBhAGsAIAB9AAoAIAAgACAAIABTAHQAYQByAHQALQBTAGwAZQBlAHAAIAAtAE0AaQBsAGwAaQBzAGUAYwBvAG4AZABzACAAMgAwADAACgAgACAAfQAKAH0ACgA="
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="CleanupPiuLinkClientMachineStartupOnUninstall" Directory="System64Folder"
                   ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;foreach($rk in 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'){ foreach($n in 'vvyc','vvyc Client','VVRemote','VVRemote Client'){ Remove-ItemProperty -LiteralPath $rk -Name $n -ErrorAction SilentlyContinue } }&quot;"
@@ -64,11 +64,11 @@
                   ExeCommand="&quot;[System64Folder]pnputil.exe&quot; /remove-device &quot;ROOT\DISPLAY\PIULINK&quot;"
                   Execute="commit" Impersonate="no" Return="ignore" />
     <InstallExecuteSequence>
+      <Custom Action="SecureClientInstallFolder" After="CreateFolders" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
       <Custom Action="StopPiuLinkClientBeforeInstall" Before="InstallFiles" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
-      <Custom Action="SecureClientInstallFolder" After="InstallFiles" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
-      <Custom Action="GrantInteractiveRustStreamControl" After="SecureClientInstallFolder" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Custom Action="GrantInteractiveRustStreamControl" After="InstallFiles" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
       <Custom Action="ConfigureRustStreamFailureRecovery" After="GrantInteractiveRustStreamControl" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
-      <Custom Action="RollbackBundledVirtualDisplay" After="SecureClientInstallFolder" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Custom Action="RollbackBundledVirtualDisplay" After="InstallFiles" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
       <Custom Action="InstallBundledVirtualDisplay" After="RollbackBundledVirtualDisplay" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
       <Custom Action="CommitBundledVirtualDisplay" After="InstallBundledVirtualDisplay" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
       <Custom Action="StopPiuLinkClientOnUninstall" Before="RemoveFiles" Condition="Installed AND REMOVE=&quot;ALL&quot;" />
@@ -88,36 +88,62 @@
                            Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
           </Component>
           <Component Id="NativeClientFileTransferFirewall" Guid="2B8D4F01-6C35-4E29-A072-3D9B1F5C8E24">
-            <firewall:FirewallException Id="NativeClientFileTransferTcp" Name="VV远程 native file transfer"
-                Program="[INSTALLFOLDER]vvyc.exe" Port="58012-58013" Protocol="tcp" Profile="all" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="NativeClientWakeUdp" Name="VV远程 client discovery"
-                Program="[INSTALLFOLDER]vvyc.exe" Protocol="udp" Profile="all" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="NativeStreamPlayerUdp" Name="VV远程 stream player"
-                Program="[INSTALLFOLDER]vvyc-stream.exe" Protocol="udp" Profile="all" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="NativeClientFileTransferTcpPrivate" Name="VV远程 native file transfer"
+                Program="[INSTALLFOLDER]vvyc.exe" Port="58012-58013" Protocol="tcp" Profile="private" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="NativeClientFileTransferTcpDomain" Name="VV远程 native file transfer"
+                Program="[INSTALLFOLDER]vvyc.exe" Port="58012-58013" Protocol="tcp" Profile="domain" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="NativeClientWakeUdpPrivate" Name="VV远程 client discovery"
+                Program="[INSTALLFOLDER]vvyc.exe" Protocol="udp" Profile="private" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="NativeClientWakeUdpDomain" Name="VV远程 client discovery"
+                Program="[INSTALLFOLDER]vvyc.exe" Protocol="udp" Profile="domain" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="NativeStreamPlayerUdpPrivate" Name="VV远程 stream player"
+                Program="[INSTALLFOLDER]vvyc-stream.exe" Protocol="udp" Profile="private" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="NativeStreamPlayerUdpDomain" Name="VV远程 stream player"
+                Program="[INSTALLFOLDER]vvyc-stream.exe" Protocol="udp" Profile="domain" Scope="any" IgnoreFailure="yes" />
             <RegistryValue Root="HKLM" Key="Software\vvyc\Client"
                            Name="NativeFileTransferFirewall" Type="integer" Value="1" KeyPath="yes" />
           </Component>
           <Component Id="BundledHostFirewall" Guid="7C1E4A90-2B58-4D31-9F06-8A3C5E7B1D24">
-            <firewall:FirewallException Id="BundledHostCompanionTcp" Name="VV远程 display discovery"
-                Program="[INSTALLFOLDER]vvyc-host.exe" Port="58011" Protocol="tcp" Profile="all" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledHostFileTcp" Name="VV远程 host file transfer"
-                Program="[INSTALLFOLDER]vvyc-host.exe" Port="58012" Protocol="tcp" Profile="all" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledStreamHostTls" Name="VV远程 stream pairing TLS"
-                Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="58984" Protocol="tcp" Profile="all" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledStreamHostHttp" Name="VV远程 stream discovery"
-                Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="58989" Protocol="tcp" Profile="all" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledStreamHostRtsp" Name="VV远程 stream session"
-                Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="59010" Protocol="tcp" Profile="all" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledStreamHostVideo" Name="VV远程 video"
-                Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="58998" Protocol="udp" Profile="all" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledStreamHostControl" Name="VV远程 stream control"
-                Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="58999" Protocol="udp" Profile="all" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledStreamHostAudio" Name="VV远程 audio"
-                Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="59000" Protocol="udp" Profile="all" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledWebHostUdp" Name="VV远程 browser direct access"
-                Program="[INSTALLFOLDER]vvyc-web-host.exe" Port="62620-62635" Protocol="udp" Profile="all" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledDirectUdp" Name="VV远程 direct P2P tunnel"
-                Program="[INSTALLFOLDER]vvyc-direct.exe" Protocol="udp" Profile="all" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledHostCompanionTcpPrivate" Name="VV远程 display discovery"
+                Program="[INSTALLFOLDER]vvyc-host.exe" Port="58011" Protocol="tcp" Profile="private" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledHostCompanionTcpDomain" Name="VV远程 display discovery"
+                Program="[INSTALLFOLDER]vvyc-host.exe" Port="58011" Protocol="tcp" Profile="domain" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledHostFileTcpPrivate" Name="VV远程 host file transfer"
+                Program="[INSTALLFOLDER]vvyc-host.exe" Port="58012" Protocol="tcp" Profile="private" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledHostFileTcpDomain" Name="VV远程 host file transfer"
+                Program="[INSTALLFOLDER]vvyc-host.exe" Port="58012" Protocol="tcp" Profile="domain" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledStreamHostTlsPrivate" Name="VV远程 stream pairing TLS"
+                Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="58984" Protocol="tcp" Profile="private" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledStreamHostTlsDomain" Name="VV远程 stream pairing TLS"
+                Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="58984" Protocol="tcp" Profile="domain" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledStreamHostHttpPrivate" Name="VV远程 stream discovery"
+                Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="58989" Protocol="tcp" Profile="private" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledStreamHostHttpDomain" Name="VV远程 stream discovery"
+                Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="58989" Protocol="tcp" Profile="domain" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledStreamHostRtspPrivate" Name="VV远程 stream session"
+                Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="59010" Protocol="tcp" Profile="private" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledStreamHostRtspDomain" Name="VV远程 stream session"
+                Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="59010" Protocol="tcp" Profile="domain" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledStreamHostVideoPrivate" Name="VV远程 video"
+                Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="58998" Protocol="udp" Profile="private" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledStreamHostVideoDomain" Name="VV远程 video"
+                Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="58998" Protocol="udp" Profile="domain" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledStreamHostControlPrivate" Name="VV远程 stream control"
+                Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="58999" Protocol="udp" Profile="private" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledStreamHostControlDomain" Name="VV远程 stream control"
+                Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="58999" Protocol="udp" Profile="domain" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledStreamHostAudioPrivate" Name="VV远程 audio"
+                Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="59000" Protocol="udp" Profile="private" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledStreamHostAudioDomain" Name="VV远程 audio"
+                Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="59000" Protocol="udp" Profile="domain" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledWebHostUdpPrivate" Name="VV远程 browser direct access"
+                Program="[INSTALLFOLDER]vvyc-web-host.exe" Port="62620-62635" Protocol="udp" Profile="private" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledWebHostUdpDomain" Name="VV远程 browser direct access"
+                Program="[INSTALLFOLDER]vvyc-web-host.exe" Port="62620-62635" Protocol="udp" Profile="domain" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledDirectUdpPrivate" Name="VV远程 direct P2P tunnel"
+                Program="[INSTALLFOLDER]vvyc-direct.exe" Protocol="udp" Profile="private" Scope="any" IgnoreFailure="yes" />
+            <firewall:FirewallException Id="BundledDirectUdpDomain" Name="VV远程 direct P2P tunnel"
+                Program="[INSTALLFOLDER]vvyc-direct.exe" Protocol="udp" Profile="domain" Scope="any" IgnoreFailure="yes" />
             <RegistryValue Root="HKLM" Key="Software\vvyc\Client"
                            Name="BundledHostFirewall" Type="integer" Value="1" KeyPath="yes" />
           </Component>

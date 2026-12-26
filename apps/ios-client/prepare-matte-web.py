@@ -8,21 +8,39 @@ CANONICAL = Path("piulink-android/app/src/main/assets/matte_ui/index.html")
 RESOURCE = "PiuLinkMatte.html"
 
 
+def replace_once(text: str, old: str, new: str, label: str = "") -> str:
+    hits = text.count(old)
+    if hits != 1:
+        desc = f" ({label})" if label else ""
+        raise ValueError(f"Expected 1 occurrence for Matte Web patch{desc}, found {hits}: {old[:80]!r}")
+    return text.replace(old, new, 1)
+
+
+def replace_required(text: str, old: str, new: str, label: str = "") -> str:
+    hits = text.count(old)
+    if hits < 1:
+        desc = f" ({label})" if label else ""
+        raise ValueError(f"Missing expected anchor for Matte Web patch{desc}: {old[:80]!r}")
+    return text.replace(old, new)
+
+
 def apply_glass_preview(html: str) -> str:
     # Keep Android's multi-device home cards, route tags, and pairing/action subtitles
     # intact; only adapt discovery, settings, input guards, and app-search focus for iOS.
     topbar = '          <div class="p-topbar-actions">\n'
-    html = html.replace(topbar, topbar + '''            <button class="p-top-new p-lan-discover" type="button" aria-label="局域网发现" onclick="startIOSDiscovery()">
+    html = replace_once(html, topbar, topbar + '''            <button class="p-top-new p-lan-discover" type="button" aria-label="局域网发现" onclick="startIOSDiscovery()">
               局域网
             </button>
-''', 1)
+''', "topbar lan-discover button")
 
     new_connection_start = html.index("  if (state.modal === 'new_conn') {")
     new_connection_end = html.index("  if (state.modal === 'discovering') {", new_connection_start)
     new_connection = html[new_connection_start:new_connection_end]
-    new_connection = new_connection.replace(
+    new_connection = replace_once(
+        new_connection,
         "openModal('discovering'); if(native()) native().refreshDiscovery();",
-        "startIOSDiscovery()"
+        "startIOSDiscovery()",
+        "new_conn discovery trigger",
     )
     html = html[:new_connection_start] + new_connection + html[new_connection_end:]
 
@@ -56,15 +74,15 @@ def apply_glass_preview(html: str) -> str:
   }
 
 ''' + html[discovery_end:]
-    html = html.replace("function selectAndConnect(uuid) {", """function choosePreviewDevice(uuid) {
+    html = replace_once(html, "function selectAndConnect(uuid) {", """function choosePreviewDevice(uuid) {
   state.selectedUuid = uuid;
   if (native()) native().selectHost(uuid);
   closeModal();
   renderHome();
 }
 
-function selectAndConnect(uuid) {""")
-    html = html.replace("function openModal(kind) {", '''const iosDiscovery = {scanning: false, fromNew: false, timer: null};
+function selectAndConnect(uuid) {""", "selectAndConnect")
+    html = replace_once(html, "function openModal(kind) {", '''const iosDiscovery = {scanning: false, fromNew: false, timer: null};
 
 function startIOSDiscovery() {
   if (state.connectingUuid || (iosDiscovery.scanning && state.modal === 'discovering')) return;
@@ -80,11 +98,14 @@ function startIOSDiscovery() {
   }, 8000);
 }
 
-function openModal(kind) {''', 1)
+function openModal(kind) {''', "openModal")
     # Extend client defaults for settings wired to native iOS playback & appearance.
-    html = html.replace(
+    html = replace_once(
+        html,
         "    defaultPort: 48989,\n",
         """    defaultPort: 48989,
+    settingsScope: '__global__',
+    hasHostOverrides: false,
     maxFps: 120,
     colorRange: 'auto',
     audioChannel: '2.0',
@@ -117,11 +138,12 @@ function openModal(kind) {''', 1)
     reducedMotion: false,
     theme: 'light',
 """,
-        1,
+        "settings defaults",
     )
     # Match V6.6 mobile home bottom status strip (16_mobile_home_pcview_v3.jpg):
     # "✓ 本机自查正常 (VideoToolbox 硬解) · 上传日志反馈"
-    html = html.replace(
+    html = replace_once(
+        html,
         """      <div class="p-mobile-feedback-row">
         <button class="p-btn p-secondary p-feedback-pill pl-interactive" type="button" onclick="if(native()) native().openLogs();">${ico('upload', 15)}<span>上传日志反馈</span></button>
       </div>""",
@@ -132,10 +154,11 @@ function openModal(kind) {''', 1)
           <button type="button" onclick="if(native()) native().openLogs();"><span>上传日志反馈</span></button>
         </div>
       </div>""",
-        1,
+        "home feedback strip",
     )
     # 1-tap direct entry into flat Matte settings (zero double-jump to native settings!).
-    html = html.replace(
+    html = replace_once(
+        html,
         """function openSettings() {
   if (native() && typeof native().openFullSettings === 'function') {
     native().openFullSettings();
@@ -153,29 +176,33 @@ function openModal(kind) {''', 1)
   state.customPortDraftValue = String(state.settings.customPort > 0 ? state.settings.customPort : (state.settings.defaultPort || 48989));
   openModal('settings');
 }""",
-        1,
+        "openSettings",
     )
-    html = html.replace(
+    html = replace_once(
+        html,
         "state.toastTimer = setTimeout(() => { el.style.display = 'none'; }, 2800);",
         "state.toastTimer = setTimeout(() => { el.style.display = 'none'; }, 2200);",
-        1,
+        "toastTimer duration",
     )
 
-    html = html.replace(
+    html = replace_required(
+        html,
         'id="access-pwd-input" type="${p.showPwd ? \'text\' : \'password\'}"',
         'id="access-pwd-input" type="${p.showPwd ? \'text\' : \'password\'}" maxlength="2048"',
+        "access-pwd-input",
     )
     form_start = html.index("function submitNewConn()")
     form_end = html.index("function openAppsModal(", form_start)
-    form = html[form_start:form_end].replace("  closeModal();\n  if (native()) native().addManual(val);", """  if (val.length > 2048) {
+    form = replace_once(html[form_start:form_end], "  closeModal();\n  if (native()) native().addManual(val);", """  if (val.length > 2048) {
     state.addressError = '地址或邀请链接过长';
     renderModal();
     return;
   }
-  if (native()) native().addManual(val);""")
+  if (native()) native().addManual(val);""", "submitNewConn")
     html = html[:form_start] + form + html[form_end:]
-    html = html.replace('id="new-conn-input" class="p-field"',
-        'id="new-conn-input" class="p-field" inputmode="url" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="2048"')
+    html = replace_once(html, 'id="new-conn-input" class="p-field"',
+        'id="new-conn-input" class="p-field" inputmode="url" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="2048"',
+        "new-conn-input")
 
     # Replace the Matte settings modals with the upgraded iOS/iPadOS grouped layout,
     # consistent 48989 default port labeling, and full client/office/gamepad controls.
@@ -223,6 +250,15 @@ function openModal(kind) {''', 1)
         </div>
         <button type="button" class="p-ios-check-link" onclick="openModal('ios_self_check')">自查 ${ico('chevronRight', 14)}</button>
       </div>
+      ${state.devices && state.devices.length ? `
+      <div class="p-ios-status-card" style="margin-top:-4px;" role="region" aria-label="设置生效范围">
+        <span style="font-size:12px;font-weight:600;white-space:nowrap;">生效主机</span>
+        <select aria-label="设置生效主机范围" style="flex:1;min-width:0;background:transparent;border:0;color:inherit;font-size:12.5px;font-weight:600;outline:none;text-align:right;" onchange="setIosSettingsScope(this.value)">
+          <option value="__global__" ${(!s.settingsScope || s.settingsScope === '__global__') ? 'selected' : ''}>全局默认（所有电脑）</option>
+          ${state.devices.map(dev => `<option value="${esc(dev.uuid)}" ${(s.settingsScope && dev.uuid && String(s.settingsScope).toLowerCase() === String(dev.uuid).toLowerCase()) ? 'selected' : ''}>${esc(dev.remark || dev.name || dev.uuid)}（独立配置）</option>`).join('')}
+        </select>
+        ${(s.settingsScope && s.settingsScope !== '__global__' && s.hasHostOverrides) ? `<button type="button" class="p-ios-check-link" onclick="resetIosHostScopePrefs()">重置</button>` : ''}
+      </div>` : ''}
       <div class="p-flat-tabs" role="tablist" aria-label="设置分类">
         ${[['video','画面'],['input','操控'],['audio','音频'],['connect','连接']].map(([k, lbl]) =>
           `<button type="button" role="tab" aria-selected="${activeTab===k}" class="p-flat-tab${activeTab===k?' is-active':''}" onclick="state.iosSettingsTab='${k}'; renderModal();">${lbl}</button>`
@@ -747,6 +783,26 @@ function applyIosCustomResolution() {
   setPref('list_resolution', value);
   renderModal();
 }
+function setIosSettingsScope(scope) {
+  const next = scope || '__global__';
+  state.settings.settingsScope = next;
+  if (native() && typeof native().setSettingsScope === 'function') {
+    native().setSettingsScope(next);
+    return;
+  }
+  loadSettingsFromNative();
+  renderModal();
+}
+function resetIosHostScopePrefs() {
+  const cur = state.settings.settingsScope;
+  if (!cur || cur === '__global__') return;
+  if (native() && typeof native().resetHostPrefs === 'function') {
+    native().resetHostPrefs(cur);
+    return;
+  }
+  loadSettingsFromNative();
+  renderModal();
+}
 function setIosFps(val) {
   if (val === '__custom__') {
     const row = document.getElementById('ios-custom-fps-row');
@@ -1006,7 +1062,8 @@ document.addEventListener('keydown', (e) => {
         "  setPref('matte_theme', next);\n"
         "}\n\n"
     ) + html[theme_end:]
-    html = html.replace(
+    html = replace_once(
+        html,
         "function setPref(key, val) {\n"
         "  if (native()) native().setPref(key, String(val));\n"
         "  loadSettingsFromNative();\n"
@@ -1017,28 +1074,32 @@ document.addEventListener('keydown', (e) => {
         "  if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.piulink) return;\n"
         "  loadSettingsFromNative();\n"
         "  renderModal();\n"
-        "}"
+        "}",
+        "setPref",
     )
-    html = html.replace(
+    html = replace_once(
+        html,
         "  const entry = state.appsCache[primary.uuid];\n"
         "  const now = Date.now();\n"
         "  if (entry && (entry.inFlight || (now - entry.fetchedAt < 45000))) return;",
         "  if (state.modal === 'apps' && state.apps.uuid === primary.uuid && state.apps.loading) return;\n"
         "  const entry = state.appsCache[primary.uuid];\n"
         "  const now = Date.now();\n"
-        "  if (entry && (entry.inFlight || (now - entry.fetchedAt < 45000))) return;"
+        "  if (entry && (entry.inFlight || (now - entry.fetchedAt < 45000))) return;",
+        "appsCache preload",
     )
-    html = html.replace("function openAppsModal(uuid) {", """let matteAppsSequence = 0;
+    html = replace_once(html, "function openAppsModal(uuid) {", """let matteAppsSequence = 0;
 function openAppsModal(uuid) {
-  const request = window.plBridgeInstance + '-' + ++matteAppsSequence;""")
-    html = html.replace("search: '', uuid };",
-                        "search: '', uuid, request };\n  state.appsCache[uuid] = { items: cachedItems, fetchedAt: cached ? cached.fetchedAt : 0, inFlight: true };")
-    html = html.replace("if (native() && native().loadApps) native().loadApps(uuid);",
-                        "if (native() && native().loadApps) native().loadApps(uuid, request);")
-    html = html.replace("if (res.uuid && res.uuid !== state.apps.uuid) return;",
-                        "if (res.uuid !== state.apps.uuid || (state.apps.request && res.request && res.request !== state.apps.request)) return;")
-    html = html.replace("function triggerScanQr() {\n  closeModal();", "function triggerScanQr() {")
-    html = html.replace(
+  const request = window.plBridgeInstance + '-' + ++matteAppsSequence;""", "openAppsModal")
+    html = replace_once(html, "search: '', uuid };",
+                        "search: '', uuid, request };\n  state.appsCache[uuid] = { items: cachedItems, fetchedAt: cached ? cached.fetchedAt : 0, inFlight: true };", "state.apps init")
+    html = replace_once(html, "if (native() && native().loadApps) native().loadApps(uuid);",
+                        "if (native() && native().loadApps) native().loadApps(uuid, request);", "loadApps call")
+    html = replace_once(html, "if (res.uuid && res.uuid !== state.apps.uuid) return;",
+                        "if (res.uuid !== state.apps.uuid || (state.apps.request && res.request && res.request !== state.apps.request)) return;", "apps response match")
+    html = replace_once(html, "function triggerScanQr() {\n  closeModal();", "function triggerScanQr() {", "triggerScanQr")
+    html = replace_once(
+        html,
         "  else if (act === 'open-remark') {\n"
         "    const dev = state.devices.find(x => x.uuid === uuid);\n"
         "    state.remarkInput = dev && dev.remark ? dev.remark : '';\n"
@@ -1049,9 +1110,11 @@ function openAppsModal(uuid) {
         "    const dev = state.devices.find(x => x.uuid && x.uuid.toLowerCase() === uuid.toLowerCase());\n"
         "    state.remarkInput = dev && dev.remark ? dev.remark : '';\n"
         "    openModal('edit_remark');\n"
-        "  }"
+        "  }",
+        "open-remark",
     )
-    html = html.replace(
+    html = replace_once(
+        html,
         "function saveRemark() {\n"
         "  const el = document.getElementById('remark-input');\n"
         "  const val = el ? el.value : '';\n"
@@ -1069,9 +1132,11 @@ function openAppsModal(uuid) {
         "  renderHome();\n"
         "  openModal('device_actions');\n"
         "  showToast('备注已更新');\n"
-        "}"
+        "}",
+        "saveRemark",
     )
-    html = html.replace(
+    html = replace_once(
+        html,
         "function updateMatteAppResults() {\n"
         "  const results = document.getElementById('matte-app-results');\n"
         "  if (results) results.innerHTML = matteAppResults();\n"
@@ -1086,11 +1151,14 @@ function openAppsModal(uuid) {
         "  const results = document.getElementById('matte-app-results');\n"
         "  if (results) results.innerHTML = matteAppResults();\n"
         "  else if (state.modal === 'apps') renderModal();\n"
-        "}"
+        "}",
+        "updateMatteAppResults",
     )
-    html = html.replace(
-        "      if (state.modal === 'discovering') renderModal();",
-        "      if (state.modal === 'discovering' || state.modal === 'device_actions') renderModal();"
+    html = replace_once(
+        html,
+        "      if (state.modal === 'discovering' || state.modal === 'device_actions' || state.modal === 'auto_unlock_hosts') renderModal();",
+        "      if (state.modal === 'discovering' || state.modal === 'device_actions' || state.modal === 'auto_unlock_hosts') renderModal();",
+        "discovering rerender",
     )
     preview_style = """
 #piulink-app .p-top-new { width: 40px; padding: 0; justify-content: center; }
@@ -1810,7 +1878,7 @@ function openAppsModal(uuid) {
   }
 }
 """
-    return html.replace("</style>", preview_style + "</style>", 1)
+    return replace_once(html, "</style>", preview_style + "</style>", "preview style")
 
 
 
@@ -1842,32 +1910,33 @@ def add_matte_resource(repo: Path, checkout: Path, app_store: bool = False) -> N
     anchor = "function native()"
     if html.count(anchor) != 1:
         raise ValueError("Could not identify the Matte bridge anchor")
-    html = html.replace(anchor, helper + "\n" + anchor)
-    html = html.replace('          <button class="p-list-item" type="button" onclick="modalAction(${iosMatteArg(d.uuid)}, \'apps\')">', '          <button class="p-list-item" type="button" data-act="open-apps"')
+    html = replace_once(html, anchor, helper + "\n" + anchor, "iosMatteArg helper")
+    if 'onclick="modalAction(${iosMatteArg(d.uuid)}, \'apps\')"' in html:
+        html = html.replace('          <button class="p-list-item" type="button" onclick="modalAction(${iosMatteArg(d.uuid)}, \'apps\')">', '          <button class="p-list-item" type="button" data-act="open-apps"')
     # Android now uses data-act delegation cleanly without inline handler interpolation;
     # keep helper guard for any inline string interpolation if reintroduced later.
     pattern = r"'\${esc\((.*?)\)}'"
     html, _ = re.subn(pattern, rf"${{iosMatteArg(\1)}}", html)
     # Compact icon buttons need their own labels for VoiceOver and keyboard navigation.
     if 'class="p-top-new" type="button"' in html and 'class="p-top-new" type="button" aria-label=' not in html:
-        html = html.replace('class="p-top-new" type="button"', 'class="p-top-new" aria-label="新连接" type="button"')
-    html = html.replace('class="p-icon-button" type="button" onclick="closeModal()"',
-                        'class="p-icon-button" aria-label="关闭" type="button" onclick="closeModal()"')
-    html = html.replace('class="p-icon-button" type="button" onclick="openModal(\'device_actions\')"',
-                        'class="p-icon-button" aria-label="返回" type="button" onclick="openModal(\'device_actions\')"')
+        html = replace_once(html, 'class="p-top-new" type="button"', 'class="p-top-new" aria-label="新连接" type="button"', "p-top-new aria-label")
+    html = replace_required(html, 'class="p-icon-button" type="button" onclick="closeModal()"',
+                        'class="p-icon-button" aria-label="关闭" type="button" onclick="closeModal()"', "closeModal aria-label")
+    html = replace_required(html, 'class="p-icon-button" type="button" onclick="openModal(\'device_actions\')"',
+                        'class="p-icon-button" aria-label="返回" type="button" onclick="openModal(\'device_actions\')"', "device_actions back aria-label")
     (checkout / "Limelight" / RESOURCE).write_text(html, encoding="utf-8")
     project = checkout / "Moonlight.xcodeproj" / "project.pbxproj"
     content = project.read_text()
     if RESOURCE in content:
         return
-    content = content.replace("/* Begin PBXBuildFile section */", """/* Begin PBXBuildFile section */
-        504C4D415454450000000001 /* PiuLinkMatte.html in Resources */ = {isa = PBXBuildFile; fileRef = 504C4D415454450000000002 /* PiuLinkMatte.html */; };""")
-    content = content.replace("/* Begin PBXFileReference section */", """/* Begin PBXFileReference section */
-        504C4D415454450000000002 /* PiuLinkMatte.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = Limelight/PiuLinkMatte.html; sourceTree = SOURCE_ROOT; };""")
+    content = replace_once(content, "/* Begin PBXBuildFile section */", """/* Begin PBXBuildFile section */
+        504C4D415454450000000001 /* PiuLinkMatte.html in Resources */ = {isa = PBXBuildFile; fileRef = 504C4D415454450000000002 /* PiuLinkMatte.html */; };""", "PBXBuildFile")
+    content = replace_once(content, "/* Begin PBXFileReference section */", """/* Begin PBXFileReference section */
+        504C4D415454450000000002 /* PiuLinkMatte.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = Limelight/PiuLinkMatte.html; sourceTree = SOURCE_ROOT; };""", "PBXFileReference")
     resource_anchor = "FB290E7919B37D81004C83CF /* iPad.storyboard in Resources */,"
     if content.count(resource_anchor) != 1:
         raise ValueError("Could not identify the iOS resources phase")
-    content = content.replace(resource_anchor, resource_anchor + "\n\t\t\t\t504C4D415454450000000001 /* PiuLinkMatte.html in Resources */,")
+    content = replace_once(content, resource_anchor, resource_anchor + "\n\t\t\t\t504C4D415454450000000001 /* PiuLinkMatte.html in Resources */,", "iPad.storyboard resource anchor")
     project.write_text(content)
 
 

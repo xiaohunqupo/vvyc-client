@@ -1,11 +1,14 @@
-use super::{client_area, state::State};
+use super::{
+    client_area,
+    state::{BorderlessWindowState, State},
+};
 use crate::{
     chrome::{self, Button, Chrome},
     compact::CompactWindow,
 };
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
-    Foundation::{HWND, RECT},
+    Foundation::{GetLastError, SetLastError, HWND, RECT},
     Graphics::Gdi::{
         GetMonitorInfoW, InvalidateRect, MonitorFromRect, MonitorFromWindow, HMONITOR, MONITORINFO,
         MONITOR_DEFAULTTONEAREST,
@@ -13,19 +16,39 @@ use windows_sys::Win32::{
     UI::{
         HiDpi::{GetDpiForSystem, GetDpiForWindow},
         WindowsAndMessaging::{
-            GetWindowPlacement, KillTimer, SetTimer, SetWindowLongPtrW, SetWindowPlacement,
-            SetWindowPos, SystemParametersInfoW, GWL_STYLE, SPI_GETWORKAREA, SWP_FRAMECHANGED,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WINDOWPLACEMENT, WS_CLIPCHILDREN,
-            WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+            GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, KillTimer, SetTimer,
+            SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, SystemParametersInfoW, GWL_STYLE,
+            SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SWP_NOZORDER, WINDOWPLACEMENT, WS_CAPTION, WS_CLIPCHILDREN, WS_MAXIMIZEBOX,
+            WS_OVERLAPPEDWINDOW, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
         },
     },
 };
+
+/// Computes the Win32 style for windowed borderless mode by removing native
+/// caption/thick-frame chrome while preserving visibility and child clipping.
+pub(super) fn borderless_window_style(current_style: u32) -> u32 {
+    (current_style & !(WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX)) | WS_POPUP | WS_CLIPCHILDREN
+}
+
+/// Computes the restored normal windowed Win32 style when leaving windowed
+/// borderless mode, falling back to `WS_OVERLAPPEDWINDOW` if the saved style
+/// lacked a standard frame.
+pub(super) fn restore_windowed_style(saved_style: u32) -> u32 {
+    let visible = saved_style & WS_VISIBLE;
+    let base = if saved_style & (WS_CAPTION | WS_THICKFRAME) == (WS_CAPTION | WS_THICKFRAME) {
+        saved_style
+    } else {
+        WS_OVERLAPPEDWINDOW | visible
+    };
+    (base & !WS_POPUP) | WS_CLIPCHILDREN
+}
 
 impl State {
     pub(super) unsafe fn viewport(&self, window: HWND) -> RECT {
         let area = client_area(window);
         self.chrome.borrow().as_ref().map_or(area, |chrome| {
-            chrome.viewport(area, self.windowed.get().is_some())
+            chrome.viewport(area, self.is_frameless())
         })
     }
 
@@ -39,12 +62,18 @@ impl State {
     }
 
     pub(super) unsafe fn video_bounds(&self, window: HWND) -> Option<RECT> {
+        self.video_bounds_pair(window).map(|(visible, _)| visible)
+    }
+
+    /// Reads `self.picture` once and returns a consistent `(visible, zoomed)`
+    /// pair so coordinate mapping never mixes two frames across a resize.
+    pub(super) unsafe fn video_bounds_pair(&self, window: HWND) -> Option<(RECT, RECT)> {
         let viewport = self.viewport(window);
-        self.picture
-            .lock()
-            .ok()?
-            .as_ref()
-            .map(|frame| letterbox(viewport, frame.width as i32, frame.height as i32))
+        let zoom = self.zoom_percent.get();
+        let zoomed = self.picture.lock().ok()?.as_ref().map(|frame| {
+            zoomed_video_rect(viewport, frame.width as i32, frame.height as i32, zoom)
+        })?;
+        Some((visible_video_rect(viewport, zoomed), zoomed))
     }
 
     pub(super) unsafe fn toggle_compact(&self, window: HWND) {
@@ -70,6 +99,7 @@ impl State {
         if was_fullscreen {
             self.toggle_fullscreen(window);
         }
+        self.restore_borderless_window(window, false);
         let Some(previous) = CompactWindow::save(window, was_fullscreen) else {
             self.pointer_lock_suspended.set(pointer_was_suspended);
             if was_fullscreen {
@@ -117,12 +147,113 @@ impl State {
         }
     }
 
+    pub(super) unsafe fn toggle_borderless_window(&self, window: HWND) {
+        if self.restore_borderless_window(window, true) {
+            return;
+        }
+        if self.windowed.get().is_some() {
+            self.toggle_fullscreen(window);
+        }
+        self.restore_compact(window);
+        self.release(window);
+        let mut rect = RECT::default();
+        if GetWindowRect(window, &mut rect) == 0 {
+            return;
+        }
+        let previous_style = GetWindowLongPtrW(window, GWL_STYLE) as u32;
+        let next_style = borderless_window_style(previous_style);
+        self.borderless_window
+            .set(Some(BorderlessWindowState { previous_style }));
+        self.show_toolbar.set(false);
+        SetLastError(0);
+        let prev = SetWindowLongPtrW(window, GWL_STYLE, next_style as isize);
+        if prev == 0 && GetLastError() != 0 {
+            self.borderless_window.set(None);
+            return;
+        }
+        if SetWindowPos(
+            window,
+            null_mut(),
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        ) == 0
+        {
+            SetWindowLongPtrW(window, GWL_STYLE, previous_style as isize);
+            self.borderless_window.set(None);
+            return;
+        }
+        Chrome::set_fullscreen(window, true);
+        crate::stream_bar::push_hot_apply_toast("无边框窗口 · 已开启（移至顶部居中呼出控制栏）");
+        self.schedule_auto_fit(window, true);
+        InvalidateRect(window, null(), 0);
+    }
+
+    pub(super) unsafe fn restore_borderless_window(
+        &self,
+        window: HWND,
+        notify_toast: bool,
+    ) -> bool {
+        let Some(saved) = self.borderless_window.take() else {
+            return false;
+        };
+        let mut rect = RECT::default();
+        let has_rect = GetWindowRect(window, &mut rect) != 0;
+        let restored_style = restore_windowed_style(saved.previous_style);
+        self.show_toolbar.set(false);
+        SetLastError(0);
+        let prev = SetWindowLongPtrW(window, GWL_STYLE, restored_style as isize);
+        if prev == 0 && GetLastError() != 0 {
+            self.borderless_window.set(Some(saved));
+            return false;
+        }
+        let pos_ok = if has_rect {
+            SetWindowPos(
+                window,
+                null_mut(),
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            ) != 0
+        } else {
+            SetWindowPos(
+                window,
+                null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            ) != 0
+        };
+        if !pos_ok {
+            SetWindowLongPtrW(
+                window,
+                GWL_STYLE,
+                borderless_window_style(saved.previous_style) as isize,
+            );
+            self.borderless_window.set(Some(saved));
+            return false;
+        }
+        Chrome::set_fullscreen(window, false);
+        if notify_toast {
+            crate::stream_bar::push_hot_apply_toast("无边框窗口 · 已关闭");
+        }
+        self.schedule_auto_fit(window, true);
+        InvalidateRect(window, null(), 0);
+        true
+    }
+
     pub(super) unsafe fn toggle_fullscreen(&self, window: HWND) {
         self.restore_compact(window);
+        let previous_borderless = self.borderless_window.take();
         self.release(window);
         self.show_toolbar.set(false);
         let entered_fullscreen = if let Some(placement) = self.windowed.take() {
-            Chrome::set_fullscreen(window, false);
             SetWindowLongPtrW(
                 window,
                 GWL_STYLE,
@@ -138,6 +269,7 @@ impl State {
                 0,
                 SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED,
             );
+            Chrome::set_fullscreen(window, false);
             false
         } else {
             let mut placement = WINDOWPLACEMENT {
@@ -145,6 +277,7 @@ impl State {
                 ..Default::default()
             };
             if GetWindowPlacement(window, &mut placement) == 0 {
+                self.borderless_window.set(previous_borderless);
                 return;
             }
             let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
@@ -153,10 +286,10 @@ impl State {
                 ..Default::default()
             };
             if GetMonitorInfoW(monitor, &mut info) == 0 {
+                self.borderless_window.set(previous_borderless);
                 return;
             }
             self.windowed.set(Some(placement));
-            Chrome::set_fullscreen(window, true);
             SetWindowLongPtrW(
                 window,
                 GWL_STYLE,
@@ -172,6 +305,7 @@ impl State {
                 rect.bottom - rect.top,
                 SWP_NOZORDER | SWP_FRAMECHANGED,
             );
+            Chrome::set_fullscreen(window, true);
             true
         };
         if entered_fullscreen {
@@ -361,6 +495,65 @@ fn initial_size_for_work_area(
     )
 }
 
+pub(super) fn normalize_zoom_percent(percent: u16) -> u16 {
+    match percent {
+        125 | 150 | 200 => percent,
+        _ => 100,
+    }
+}
+
+pub(super) fn zoomed_video_rect(area: RECT, width: i32, height: i32, zoom_percent: u16) -> RECT {
+    let base = letterbox(area, width, height);
+    let zoom = normalize_zoom_percent(zoom_percent);
+    if zoom == 100 {
+        return base;
+    }
+    let base_w = (base.right - base.left).max(1) as i64;
+    let base_h = (base.bottom - base.top).max(1) as i64;
+    let zoomed_w = ((base_w * i64::from(zoom) + 50) / 100).max(1) as i32;
+    let zoomed_h = ((base_h * i64::from(zoom) + 50) / 100).max(1) as i32;
+    let center_x = (area.left + area.right) / 2;
+    let center_y = (area.top + area.bottom) / 2;
+    let left = center_x - zoomed_w / 2;
+    let top = center_y - zoomed_h / 2;
+    RECT {
+        left,
+        top,
+        right: left + zoomed_w,
+        bottom: top + zoomed_h,
+    }
+}
+
+pub(super) fn visible_video_rect(viewport: RECT, zoomed: RECT) -> RECT {
+    let left = zoomed.left.max(viewport.left);
+    let top = zoomed.top.max(viewport.top);
+    let right = zoomed.right.min(viewport.right).max(left);
+    let bottom = zoomed.bottom.min(viewport.bottom).max(top);
+    RECT {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
+pub(super) fn map_pointer_to_video(
+    (x, y): (i32, i32),
+    visible: RECT,
+    zoomed: RECT,
+) -> Option<(i32, i32, i32, i32)> {
+    let zoomed_w = zoomed.right - zoomed.left;
+    let zoomed_h = zoomed.bottom - zoomed.top;
+    if zoomed_w <= 0 || zoomed_h <= 0 {
+        return None;
+    }
+    if x >= visible.left && x < visible.right && y >= visible.top && y < visible.bottom {
+        Some((x - zoomed.left, y - zoomed.top, zoomed_w, zoomed_h))
+    } else {
+        None
+    }
+}
+
 pub(super) fn letterbox(area: RECT, width: i32, height: i32) -> RECT {
     let wide = (area.right - area.left).max(1);
     let tall = (area.bottom - area.top).max(1);
@@ -438,5 +631,62 @@ mod layout_tests {
             (win.left, win.top, win.right, win.bottom),
             (1920, 0, 4480, 1440)
         );
+    }
+
+    #[test]
+    fn borderless_window_style_strips_frame_and_restores_cleanly() {
+        let normal = WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN;
+        let borderless = borderless_window_style(normal);
+        assert_eq!(borderless & WS_CAPTION, 0);
+        assert_eq!(borderless & WS_THICKFRAME, 0);
+        assert_eq!(borderless & WS_MAXIMIZEBOX, 0);
+        assert_ne!(borderless & WS_POPUP, 0);
+        assert_ne!(borderless & WS_VISIBLE, 0);
+        assert_ne!(borderless & WS_CLIPCHILDREN, 0);
+
+        let restored = restore_windowed_style(normal);
+        assert_eq!(restored & WS_POPUP, 0);
+        assert_eq!(restored & WS_CAPTION, WS_CAPTION);
+        assert_eq!(restored & WS_THICKFRAME, WS_THICKFRAME);
+        assert_ne!(restored & WS_VISIBLE, 0);
+        assert_ne!(restored & WS_CLIPCHILDREN, 0);
+
+        // Fallback when saved style already lacked a standard frame
+        let fallback = restore_windowed_style(WS_POPUP | WS_VISIBLE);
+        assert_eq!(fallback & WS_POPUP, 0);
+        assert_eq!(fallback & WS_OVERLAPPEDWINDOW, WS_OVERLAPPEDWINDOW);
+    }
+
+    #[test]
+    fn viewport_zoom_scales_preserving_aspect_and_maps_pointer_accurately() {
+        let viewport = RECT {
+            left: 0,
+            top: 44,
+            right: 1920,
+            bottom: 1124,
+        };
+        assert_eq!(normalize_zoom_percent(100), 100);
+        assert_eq!(normalize_zoom_percent(125), 125);
+        assert_eq!(normalize_zoom_percent(150), 150);
+        assert_eq!(normalize_zoom_percent(200), 200);
+        assert_eq!(normalize_zoom_percent(999), 100);
+
+        let z100 = zoomed_video_rect(viewport, 1920, 1080, 100);
+        assert_eq!((z100.left, z100.top, z100.right, z100.bottom), (0, 44, 1920, 1124));
+
+        let z200 = zoomed_video_rect(viewport, 1920, 1080, 200);
+        assert_eq!((z200.right - z200.left, z200.bottom - z200.top), (3840, 2160));
+        let vis = visible_video_rect(viewport, z200);
+        // Visible surface never intrudes into title bar (top == 44) or beyond viewport.
+        assert_eq!((vis.left, vis.top, vis.right, vis.bottom), (0, 44, 1920, 1124));
+
+        // Clicking exact center of viewport maps to exact center of remote video (0.5, 0.5).
+        let center = map_pointer_to_video((960, 584), vis, z200).unwrap();
+        assert_eq!(center, (1920, 1080, 3840, 2160));
+        // Clicking top-left of visible viewport at 200% zoom maps to (0.25, 0.25) of remote frame.
+        let tl = map_pointer_to_video((0, 44), vis, z200).unwrap();
+        assert_eq!(tl, (960, 540, 3840, 2160));
+        // Clicking inside the title bar (y < 44) is rejected.
+        assert_eq!(map_pointer_to_video((500, 20), vis, z200), None);
     }
 }

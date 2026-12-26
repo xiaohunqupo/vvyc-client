@@ -367,6 +367,7 @@ pub(super) enum UiEvent {
     },
     SshPublicKey(Result<String, String>),
     LogsLoaded(Result<String, String>),
+    QosProbeFinished(String),
     DiagnosticsPreviewReady(String, Result<String, String>),
     DiagnosticsUploaded(Result<String, String>),
     SkillExported(Result<Option<String>, String>),
@@ -383,7 +384,7 @@ pub(super) enum UiEvent {
     HostCodecModesLoaded {
         device_key: String,
         codec_modes: Option<u32>,
-        gamepad_modes: Vec<&'static str>,
+        gamepad_modes: Option<Vec<&'static str>>,
         displays: Option<Vec<Display>>,
         host_name: Option<String>,
     },

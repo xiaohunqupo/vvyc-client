@@ -68,51 +68,89 @@ pub(super) fn render_script_wiring() -> String {
       document.getElementById('host-detail-panel').style.display = 'none';
     }});
     document.getElementById('btn-refresh-sessions').addEventListener('click', refreshSessions);
+    const SESSION_CTRL_STATE = new Map();
+    const getSessionCtrlState = (sid) => {{
+      if (!sid) return {{ mute: false, viewOnly: false }};
+      let st = SESSION_CTRL_STATE.get(sid);
+      if (!st) {{
+        st = {{ mute: false, viewOnly: false }};
+        SESSION_CTRL_STATE.set(sid, st);
+      }}
+      return st;
+    }};
+    const applySessionCtrlUi = (sid) => {{
+      const st = getSessionCtrlState(sid);
+      const muteBtn = document.getElementById('btn-ctrl-mute');
+      const voBtn = document.getElementById('btn-ctrl-view-only');
+      if (muteBtn) muteBtn.classList.toggle('p-primary', !!st.mute);
+      if (voBtn) voBtn.classList.toggle('p-primary', !!st.viewOnly);
+    }};
     const ctrlSel = document.getElementById('ctrl-session-select');
     if (ctrlSel) {{
       ctrlSel.addEventListener('change', () => {{
-        const muteBtn = document.getElementById('btn-ctrl-mute');
-        const voBtn = document.getElementById('btn-ctrl-view-only');
-        if (muteBtn) muteBtn.classList.remove('p-primary');
-        if (voBtn) voBtn.classList.remove('p-primary');
+        const sid = activeControlSessionId();
+        LAST_CTRL_SESSION_ID = sid;
+        CTRL_BITRATE_DIRTY = false;
+        applySessionCtrlUi(sid);
+        syncInStreamControlsFromSession(activeControlSession(), true);
+      }});
+    }}
+    const ctrlBrSel = document.getElementById('ctrl-bitrate-select');
+    if (ctrlBrSel) {{
+      ctrlBrSel.addEventListener('change', () => {{
+        CTRL_BITRATE_DIRTY = true;
       }});
     }}
     document.getElementById('ctrl-privacy-screen').addEventListener('change', async (e) => {{
       const enabled = !!e.target.checked;
+      const targetSid = activeControlSessionId();
       const ok = await sendStreamControl(
         {{ command: 'setPrivacyScreen', enabled }},
         enabled
           ? (CURRENT_LANG.startsWith('zh') ? '已开启隐私屏' : 'Privacy screen enabled')
-          : (CURRENT_LANG.startsWith('zh') ? '已关闭隐私屏' : 'Privacy screen disabled')
+          : (CURRENT_LANG.startsWith('zh') ? '已关闭隐私屏' : 'Privacy screen disabled'),
+        targetSid
       );
       if (!ok) {{
         e.target.checked = !enabled;
         return;
       }}
-      const prefPs = document.getElementById('pref-privacy-screen');
-      if (prefPs) prefPs.checked = enabled;
+      const sess = ACTIVE_SESSIONS.find(s => s.sessionId === targetSid);
+      if (sess) sess.privacyScreen = enabled;
     }});
     document.getElementById('ctrl-lock-disconnect').addEventListener('change', async (e) => {{
       const enabled = !!e.target.checked;
+      const targetSid = activeControlSessionId();
       const ok = await sendStreamControl(
         {{ command: 'setLockOnDisconnect', enabled }},
         enabled
           ? (CURRENT_LANG.startsWith('zh') ? '已启用断开后锁定主机' : 'Lock host on disconnect enabled')
-          : (CURRENT_LANG.startsWith('zh') ? '已关闭断开后锁定主机' : 'Lock host on disconnect disabled')
+          : (CURRENT_LANG.startsWith('zh') ? '已关闭断开后锁定主机' : 'Lock host on disconnect disabled'),
+        targetSid
       );
       if (!ok) {{
         e.target.checked = !enabled;
         return;
       }}
-      const prefLd = document.getElementById('pref-lock-on-disconnect');
-      if (prefLd) prefLd.checked = enabled;
+      const sess = ACTIVE_SESSIONS.find(s => s.sessionId === targetSid);
+      if (sess) sess.lockOnDisconnect = enabled;
     }});
     document.getElementById('btn-ctrl-bitrate').addEventListener('click', async () => {{
+      const targetSid = activeControlSessionId();
       const kbps = Number(document.getElementById('ctrl-bitrate-select').value) || 20000;
-      await sendStreamControl(
+      const ok = await sendStreamControl(
         {{ command: 'setBitrateKbps', value: kbps }},
-        (CURRENT_LANG.startsWith('zh') ? '已调整码率至 ' : 'Bitrate set to ') + kbps + ' kbps'
+        (CURRENT_LANG.startsWith('zh') ? '已调整码率至 ' : 'Bitrate set to ') + kbps + ' kbps',
+        targetSid
       );
+      if (ok) {{
+        CTRL_BITRATE_DIRTY = false;
+        const sess = ACTIVE_SESSIONS.find(s => s.sessionId === targetSid);
+        if (sess) {{
+          sess.bitrateKbps = kbps;
+          sess.hasBitrateOverride = true;
+        }}
+      }}
     }});
     document.getElementById('btn-ctrl-mute').addEventListener('click', async (e) => {{
       const btn = e.currentTarget;
@@ -122,8 +160,12 @@ pub(super) fn render_script_wiring() -> String {
         CURRENT_LANG.startsWith('zh') ? '已切换静音状态' : 'Toggled mute',
         targetSid
       );
-      if (ok && targetSid && activeControlSessionId() === targetSid) {{
-        btn.classList.toggle('p-primary');
+      if (ok && targetSid) {{
+        const st = getSessionCtrlState(targetSid);
+        st.mute = !st.mute;
+        if (activeControlSessionId() === targetSid) {{
+          btn.classList.toggle('p-primary', st.mute);
+        }}
       }}
     }});
     document.getElementById('btn-ctrl-view-only').addEventListener('click', async (e) => {{
@@ -134,8 +176,12 @@ pub(super) fn render_script_wiring() -> String {
         CURRENT_LANG.startsWith('zh') ? '已切换仅观看模式' : 'Toggled view-only mode',
         targetSid
       );
-      if (ok && targetSid && activeControlSessionId() === targetSid) {{
-        btn.classList.toggle('p-primary');
+      if (ok && targetSid) {{
+        const st = getSessionCtrlState(targetSid);
+        st.viewOnly = !st.viewOnly;
+        if (activeControlSessionId() === targetSid) {{
+          btn.classList.toggle('p-primary', st.viewOnly);
+        }}
       }}
     }});
     document.getElementById('btn-ctrl-stats').addEventListener('click', () => {{
@@ -403,13 +449,6 @@ pub(super) fn render_script_wiring() -> String {
     const resPresetEl = document.getElementById('pref-res-preset');
     const prefWEl = document.getElementById('pref-width');
     const prefHEl = document.getElementById('pref-height');
-    const syncResPreset = () => {{
-      if (!resPresetEl || !prefWEl || !prefHEl) return;
-      if (resPresetEl.value === 'match_client') return;
-      const val = `${{Number(prefWEl.value)}}x${{Number(prefHEl.value)}}`;
-      const matched = Array.from(resPresetEl.options).some(o => o.value === val);
-      resPresetEl.value = matched ? val : 'custom';
-    }};
     if (resPresetEl) {{
       resPresetEl.addEventListener('change', () => {{
         if (resPresetEl.value === 'match_client') {{
@@ -463,9 +502,43 @@ pub(super) fn render_script_wiring() -> String {
           payload.width = w;
           payload.height = h;
         }}
-        await api('prefs/save', payload);
+        const saved = await api('prefs/save', payload);
         syncResPreset();
-        toast('Stream preferences saved');
+        const sync = saved && saved.liveBitrateSync ? saved.liveBitrateSync : null;
+        const appliedCount = sync && Array.isArray(sync.appliedSessionIds) ? sync.appliedSessionIds.length : 0;
+        const skippedCount = sync && Array.isArray(sync.skippedOverriddenSessionIds) ? sync.skippedOverriddenSessionIds.length : 0;
+        if (saved && saved.ipcDeferred) {{
+          const note = saved.ipcNote ? ` (${{saved.ipcNote}})` : '';
+          toast(
+            isZh
+              ? `全局偏好已保存，部分会话码率热更新失败${{note}}`
+              : `Global preferences saved; live bitrate update failed for some sessions${{note}}`,
+            true
+          );
+        }} else if (appliedCount > 0 && skippedCount > 0) {{
+          toast(
+            isZh
+              ? `全局偏好已保存，已同步 ${{appliedCount}} 个会话，跳过 ${{skippedCount}} 个主机独立码率会话`
+              : `Preferences saved; synced ${{appliedCount}} session(s), skipped ${{skippedCount}} host-overridden session(s)`
+          );
+        }} else if (appliedCount > 0) {{
+          toast(
+            isZh
+              ? `全局偏好已保存，已实时应用到 ${{appliedCount}} 个运行中会话`
+              : `Preferences saved and applied to ${{appliedCount}} active session(s)`
+          );
+        }} else if (skippedCount > 0) {{
+          toast(
+            isZh
+              ? `全局偏好已保存（${{skippedCount}} 个运行中会话保留主机独立码率）`
+              : `Global preferences saved (${{skippedCount}} active session(s) kept per-host bitrate)`
+          );
+        }} else {{
+          toast(isZh ? '串流偏好已保存' : 'Stream preferences saved');
+        }}
+        if (ACTIVE_SESSIONS.length > 0) {{
+          refreshSessions().catch(() => {{}});
+        }}
       }} catch (e) {{ toast(e.message, true); }}
     }});
     document.getElementById('btn-diag-refresh').addEventListener('click', refreshDiagnostics);
@@ -928,7 +1001,7 @@ pub(super) fn render_script_wiring() -> String {
           `</div>`
         );
       }}
-      for (const item of (state.announcements || []).slice(0, 3)) {{
+      for (const item of (state.announcements || []).slice(0, 1)) {{
         const id = escHtml(item.id);
         parts.push(
           `<div class="p-announcement-card" role="note">` +
@@ -949,11 +1022,17 @@ pub(super) fn render_script_wiring() -> String {
       stack.style.display = 'flex';
       stack.querySelectorAll('[data-dismiss-ann]').forEach((btn) => {{
         btn.addEventListener('click', async () => {{
-          const id = btn.getAttribute('data-dismiss-ann');
+          const clickedId = btn.getAttribute('data-dismiss-ann');
+          const ids = Array.from(new Set([
+            ...(state.announcements || []).map((a) => a && a.id).filter(Boolean),
+            ...(clickedId ? [clickedId] : []),
+          ]));
           btn.disabled = true;
           try {{
-            await api('notices/dismiss', {{ id }});
-            state.announcements = state.announcements.filter((a) => a.id !== id);
+            for (const id of ids) {{
+              await api('notices/dismiss', {{ id }});
+            }}
+            state.announcements = [];
             render();
           }} catch (e) {{
             btn.disabled = false;

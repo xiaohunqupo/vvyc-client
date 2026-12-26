@@ -7,15 +7,18 @@ use piulink_linux_player::{
     bridge::{is_retryable_error, is_retryable_termination, LinuxPlatformBridge},
     config::{parse_cli_args, CliAction, PlayerConfig},
     ffmpeg::{probe_ffmpeg, DecodedFrame},
-    ipc::{IpcBridge, IpcCommand, TelemetryMessage},
+    ipc::{DisplayTabInfo, IpcBridge, IpcCommand, TelemetryMessage},
     keymap::{
-        encode_moonlight_key, PlayerHotkey, BUTTON_ACTION_PRESS, BUTTON_LEFT, KEY_ACTION_DOWN,
-        KEY_ACTION_UP, KEY_PREFIX, MODIFIER_ALT, MODIFIER_CTRL, MODIFIER_META, MODIFIER_SHIFT,
+        encode_moonlight_key, PlayerHotkey, BUTTON_ACTION_PRESS, BUTTON_ACTION_RELEASE,
+        BUTTON_LEFT, KEY_ACTION_DOWN, KEY_ACTION_UP, KEY_PREFIX, MODIFIER_ALT, MODIFIER_CTRL,
+        MODIFIER_META, MODIFIER_SHIFT,
     },
     x11::{probe_x11, WindowEvent, X11Window},
     yuv::{
-        draw_floating_bar_overlay, draw_stats_banner, draw_toast_pill, hit_test_floating_bar,
-        is_in_floating_bar_hot_zone, scale_bgrx_nearest, FloatingBarAction,
+        docked_top_bar_height, draw_multi_display_bar_overlay, draw_stats_banner_with_top_offset,
+        draw_toast_pill, hit_test_multi_display_bar, is_in_multi_display_bar_hot_zone,
+        normalize_pointer_to_zoomed_viewport, scale_bgrx_bilinear_with_top_bar_and_zoom,
+        FloatingBarAction, ViewportZoom,
     },
 };
 use serde::Serialize;
@@ -78,7 +81,9 @@ fn print_help() {
            F11 / Ctrl+Alt+Shift+F     Toggle fullscreen\n\
            Ctrl+Alt+Shift+Q           Quit stream\n\
            Ctrl+Alt+Shift+S           Toggle stats HUD overlay\n\
-           Ctrl+Alt+Shift+Z           Toggle relative mouse capture"
+           Ctrl+Alt+Shift+Z           Toggle relative mouse capture\n\
+           Ctrl+Alt+Shift+= / - / 0   Viewport zoom in / out / reset 100%\n\
+           Ctrl+Alt+Shift+1..9        Switch remote display 1..9"
     );
 }
 
@@ -149,7 +154,7 @@ fn build_start_params(cfg: &PlayerConfig) -> StartParams {
         ri_aes_key: cfg.ri_key,
         ri_key_id: cfg.ri_key_id,
         video_capabilities: 0x01, // direct submit
-        color_space: 1,           // Rec.709
+        color_space: if cfg.hdr { 2 } else { 1 }, // Rec.2020 when HDR, else Rec.709
         color_range: i32::from(!cfg.hdr && cfg.color_range.trim().eq_ignore_ascii_case("full")),
     }
 }
@@ -220,6 +225,58 @@ fn idle_sleep_us(mode: FramePacingMode, fps: u16) -> u64 {
         FramePacingMode::LowestLatency => (frame_us / 8).clamp(250, 1_000),
         FramePacingMode::Balanced => (frame_us / 4).clamp(500, 2_000),
         FramePacingMode::SmoothestVideo => (frame_us / 2).clamp(1_000, 4_000),
+    }
+}
+
+const PENDING_DISPLAY_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingDisplaySwitch {
+    target_index: i32,
+    request_id: Option<String>,
+    started_at: Instant,
+}
+
+impl PendingDisplaySwitch {
+    fn new(target_index: i32, started_at: Instant) -> Self {
+        Self {
+            target_index,
+            request_id: None,
+            started_at,
+        }
+    }
+
+    fn is_timed_out(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.started_at) >= PENDING_DISPLAY_TIMEOUT
+    }
+
+    fn matches_error(
+        &self,
+        err_display_index: Option<i32>,
+        err_request_id: Option<&str>,
+    ) -> bool {
+        if err_display_index.is_none() && err_request_id.is_none() {
+            return false;
+        }
+        if let Some(err_req) = err_request_id {
+            if self.request_id.as_deref() != Some(err_req) {
+                return false;
+            }
+        }
+        if let Some(err_idx) = err_display_index {
+            if err_idx != self.target_index {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+fn format_zoom_toast(zoom: ViewportZoom) -> String {
+    if zoom.is_zoomed() {
+        format!("ZOOM: {} (CTRL+ALT+SHIFT+0 TO RESET)", zoom.label())
+    } else {
+        "ZOOM: 100% (RESET)".to_string()
     }
 }
 
@@ -309,11 +366,19 @@ fn run_session(cfg: PlayerConfig) -> ExitCode {
         piulink_client_app::HudMode::Off
     };
     let mut last_hud_log = Instant::now() - Duration::from_secs(2);
-    let linux_hud_log_path = std::env::var_os("HOME")
+    let linux_hud_log_path: Option<std::path::PathBuf> = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
         .map(|h| std::path::PathBuf::from(h).join(".local/share/piulink/logs/stream-hud.jsonl"))
-        .unwrap_or_else(|| std::path::PathBuf::from("/tmp/piulink-stream-hud.jsonl"));
+        .or_else(|| {
+            std::env::var_os("XDG_RUNTIME_DIR")
+                .filter(|d| !d.is_empty())
+                .map(|d| std::path::PathBuf::from(d).join("piulink/stream-hud.jsonl"))
+        });
     let mut view_only = false;
+    let mut viewport_zoom = ViewportZoom::default();
     let mut scaled_buf: Vec<u8> = Vec::new();
+    let mut last_frame: Option<DecodedFrame> = None;
+    let mut redraw_requested = false;
     let mut last_fps_tick = Instant::now();
     let mut last_fps_frames = 0u64;
     let mut measured_fps = 0.0f64;
@@ -325,13 +390,19 @@ fn run_session(cfg: PlayerConfig) -> ExitCode {
     let mut bar_hovered = false;
     let mut hovered_action: Option<FloatingBarAction> = None;
     let mut local_press_consumed = false;
+    let mut remote_displays: Vec<DisplayTabInfo> = Vec::new();
+    let mut pending_display: Option<PendingDisplaySwitch> = None;
     let mut held_keys: std::collections::HashSet<i16> = std::collections::HashSet::new();
+    let mut held_mouse_buttons: std::collections::HashSet<i8> = std::collections::HashSet::new();
     let mut last_cursor_shape = 0i32;
     let pacing_mode = parse_frame_pacing_mode(&cfg.frame_pacing);
     let target_frame_interval = Duration::from_secs_f64(1.0 / f64::from(cfg.fps.max(1)));
     let mut last_present = Instant::now() - target_frame_interval;
-    if cfg.desktop_mouse_mode {
-        let _ = session::send_piulink_control(4, 1);
+    if cfg.desktop_mouse_mode && session::send_piulink_control(4, 1) < 0 {
+        eprintln!("piulink-linux-player: initial send_piulink_control(desktopMouseMode) failed");
+        if let Some(ref mut ipc_bridge) = ipc {
+            let _ = ipc_bridge.send_control_error("desktopMouseMode", "host control send failed");
+        }
     }
     if cfg.smart_super_screen {
         // Record smart super-screen preference so the session state reflects the client setting
@@ -345,11 +416,17 @@ fn run_session(cfg: PlayerConfig) -> ExitCode {
             cfg.capture_system_keys
         );
     }
-    if cfg.privacy_screen {
-        let _ = session::send_piulink_control(6, 1);
+    if cfg.privacy_screen && session::send_piulink_control(6, 1) < 0 {
+        eprintln!("piulink-linux-player: initial send_piulink_control(privacyScreen) failed");
+        if let Some(ref mut ipc_bridge) = ipc {
+            let _ = ipc_bridge.send_control_error("setPrivacyScreen", "host control send failed");
+        }
     }
-    if cfg.lock_on_disconnect {
-        let _ = session::send_piulink_control(7, 1);
+    if cfg.lock_on_disconnect && session::send_piulink_control(7, 1) < 0 {
+        eprintln!("piulink-linux-player: initial send_piulink_control(lockOnDisconnect) failed");
+        if let Some(ref mut ipc_bridge) = ipc {
+            let _ = ipc_bridge.send_control_error("setLockOnDisconnect", "host control send failed");
+        }
     }
 
     loop {
@@ -372,18 +449,121 @@ fn run_session(cfg: PlayerConfig) -> ExitCode {
             for cmd in ipc_bridge.poll_commands() {
                 match cmd {
                     IpcCommand::SetBitrateKbps(kbps) => {
-                        let _ = session::send_piulink_control(1, kbps);
+                        let rc = session::send_piulink_control(1, kbps);
+                        if rc < 0 {
+                            eprintln!(
+                                "piulink-linux-player: send_piulink_control(bitrate={kbps}) failed (rc={rc})"
+                            );
+                            let _ = ipc_bridge.send_control_error(
+                                "setBitrateKbps",
+                                &format!("send_piulink_control failed (rc={rc})"),
+                            );
+                            active_toast = Some((
+                                format!("BITRATE CHANGE FAILED ({kbps} KBPS)"),
+                                Instant::now() + Duration::from_millis(2200),
+                            ));
+                        }
                     }
                     IpcCommand::SetDisplay(idx) => {
-                        eprintln!(
-                            "piulink-linux-player: runtime SetDisplay({idx}) requires host Companion /v1/displays/select"
-                        );
+                        if ipc_bridge.send_display_select(idx) {
+                            pending_display = Some(PendingDisplaySwitch::new(idx, Instant::now()));
+                            active_toast = Some((
+                                format!("SWITCHING DISPLAY #{}...", idx + 1),
+                                Instant::now() + Duration::from_millis(2200),
+                            ));
+                            redraw_requested = true;
+                        } else {
+                            eprintln!(
+                                "piulink-linux-player: failed to forward SetDisplay({idx}) to client Companion bridge"
+                            );
+                            let _ = ipc_bridge.send_control_error(
+                                "setDisplay",
+                                "IPC channel closed or failed writing display selection",
+                            );
+                        }
+                    }
+                    IpcCommand::SetDisplays {
+                        displays: mut list,
+                        applied_display_index,
+                    } => {
+                        list.sort_by_key(|d| d.index);
+                        // Only clear pending_display when this snapshot explicitly confirms the
+                        // pending switch target; normal startup/periodic inventory refreshes must
+                        // not prematurely clear an in-flight display switch.
+                        if let (Some(ref pending), Some(applied_idx)) =
+                            (&pending_display, applied_display_index)
+                        {
+                            if pending.target_index == applied_idx {
+                                let target_idx = pending.target_index;
+                                pending_display = None;
+                                if list.iter().any(|d| d.index == target_idx && d.current) {
+                                    active_toast = Some((
+                                        format!("DISPLAY #{} HOT-APPLIED", target_idx + 1),
+                                        Instant::now() + Duration::from_millis(1800),
+                                    ));
+                                    session::request_idr();
+                                }
+                            }
+                        }
+                        remote_displays = list;
+                        if let Some(ref mut win) = window {
+                            win.set_top_bar_height(docked_top_bar_height(
+                                win.is_fullscreen(),
+                                remote_displays.len(),
+                            ));
+                        }
+                        redraw_requested = true;
+                    }
+                    IpcCommand::ControlFailed {
+                        command,
+                        detail,
+                        display_index,
+                        request_id,
+                    } => {
+                        if command == "selectDisplay" || command == "setDisplay" {
+                            if pending_display.as_ref().is_some_and(|pending| {
+                                pending.matches_error(display_index, request_id.as_deref())
+                            }) {
+                                pending_display = None;
+                                active_toast = Some((
+                                    format!("DISPLAY SWITCH FAILED: {}", detail.to_ascii_uppercase()),
+                                    Instant::now() + Duration::from_millis(2600),
+                                ));
+                                redraw_requested = true;
+                            }
+                        }
                     }
                     IpcCommand::SetPrivacyScreen { enabled } => {
-                        let _ = session::send_piulink_control(6, if enabled { 1 } else { 0 });
+                        let rc = session::send_piulink_control(6, if enabled { 1 } else { 0 });
+                        if rc < 0 {
+                            eprintln!(
+                                "piulink-linux-player: send_piulink_control(privacy={enabled}) failed (rc={rc})"
+                            );
+                            let _ = ipc_bridge.send_control_error(
+                                "setPrivacyScreen",
+                                &format!("send_piulink_control failed (rc={rc})"),
+                            );
+                            active_toast = Some((
+                                "PRIVACY SCREEN UPDATE FAILED".to_string(),
+                                Instant::now() + Duration::from_millis(2200),
+                            ));
+                        }
                     }
                     IpcCommand::SetLockOnDisconnect { enabled } => {
-                        let _ = session::send_piulink_control(7, if enabled { 1 } else { 0 });
+                        let rc = session::send_piulink_control(7, if enabled { 1 } else { 0 });
+                        if rc < 0 {
+                            eprintln!(
+                                "piulink-linux-player: send_piulink_control(lockOnDisconnect={enabled}) failed (rc={rc})"
+                            );
+                            let _ = ipc_bridge.send_control_error(
+                                "setLockOnDisconnect",
+                                &format!("send_piulink_control failed (rc={rc})"),
+                            );
+                            active_toast = Some((
+                                "LOCK-ON-DISCONNECT UPDATE FAILED".to_string(),
+                                Instant::now() + Duration::from_millis(2200),
+                            ));
+                        }
                     }
                     IpcCommand::SendKeyChord { vk, modifiers } => {
                         if !view_only {
@@ -400,6 +580,17 @@ fn run_session(cfg: PlayerConfig) -> ExitCode {
                     }
                     IpcCommand::ToggleViewOnly => {
                         view_only = !view_only;
+                        if let Some(ref mut win) = window {
+                            win.set_view_only(view_only);
+                        }
+                        if view_only {
+                            for vk in held_keys.drain() {
+                                session::send_keyboard_input(vk, KEY_ACTION_UP, 0, 0);
+                            }
+                            for btn in held_mouse_buttons.drain() {
+                                session::send_mouse_button(BUTTON_ACTION_RELEASE, btn);
+                            }
+                        }
                         active_toast = Some((
                             if view_only {
                                 "VIEW-ONLY: ON (INPUT PAUSED)".to_string()
@@ -424,12 +615,71 @@ fn run_session(cfg: PlayerConfig) -> ExitCode {
                     IpcCommand::ToggleFullscreen => {
                         if let Some(ref mut win) = window {
                             win.toggle_fullscreen();
+                            win.set_top_bar_height(docked_top_bar_height(
+                                win.is_fullscreen(),
+                                remote_displays.len(),
+                            ));
                             guide_until = if win.is_fullscreen() {
                                 Some(Instant::now() + Duration::from_secs(6))
                             } else {
                                 None
                             };
                         }
+                    }
+                    IpcCommand::SetViewportZoom(percent) => {
+                        viewport_zoom = ViewportZoom::from_percent(percent);
+                        if let Some(ref mut win) = window {
+                            win.set_viewport_zoom(viewport_zoom);
+                        }
+                        active_toast = Some((
+                            format_zoom_toast(viewport_zoom),
+                            Instant::now() + Duration::from_millis(2200),
+                        ));
+                        redraw_requested = true;
+                    }
+                    IpcCommand::ZoomIn => {
+                        viewport_zoom = viewport_zoom.zoom_in();
+                        if let Some(ref mut win) = window {
+                            win.set_viewport_zoom(viewport_zoom);
+                        }
+                        active_toast = Some((
+                            format_zoom_toast(viewport_zoom),
+                            Instant::now() + Duration::from_millis(2200),
+                        ));
+                        redraw_requested = true;
+                    }
+                    IpcCommand::ZoomOut => {
+                        viewport_zoom = viewport_zoom.zoom_out();
+                        if let Some(ref mut win) = window {
+                            win.set_viewport_zoom(viewport_zoom);
+                        }
+                        active_toast = Some((
+                            format_zoom_toast(viewport_zoom),
+                            Instant::now() + Duration::from_millis(2200),
+                        ));
+                        redraw_requested = true;
+                    }
+                    IpcCommand::ZoomReset => {
+                        viewport_zoom.reset();
+                        if let Some(ref mut win) = window {
+                            win.set_viewport_zoom(viewport_zoom);
+                        }
+                        active_toast = Some((
+                            format_zoom_toast(viewport_zoom),
+                            Instant::now() + Duration::from_millis(2200),
+                        ));
+                        redraw_requested = true;
+                    }
+                    IpcCommand::CycleViewportZoom => {
+                        viewport_zoom = viewport_zoom.cycle();
+                        if let Some(ref mut win) = window {
+                            win.set_viewport_zoom(viewport_zoom);
+                        }
+                        active_toast = Some((
+                            format_zoom_toast(viewport_zoom),
+                            Instant::now() + Duration::from_millis(2200),
+                        ));
+                        redraw_requested = true;
                     }
                     IpcCommand::Stop => stop_requested = true,
                 }
@@ -479,8 +729,13 @@ fn run_session(cfg: PlayerConfig) -> ExitCode {
                         for vk in held_keys.drain() {
                             session::send_keyboard_input(vk, KEY_ACTION_UP, 0, 0);
                         }
+                        for btn in held_mouse_buttons.drain() {
+                            session::send_mouse_button(BUTTON_ACTION_RELEASE, btn);
+                        }
                     }
-                    WindowEvent::Resized { .. } => {}
+                    WindowEvent::Resized { .. } => {
+                        redraw_requested = true;
+                    }
                     WindowEvent::Hotkey(hk) => match hk {
                         PlayerHotkey::Quit => quit = true,
                         PlayerHotkey::ToggleStats => {
@@ -494,14 +749,46 @@ fn run_session(cfg: PlayerConfig) -> ExitCode {
                                 label.to_string(),
                                 Instant::now() + Duration::from_millis(2200),
                             ));
+                            redraw_requested = true;
                         }
                         PlayerHotkey::ToggleFullscreen => {
                             win.toggle_fullscreen();
+                            win.set_top_bar_height(docked_top_bar_height(
+                                win.is_fullscreen(),
+                                remote_displays.len(),
+                            ));
                             guide_until = if win.is_fullscreen() {
                                 Some(Instant::now() + Duration::from_secs(6))
                             } else {
                                 None
                             };
+                            redraw_requested = true;
+                        }
+                        PlayerHotkey::SelectDisplay(slot) => {
+                            let idx_zero = (slot as usize).saturating_sub(1);
+                            let target_idx = remote_displays
+                                .get(idx_zero)
+                                .map(|d| d.index)
+                                .unwrap_or(idx_zero as i32);
+                            let already_current = pending_display.is_none()
+                                && remote_displays
+                                    .iter()
+                                    .any(|d| d.index == target_idx && d.current);
+                            if !already_current {
+                                if let Some(ref mut ipc_bridge) = ipc {
+                                    if ipc_bridge.send_display_select(target_idx) {
+                                        pending_display = Some(PendingDisplaySwitch::new(
+                                            target_idx,
+                                            Instant::now(),
+                                        ));
+                                        active_toast = Some((
+                                            format!("SWITCHING TO SCREEN #{slot}..."),
+                                            Instant::now() + Duration::from_millis(2200),
+                                        ));
+                                        redraw_requested = true;
+                                    }
+                                }
+                            }
                         }
                         PlayerHotkey::ToggleMouseCapture => {
                             win.toggle_mouse_capture();
@@ -514,6 +801,34 @@ fn run_session(cfg: PlayerConfig) -> ExitCode {
                                 label.to_string(),
                                 Instant::now() + Duration::from_millis(2600),
                             ));
+                            redraw_requested = true;
+                        }
+                        PlayerHotkey::ZoomIn => {
+                            viewport_zoom = viewport_zoom.zoom_in();
+                            win.set_viewport_zoom(viewport_zoom);
+                            active_toast = Some((
+                                format_zoom_toast(viewport_zoom),
+                                Instant::now() + Duration::from_millis(2200),
+                            ));
+                            redraw_requested = true;
+                        }
+                        PlayerHotkey::ZoomOut => {
+                            viewport_zoom = viewport_zoom.zoom_out();
+                            win.set_viewport_zoom(viewport_zoom);
+                            active_toast = Some((
+                                format_zoom_toast(viewport_zoom),
+                                Instant::now() + Duration::from_millis(2200),
+                            ));
+                            redraw_requested = true;
+                        }
+                        PlayerHotkey::ZoomReset => {
+                            viewport_zoom.reset();
+                            win.set_viewport_zoom(viewport_zoom);
+                            active_toast = Some((
+                                format_zoom_toast(viewport_zoom),
+                                Instant::now() + Duration::from_millis(2200),
+                            ));
+                            redraw_requested = true;
                         }
                     },
                     WindowEvent::Key {
@@ -527,28 +842,83 @@ fn run_session(cfg: PlayerConfig) -> ExitCode {
                                 session::send_keyboard_input(vk_moonlight, action, modifiers as i8, 0);
                             }
                         } else {
-                            // Always release previously pressed keys even if view_only was toggled.
-                            let was_held = held_keys.remove(&vk_moonlight);
-                            if !view_only || was_held {
+                            // Only release keys that were actually sent DOWN to the remote host,
+                            // preventing unpaired KEY_ACTION_UP leaks (e.g. from local hotkeys).
+                            if held_keys.remove(&vk_moonlight) {
                                 session::send_keyboard_input(vk_moonlight, action, modifiers as i8, 0);
                             }
                         }
                     }
                     WindowEvent::MouseButton { button, action, x, y } => {
                         let (win_w, win_h) = win.size();
+                        let cur_pending = pending_display.as_ref().map(|p| p.target_index);
+                        let in_docked_strip = !is_fs
+                            && remote_displays.len() >= 2
+                            && y >= 0
+                            && (y as usize) < win.effective_top_bar_height();
                         if button == BUTTON_LEFT && action == BUTTON_ACTION_PRESS {
-                            if let Some(act) = hit_test_floating_bar(
-                                win_w, win_h, x, y, is_fs, show_bar, show_guide,
+                            if let Some(act) = hit_test_multi_display_bar(
+                                win_w,
+                                win_h,
+                                x,
+                                y,
+                                is_fs,
+                                show_bar,
+                                show_guide,
+                                &remote_displays,
+                                cur_pending,
                             ) {
                                 local_press_consumed = true;
                                 match act {
+                                    FloatingBarAction::SelectDisplay(target_idx) => {
+                                        let already_current = pending_display.is_none()
+                                            && remote_displays
+                                                .iter()
+                                                .any(|d| d.index == target_idx && d.current);
+                                        if !already_current {
+                                            if let Some(ref mut ipc_bridge) = ipc {
+                                                if ipc_bridge.send_display_select(target_idx) {
+                                                    pending_display = Some(
+                                                        PendingDisplaySwitch::new(
+                                                            target_idx,
+                                                            Instant::now(),
+                                                        ),
+                                                    );
+                                                    let slot_no = remote_displays
+                                                        .iter()
+                                                        .position(|d| d.index == target_idx)
+                                                        .map(|p| p + 1)
+                                                        .unwrap_or((target_idx + 1) as usize);
+                                                    active_toast = Some((
+                                                        format!("SWITCHING TO SCREEN #{slot_no}..."),
+                                                        Instant::now() + Duration::from_millis(2200),
+                                                    ));
+                                                    redraw_requested = true;
+                                                }
+                                            }
+                                        }
+                                    }
                                     FloatingBarAction::ToggleFullscreen => {
                                         win.toggle_fullscreen();
+                                        win.set_top_bar_height(docked_top_bar_height(
+                                            win.is_fullscreen(),
+                                            remote_displays.len(),
+                                        ));
                                         guide_until = if win.is_fullscreen() {
                                             Some(Instant::now() + Duration::from_secs(6))
                                         } else {
                                             None
                                         };
+                                        redraw_requested = true;
+                                    }
+                                    FloatingBarAction::CycleZoom => {
+                                        viewport_zoom = viewport_zoom.cycle();
+                                        win.set_viewport_zoom(viewport_zoom);
+                                        active_toast = Some((
+                                            format_zoom_toast(viewport_zoom),
+                                            Instant::now() + Duration::from_millis(2200),
+                                        ));
+                                        redraw_requested = true;
                                     }
                                     FloatingBarAction::ToggleHud => {
                                         hud_mode = hud_mode.next();
@@ -561,22 +931,47 @@ fn run_session(cfg: PlayerConfig) -> ExitCode {
                                             label.to_string(),
                                             Instant::now() + Duration::from_millis(2200),
                                         ));
+                                        redraw_requested = true;
                                     }
                                     FloatingBarAction::Disconnect => {
                                         quit = true;
                                     }
                                     FloatingBarAction::DismissGuide => {
                                         guide_until = None;
+                                        redraw_requested = true;
                                     }
                                 }
+                                continue;
+                            }
+                            if in_docked_strip {
+                                local_press_consumed = true;
                                 continue;
                             }
                         } else if button == BUTTON_LEFT && local_press_consumed {
                             local_press_consumed = false;
                             continue;
+                        } else if in_docked_strip && action == BUTTON_ACTION_PRESS {
+                            continue;
                         }
-                        if !view_only {
-                            session::send_mouse_button(action, button);
+                        if action == BUTTON_ACTION_PRESS {
+                            if !view_only {
+                                if !win.is_pointer_grabbed() {
+                                    let (mx, my, ref_w, ref_h) =
+                                        normalize_pointer_to_zoomed_viewport(
+                                            x,
+                                            y,
+                                            win.zoomed_video_viewport(),
+                                        );
+                                    session::send_mouse_position(mx, my, ref_w, ref_h);
+                                }
+                                held_mouse_buttons.insert(button);
+                                session::send_mouse_button(action, button);
+                            }
+                        } else {
+                            let was_held = held_mouse_buttons.remove(&button);
+                            if !view_only || was_held {
+                                session::send_mouse_button(action, button);
+                            }
                         }
                     }
                     WindowEvent::MouseAbsolute {
@@ -588,7 +983,8 @@ fn run_session(cfg: PlayerConfig) -> ExitCode {
                         win_y,
                     } => {
                         let (win_w, win_h) = win.size();
-                        bar_hovered = is_in_floating_bar_hot_zone(
+                        let cur_pending = pending_display.as_ref().map(|p| p.target_index);
+                        bar_hovered = is_in_multi_display_bar_hot_zone(
                             win_w,
                             win_h,
                             win_x,
@@ -596,9 +992,10 @@ fn run_session(cfg: PlayerConfig) -> ExitCode {
                             show_bar,
                             is_fs,
                             show_guide,
+                            &remote_displays,
                         );
                         let active_bar = !win.is_pointer_grabbed() && (show_guide || bar_hovered);
-                        hovered_action = hit_test_floating_bar(
+                        hovered_action = hit_test_multi_display_bar(
                             win_w,
                             win_h,
                             win_x,
@@ -606,6 +1003,8 @@ fn run_session(cfg: PlayerConfig) -> ExitCode {
                             is_fs,
                             active_bar,
                             show_guide,
+                            &remote_displays,
+                            cur_pending,
                         );
                         if !view_only && !bar_hovered {
                             session::send_mouse_position(x, y, ref_w, ref_h);
@@ -617,12 +1016,12 @@ fn run_session(cfg: PlayerConfig) -> ExitCode {
                         }
                     }
                     WindowEvent::ScrollVertical(delta) => {
-                        if !view_only {
+                        if !view_only && !bar_hovered {
                             session::send_high_res_scroll(delta);
                         }
                     }
                     WindowEvent::ScrollHorizontal(delta) => {
-                        if !view_only {
+                        if !view_only && !bar_hovered {
                             session::send_high_res_hscroll(delta);
                         }
                     }
@@ -664,7 +1063,21 @@ fn run_session(cfg: PlayerConfig) -> ExitCode {
             }
         }
 
-        // Present latest decoded video frame according to frame_pacing policy
+        // Enforce the 10s display-switch timeout regardless of whether new video frames arrive.
+        if pending_display
+            .as_ref()
+            .is_some_and(|pending| pending.is_timed_out(Instant::now()))
+        {
+            pending_display = None;
+            active_toast = Some((
+                "DISPLAY SWITCH TIMED OUT".to_string(),
+                Instant::now() + Duration::from_millis(2400),
+            ));
+            redraw_requested = true;
+        }
+
+        // Present latest decoded video frame according to frame_pacing policy, or re-present
+        // the cached last frame immediately when viewport_zoom / overlay state changes.
         let mut presented = false;
         if let (Some(ref mut win), Some(ref rx)) = (&mut window, &frame_rx) {
             let mut latest: Option<DecodedFrame> = None;
@@ -689,14 +1102,48 @@ fn run_session(cfg: PlayerConfig) -> ExitCode {
                     }
                 }
             }
-            if let Some(mut frame) = latest {
-                presented = true;
-                last_present = Instant::now();
-                win.set_video_size(frame.width, frame.height);
-                let (win_w, win_h) = win.size();
-                if frame.width == win_w && frame.height == win_h {
+            let has_new_frame = latest.is_some();
+            if let Some(frame) = latest {
+                last_frame = Some(frame);
+                redraw_requested = true;
+            }
+            if redraw_requested {
+                redraw_requested = false;
+                if let Some(ref frame) = last_frame {
+                    presented = true;
+                    if has_new_frame {
+                        last_present = Instant::now();
+                    }
+                    win.set_video_size(frame.width, frame.height);
+                    let top_bar_h = win.effective_top_bar_height();
+                    let cur_pending = pending_display.as_ref().map(|p| p.target_index);
+                    let (win_w, win_h) = win.size();
+                    if top_bar_h == 0
+                        && !viewport_zoom.is_zoomed()
+                        && frame.width == win_w
+                        && frame.height == win_h
+                    {
+                        scaled_buf.resize(frame.bgrx.len(), 0);
+                        scaled_buf.copy_from_slice(&frame.bgrx);
+                    } else {
+                        scale_bgrx_bilinear_with_top_bar_and_zoom(
+                            &frame.bgrx,
+                            frame.width,
+                            frame.height,
+                            win_w,
+                            win_h,
+                            top_bar_h,
+                            viewport_zoom.percent(),
+                            &mut scaled_buf,
+                        );
+                    }
                     if hud_mode.is_visible() {
                         let rtt = current_rtt_ms();
+                        let zoom_suffix = if viewport_zoom.is_zoomed() {
+                            format!(" ZOOM:{}", viewport_zoom.label())
+                        } else {
+                            String::new()
+                        };
                         let hud = if hud_mode.should_log_detailed() {
                             if last_hud_log.elapsed() >= Duration::from_secs(1) {
                                 last_hud_log = Instant::now();
@@ -715,93 +1162,35 @@ fn run_session(cfg: PlayerConfig) -> ExitCode {
                                     ..Default::default()
                                 };
                                 let line = snap.format_detailed_log_jsonl("linux");
-                                let _ = piulink_client_app::append_bounded_log_line(
-                                    &linux_hud_log_path,
-                                    &line,
-                                    piulink_client_app::DEFAULT_GLOBAL_LOG_MAX_BYTES,
-                                );
+                                if let Some(ref log_path) = linux_hud_log_path {
+                                    let _ = piulink_client_app::append_bounded_log_line(
+                                        log_path,
+                                        &line,
+                                        piulink_client_app::DEFAULT_GLOBAL_LOG_MAX_BYTES,
+                                    );
+                                }
                             }
                             format!(
-                                "DETAIL FPS:{:.1} RTT:{}MS {}X{} {}KBPS LOG:ON",
-                                measured_fps, rtt, frame.width, frame.height, cfg.bitrate_kbps
+                                "DETAIL FPS:{:.1} RTT:{}MS {}X{} {}KBPS{} LOG:ON",
+                                measured_fps, rtt, frame.width, frame.height, cfg.bitrate_kbps, zoom_suffix
                             )
                         } else {
                             format!(
-                                "FPS:{:.0} RTT:{}MS {}X{}",
-                                measured_fps, rtt, frame.width, frame.height
+                                "FPS:{:.0} RTT:{}MS {}X{}{}",
+                                measured_fps, rtt, frame.width, frame.height, zoom_suffix
                             )
                         };
-                        draw_stats_banner(&mut frame.bgrx, frame.width, frame.height, &hud);
+                        draw_stats_banner_with_top_offset(
+                            &mut scaled_buf,
+                            win_w,
+                            win_h,
+                            &hud,
+                            top_bar_h,
+                        );
                     }
                     let show_guide = guide_until.is_some_and(|until| Instant::now() < until);
                     let show_bar = !win.is_pointer_grabbed() && (show_guide || bar_hovered);
-                    draw_floating_bar_overlay(
-                        &mut frame.bgrx,
-                        frame.width,
-                        frame.height,
-                        win.is_fullscreen(),
-                        show_bar,
-                        show_guide,
-                        hovered_action,
-                    );
-                    if let Some((ref msg, until)) = active_toast {
-                        if Instant::now() < until {
-                            draw_toast_pill(&mut frame.bgrx, frame.width, frame.height, msg);
-                        } else {
-                            active_toast = None;
-                        }
-                    }
-                    win.present_bgrx(&frame.bgrx, frame.width, frame.height);
-                } else {
-                    scale_bgrx_nearest(
-                        &frame.bgrx,
-                        frame.width,
-                        frame.height,
-                        win_w,
-                        win_h,
-                        &mut scaled_buf,
-                    );
-                    if hud_mode.is_visible() {
-                        let rtt = current_rtt_ms();
-                        let hud = if hud_mode.should_log_detailed() {
-                            if last_hud_log.elapsed() >= Duration::from_secs(1) {
-                                last_hud_log = Instant::now();
-                                let snap = piulink_client_app::HudSnapshot {
-                                    width: frame.width as u32,
-                                    height: frame.height as u32,
-                                    codec: cfg.codec.clone(),
-                                    decoder_backend: "Linux Native".to_string(),
-                                    audio_backend: "PulseAudio/ALSA".to_string(),
-                                    received_fps: measured_fps as f32,
-                                    decoded_fps: measured_fps as f32,
-                                    rendered_fps: measured_fps as f32,
-                                    bitrate_mbps: cfg.bitrate_kbps as f32 / 1000.0,
-                                    target_bitrate_mbps: cfg.bitrate_kbps as f32 / 1000.0,
-                                    rtt_ms: rtt.max(0) as u32,
-                                    ..Default::default()
-                                };
-                                let line = snap.format_detailed_log_jsonl("linux");
-                                let _ = piulink_client_app::append_bounded_log_line(
-                                    &linux_hud_log_path,
-                                    &line,
-                                    piulink_client_app::DEFAULT_GLOBAL_LOG_MAX_BYTES,
-                                );
-                            }
-                            format!(
-                                "DETAIL FPS:{:.1} RTT:{}MS {}X{} {}KBPS LOG:ON",
-                                measured_fps, rtt, frame.width, frame.height, cfg.bitrate_kbps
-                            )
-                        } else {
-                            format!(
-                                "FPS:{:.0} RTT:{}MS {}X{}",
-                                measured_fps, rtt, frame.width, frame.height
-                            )
-                        };
-                        draw_stats_banner(&mut scaled_buf, win_w, win_h, &hud);
-                    }
-                    let show_guide = guide_until.is_some_and(|until| Instant::now() < until);
-                    let show_bar = !win.is_pointer_grabbed() && (show_guide || bar_hovered);
-                    draw_floating_bar_overlay(
+                    draw_multi_display_bar_overlay(
                         &mut scaled_buf,
                         win_w,
                         win_h,
@@ -809,6 +1198,9 @@ fn run_session(cfg: PlayerConfig) -> ExitCode {
                         show_bar,
                         show_guide,
                         hovered_action,
+                        &remote_displays,
+                        cur_pending,
+                        viewport_zoom.percent(),
                     );
                     if let Some((ref msg, until)) = active_toast {
                         if Instant::now() < until {
@@ -950,5 +1342,32 @@ mod tests {
 
         cfg.streaming_remotely = 1;
         assert_eq!(resolve_packet_size(&cfg), 1024);
+    }
+
+    #[test]
+    fn pending_display_error_filtering_ignores_stale_and_unbound_errors() {
+        let now = Instant::now();
+        let pending = PendingDisplaySwitch::new(2, now);
+
+        // Stale error for display 1 must NOT clear newer pending switch for display 2.
+        assert!(!pending.matches_error(Some(1), None));
+        // Unbound/uncorrelated error with neither displayIndex nor requestId must NOT clear.
+        assert!(!pending.matches_error(None, None));
+        // Matching target display clears pending switch.
+        assert!(pending.matches_error(Some(2), None));
+
+        // When requestId is bound, stale requestId for the SAME display must NOT clear.
+        let pending_req = PendingDisplaySwitch {
+            target_index: 2,
+            request_id: Some("req-2".to_string()),
+            started_at: now,
+        };
+        assert!(!pending_req.matches_error(Some(2), Some("req-1")));
+        assert!(pending_req.matches_error(Some(2), Some("req-2")));
+        assert!(pending_req.matches_error(None, Some("req-2")));
+
+        // Timeout fires at >= 10s even without any incoming frames.
+        assert!(!pending.is_timed_out(now + Duration::from_secs(9)));
+        assert!(pending.is_timed_out(now + Duration::from_secs(10)));
     }
 }

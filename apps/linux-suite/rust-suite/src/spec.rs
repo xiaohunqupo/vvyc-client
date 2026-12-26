@@ -135,10 +135,12 @@ pub fn render_systemd_unit(host_exec: &str) -> String {
     format!(
         "[Unit]\n\
          Description=PiuLink Host for Linux\n\
+         PartOf=graphical-session.target\n\
          After=graphical-session.target pipewire-pulse.service\n\
          \n\
          [Service]\n\
          Type=simple\n\
+         ExecStartPre=-{host_exec} repair-desktop\n\
          ExecStart={host_exec} run\n\
          Restart=on-failure\n\
          RestartSec=3\n\

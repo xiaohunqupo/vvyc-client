@@ -24,6 +24,7 @@ const RTLD_LOCAL: c_int = 0;
 unsafe extern "C" {
     fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    fn dlclose(handle: *mut c_void) -> c_int;
 }
 
 #[allow(non_snake_case)]
@@ -48,12 +49,29 @@ unsafe impl Sync for LibX11Test {}
 fn libx11_test() -> Option<&'static LibX11Test> {
     static LIB: OnceLock<Option<LibX11Test>> = OnceLock::new();
     LIB.get_or_init(|| unsafe {
-        let x11 = dlopen(c"libX11.so.6".as_ptr(), RTLD_LAZY | RTLD_LOCAL);
-        if x11.is_null() {
+        struct DlGuard(*mut c_void);
+        impl DlGuard {
+            fn disarm(&mut self) -> *mut c_void {
+                let p = self.0;
+                self.0 = std::ptr::null_mut();
+                p
+            }
+        }
+        impl Drop for DlGuard {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    unsafe {
+                        let _ = dlclose(self.0);
+                    }
+                }
+            }
+        }
+        let mut x11_guard = DlGuard(dlopen(c"libX11.so.6".as_ptr(), RTLD_LAZY | RTLD_LOCAL));
+        if x11_guard.0.is_null() {
             return None;
         }
-        let xtst = dlopen(c"libXtst.so.6".as_ptr(), RTLD_LAZY | RTLD_LOCAL);
-        if xtst.is_null() {
+        let mut xtst_guard = DlGuard(dlopen(c"libXtst.so.6".as_ptr(), RTLD_LAZY | RTLD_LOCAL));
+        if xtst_guard.0.is_null() {
             return None;
         }
         macro_rules! sym {
@@ -65,20 +83,23 @@ fn libx11_test() -> Option<&'static LibX11Test> {
                 transmute(p)
             }};
         }
-        Some(LibX11Test {
-            XOpenDisplay: sym!(x11, c"XOpenDisplay"),
-            XCloseDisplay: sym!(x11, c"XCloseDisplay"),
-            XDefaultScreen: sym!(x11, c"XDefaultScreen"),
-            XDisplayWidth: sym!(x11, c"XDisplayWidth"),
-            XDisplayHeight: sym!(x11, c"XDisplayHeight"),
-            XStringToKeysym: sym!(x11, c"XStringToKeysym"),
-            XKeysymToKeycode: sym!(x11, c"XKeysymToKeycode"),
-            XFlush: sym!(x11, c"XFlush"),
-            XTestFakeRelativeMotionEvent: sym!(xtst, c"XTestFakeRelativeMotionEvent"),
-            XTestFakeMotionEvent: sym!(xtst, c"XTestFakeMotionEvent"),
-            XTestFakeButtonEvent: sym!(xtst, c"XTestFakeButtonEvent"),
-            XTestFakeKeyEvent: sym!(xtst, c"XTestFakeKeyEvent"),
-        })
+        let loaded = LibX11Test {
+            XOpenDisplay: sym!(x11_guard.0, c"XOpenDisplay"),
+            XCloseDisplay: sym!(x11_guard.0, c"XCloseDisplay"),
+            XDefaultScreen: sym!(x11_guard.0, c"XDefaultScreen"),
+            XDisplayWidth: sym!(x11_guard.0, c"XDisplayWidth"),
+            XDisplayHeight: sym!(x11_guard.0, c"XDisplayHeight"),
+            XStringToKeysym: sym!(x11_guard.0, c"XStringToKeysym"),
+            XKeysymToKeycode: sym!(x11_guard.0, c"XKeysymToKeycode"),
+            XFlush: sym!(x11_guard.0, c"XFlush"),
+            XTestFakeRelativeMotionEvent: sym!(xtst_guard.0, c"XTestFakeRelativeMotionEvent"),
+            XTestFakeMotionEvent: sym!(xtst_guard.0, c"XTestFakeMotionEvent"),
+            XTestFakeButtonEvent: sym!(xtst_guard.0, c"XTestFakeButtonEvent"),
+            XTestFakeKeyEvent: sym!(xtst_guard.0, c"XTestFakeKeyEvent"),
+        };
+        let _ = x11_guard.disarm();
+        let _ = xtst_guard.disarm();
+        Some(loaded)
     })
     .as_ref()
 }
@@ -191,8 +212,9 @@ impl InputSink for DirectXTestInput {
         if clicks == 0 {
             return;
         }
-        let xbtn: c_uint = if clicks > 0 { 4 } else { 5 };
-        for _ in 0..clicks.unsigned_abs() {
+        let clamped = clicks.clamp(-64, 64);
+        let xbtn: c_uint = if clamped > 0 { 4 } else { 5 };
+        for _ in 0..clamped.unsigned_abs() {
             unsafe {
                 (self.lib.XTestFakeButtonEvent)(self.display, xbtn, 1, 0);
                 (self.lib.XTestFakeButtonEvent)(self.display, xbtn, 0, 0);
@@ -265,9 +287,19 @@ impl LinuxXdotoolInput {
         }
     }
 
+    fn xdotool_bin() -> PathBuf {
+        for candidate in ["/usr/bin/xdotool", "/usr/local/bin/xdotool"] {
+            let p = Path::new(candidate);
+            if p.is_file() {
+                return p.to_path_buf();
+            }
+        }
+        find_in_path("xdotool").unwrap_or_else(|| PathBuf::from("/usr/bin/xdotool"))
+    }
+
     fn desktop_size(&mut self) -> Option<[u32; 2]> {
         if self.desktop.is_none() {
-            let out = Command::new("xdotool")
+            let out = Command::new(Self::xdotool_bin())
                 .env("DISPLAY", &self.display)
                 .arg("getdisplaygeometry")
                 .output()
@@ -292,7 +324,7 @@ impl LinuxXdotoolInput {
         {
             return;
         }
-        match Command::new("xdotool")
+        match Command::new(Self::xdotool_bin())
             .env("DISPLAY", &self.display)
             .arg("-")
             .stdin(Stdio::piped())
@@ -335,12 +367,21 @@ impl LinuxXdotoolInput {
             }
             self.spawn_failures = self.spawn_failures.saturating_add(1);
             self.retry_at = Some(std::time::Instant::now() + self.respawn_backoff());
-            let _ = Command::new("xdotool")
+            match Command::new(Self::xdotool_bin())
                 .env("DISPLAY", &self.display)
                 .args(fallback_args)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .status();
+                .status()
+            {
+                Ok(st) if !st.success() => {
+                    eprintln!("[piulink-linux] xdotool fallback exited with {st}");
+                }
+                Err(err) => {
+                    eprintln!("[piulink-linux] xdotool fallback failed: {err}");
+                }
+                Ok(_) => {}
+            }
         }
     }
 }
@@ -516,43 +557,330 @@ fn can_open_x11_display(display_name: &str) -> bool {
     true
 }
 
-fn detect_ffmpeg_hw_encoder(ffmpeg: &Path, codec: VideoCodec) -> String {
-    use std::sync::OnceLock;
-    static DETECTED: OnceLock<(String, String)> = OnceLock::new();
-    let (h264, hevc) = DETECTED.get_or_init(|| {
-        let mut h264 = "libx264".to_string();
-        let mut hevc = "libx265".to_string();
-        let output = match Command::new(ffmpeg)
-            .args(["-hide_banner", "-encoders"])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-        {
-            Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
-            _ => return (h264, hevc),
-        };
-        let has_nvidia = Path::new("/dev/nvidia0").exists();
-        let has_vaapi = Path::new("/dev/dri/renderD128").exists();
-        if has_nvidia && output.contains(" h264_nvenc ") {
-            h264 = "h264_nvenc".into();
-        } else if has_vaapi && output.contains(" h264_vaapi ") {
-            h264 = "h264_vaapi".into();
-        } else if has_vaapi && output.contains(" h264_qsv ") {
-            h264 = "h264_qsv".into();
+fn find_vaapi_render_device() -> Option<String> {
+    if let Ok(explicit) = env::var("PIULINK_VAAPI_DEVICE") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() && Path::new(trimmed).exists() {
+            return Some(trimmed.to_owned());
         }
-        if has_nvidia && output.contains(" hevc_nvenc ") {
-            hevc = "hevc_nvenc".into();
-        } else if has_vaapi && output.contains(" hevc_vaapi ") {
-            hevc = "hevc_vaapi".into();
-        } else if has_vaapi && output.contains(" hevc_qsv ") {
-            hevc = "hevc_qsv".into();
+    }
+    if let Ok(entries) = std::fs::read_dir("/dev/dri") {
+        let mut nodes: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.starts_with("renderD")
+                    .then(|| e.path().to_string_lossy().into_owned())
+            })
+            .collect();
+        nodes.sort();
+        if let Some(first) = nodes.into_iter().next() {
+            return Some(first);
         }
-        eprintln!("[piulink-linux] auto-selected ffmpeg encoders: h264={h264}, hevc={hevc}");
-        (h264, hevc)
-    });
+    }
+    Path::new("/dev/dri/renderD128")
+        .exists()
+        .then(|| "/dev/dri/renderD128".to_string())
+}
+
+fn probe_ffmpeg_hw_encoder(ffmpeg: &Path, encoder: &str, vaapi_dev: Option<&str>) -> bool {
+    let mut cmd = Command::new(ffmpeg);
+    cmd.args(["-hide_banner", "-loglevel", "error"]);
+    if encoder.ends_with("_vaapi") {
+        if let Some(dev) = vaapi_dev {
+            cmd.args(["-vaapi_device", dev]);
+        }
+    }
+    cmd.args([
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=256x256:d=0.05",
+        "-frames:v",
+        "1",
+    ]);
+    if encoder.ends_with("_vaapi") {
+        cmd.args(["-vf", "format=nv12,hwupload"]);
+    } else {
+        cmd.args(["-pix_fmt", "yuv420p"]);
+    }
+    cmd.args(["-c:v", encoder, "-f", "null", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let Ok(mut child) = cmd.spawn() else {
+        return false;
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
+fn validate_explicit_encoder(encoder: &str, codec: VideoCodec) -> Result<()> {
+    let lower = encoder.to_ascii_lowercase();
+    let looks_hevc = lower.contains("hevc") || lower.contains("265");
+    let looks_h264 = lower.contains("h264") || lower.contains("264") || lower.contains("avc");
     match codec {
-        VideoCodec::H264 => h264.clone(),
-        VideoCodec::Hevc => hevc.clone(),
+        VideoCodec::H264 if looks_hevc && !looks_h264 => {
+            anyhow::bail!(
+                "explicit PIULINK_ENCODER '{encoder}' is HEVC-only and incompatible with negotiated H.264 stream"
+            );
+        }
+        VideoCodec::Hevc if looks_h264 && !looks_hevc => {
+            anyhow::bail!(
+                "explicit PIULINK_ENCODER '{encoder}' is H.264-only and incompatible with negotiated HEVC stream"
+            );
+        }
+        _ => Ok(()),
+    }
+}
+
+const HW_PROBE_FAILURE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn select_hw_encoder_with_probe<F>(
+    codec: VideoCodec,
+    encoders_output: &str,
+    has_nvidia: bool,
+    vaapi_dev: Option<&str>,
+    mut probe: F,
+) -> String
+where
+    F: FnMut(&str, Option<&str>) -> bool,
+{
+    let has_vaapi = vaapi_dev.is_some();
+    let (candidates, fallback) = match codec {
+        VideoCodec::H264 => (["h264_nvenc", "h264_vaapi", "h264_qsv"], "libx264"),
+        VideoCodec::Hevc => (["hevc_nvenc", "hevc_vaapi", "hevc_qsv"], "libx265"),
+    };
+    for cand in candidates {
+        let dev_ok = if cand.ends_with("_nvenc") {
+            has_nvidia
+        } else {
+            has_vaapi
+        };
+        if dev_ok && encoders_output.contains(&format!(" {cand} ")) && probe(cand, vaapi_dev) {
+            return cand.into();
+        }
+    }
+    fallback.into()
+}
+
+fn resolve_ffmpeg_encoder_choice<F>(
+    preferred_enc: &str,
+    codec: VideoCodec,
+    auto_detect: F,
+) -> Result<(String, &'static str)>
+where
+    F: FnOnce(VideoCodec) -> String,
+{
+    let trimmed = preferred_enc.trim();
+    let muxer = match codec {
+        VideoCodec::Hevc => "hevc",
+        VideoCodec::H264 => "h264",
+    };
+    let enc = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        auto_detect(codec)
+    } else if trimmed.eq_ignore_ascii_case("software") || trimmed.eq_ignore_ascii_case("cpu") {
+        match codec {
+            VideoCodec::H264 => "libx264".to_string(),
+            VideoCodec::Hevc => "libx265".to_string(),
+        }
+    } else {
+        validate_explicit_encoder(trimmed, codec)?;
+        trimmed.to_string()
+    };
+    Ok((enc, muxer))
+}
+
+fn build_ffmpeg_encoder_args(
+    encoder: &str,
+    codec: VideoCodec,
+    bitrate_kbps: u32,
+    fps: u32,
+) -> Vec<String> {
+    let gop = (fps.max(1) / 2).max(15);
+    let mut args = vec![
+        "-c:v".to_string(),
+        encoder.to_string(),
+        "-b:v".to_string(),
+        format!("{}k", bitrate_kbps.max(500)),
+        "-maxrate".to_string(),
+        format!("{}k", bitrate_kbps.max(500)),
+        "-bufsize".to_string(),
+        format!("{}k", (bitrate_kbps / 2).max(250)),
+        "-g".to_string(),
+        gop.to_string(),
+    ];
+    if encoder.ends_with("_nvenc") {
+        args.extend(
+            [
+                "-preset",
+                "p2",
+                "-tune",
+                "ull",
+                "-bf",
+                "0",
+                "-delay",
+                "0",
+                "-zerolatency",
+                "1",
+                "-rc",
+                "cbr",
+                "-multipass",
+                "qres",
+                "-refs",
+                "1",
+            ]
+            .into_iter()
+            .map(String::from),
+        );
+    } else if encoder.ends_with("_vaapi") {
+        // Use VBR (bounded by -b:v/-maxrate/-bufsize) to avoid CBR filler-data NAL bloat
+        // and native `-aud 1` instead of `h264_metadata=aud=insert` (which fails on VAAPI
+        // filler NAL unit type 12 in FFmpeg 8+ and drops all subsequent frames).
+        args.extend(["-bf", "0", "-rc_mode", "VBR", "-aud", "1"].into_iter().map(String::from));
+    } else if encoder.ends_with("_qsv") {
+        args.extend(
+            [
+                "-preset",
+                "medium",
+                "-async_depth",
+                "1",
+                "-forced_idr",
+                "1",
+                "-low_delay_brc",
+                "1",
+                "-bf",
+                "0",
+            ]
+            .into_iter()
+            .map(String::from),
+        );
+    } else if encoder == "libx264" {
+        args.extend(
+            [
+                "-preset",
+                "ultrafast",
+                "-tune",
+                "zerolatency",
+                "-x264-params",
+                "repeat-headers=1:scenecut=0",
+            ]
+            .into_iter()
+            .map(String::from),
+        );
+    } else if encoder == "libx265" {
+        args.extend(
+            [
+                "-preset",
+                "ultrafast",
+                "-tune",
+                "zerolatency",
+                "-x265-params",
+                "info=0:repeat-headers=1:scenecut=0:open-gop=0",
+            ]
+            .into_iter()
+            .map(String::from),
+        );
+    }
+    if !encoder.ends_with("_vaapi") {
+        let delimiter = match codec {
+            VideoCodec::H264 => "h264_metadata=aud=insert",
+            VideoCodec::Hevc => "hevc_metadata=aud=insert",
+        };
+        args.push("-bsf:v".to_string());
+        args.push(delimiter.to_string());
+    }
+    args
+}
+
+fn detect_ffmpeg_hw_encoder(ffmpeg: &Path, codec: VideoCodec) -> String {
+    use std::sync::Mutex;
+    struct CachedEncoders {
+        h264: String,
+        hevc: String,
+        vaapi: Option<String>,
+        nvidia: bool,
+        probed_at: std::time::Instant,
+    }
+    static DETECTED: Mutex<Option<CachedEncoders>> = Mutex::new(None);
+    let current_vaapi = find_vaapi_render_device();
+    let has_nvidia = Path::new("/dev/nvidia0").exists();
+    let has_hw_device = has_nvidia || current_vaapi.is_some();
+    if let Ok(guard) = DETECTED.lock() {
+        if let Some(cached) = guard.as_ref() {
+            let sw_only = cached.h264 == "libx264" && cached.hevc == "libx265";
+            let expired =
+                has_hw_device && sw_only && cached.probed_at.elapsed() >= HW_PROBE_FAILURE_TTL;
+            if !expired && cached.vaapi == current_vaapi && cached.nvidia == has_nvidia {
+                return match codec {
+                    VideoCodec::H264 => cached.h264.clone(),
+                    VideoCodec::Hevc => cached.hevc.clone(),
+                };
+            }
+        }
+    }
+    let output = match Command::new(ffmpeg)
+        .args(["-hide_banner", "-encoders"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
+        _ => {
+            return match codec {
+                VideoCodec::H264 => "libx264".to_string(),
+                VideoCodec::Hevc => "libx265".to_string(),
+            };
+        }
+    };
+    let vaapi_ref = current_vaapi.as_deref();
+    let h264 = select_hw_encoder_with_probe(
+        VideoCodec::H264,
+        &output,
+        has_nvidia,
+        vaapi_ref,
+        |cand, dev| probe_ffmpeg_hw_encoder(ffmpeg, cand, dev),
+    );
+    let hevc = select_hw_encoder_with_probe(
+        VideoCodec::Hevc,
+        &output,
+        has_nvidia,
+        vaapi_ref,
+        |cand, dev| probe_ffmpeg_hw_encoder(ffmpeg, cand, dev),
+    );
+    eprintln!(
+        "[piulink-linux] auto-selected ffmpeg encoders (verified): h264={h264}, hevc={hevc}, nvidia={has_nvidia}, vaapi={:?}",
+        current_vaapi
+    );
+    if let Ok(mut guard) = DETECTED.lock() {
+        *guard = Some(CachedEncoders {
+            h264: h264.clone(),
+            hevc: hevc.clone(),
+            vaapi: current_vaapi,
+            nvidia: has_nvidia,
+            probed_at: std::time::Instant::now(),
+        });
+    }
+    match codec {
+        VideoCodec::H264 => h264,
+        VideoCodec::Hevc => hevc,
     }
 }
 
@@ -735,6 +1063,10 @@ impl HostPlatformBackend for LinuxHostBackend {
         }]
     }
 
+    fn media_helper(&self) -> String {
+        resolve_media_helper()
+    }
+
     fn spawn_ffmpeg_annexb(&self, req: &VideoCaptureRequest) -> Result<Child> {
         let explicit_ffmpeg = env::var("PIULINK_FFMPEG")
             .ok()
@@ -743,13 +1075,17 @@ impl HostPlatformBackend for LinuxHostBackend {
         let display = env::var("DISPLAY").unwrap_or_else(|_| ":0.0".into());
         let preferred_enc = env::var("PIULINK_ENCODER").unwrap_or_default();
         let capture_source = env::var("PIULINK_CAPTURE_SOURCE").unwrap_or_default();
+        let use_pipewire = capture_source.eq_ignore_ascii_case("pipewire");
         let use_testsrc = capture_source.eq_ignore_ascii_case("testsrc")
-            || (!capture_source.eq_ignore_ascii_case("x11grab")
+            || (!use_pipewire
+                && !capture_source.eq_ignore_ascii_case("x11grab")
                 && env::var("DISPLAY").is_err()
                 && !can_open_x11_display(&display));
         let draw_mouse_bool = matches!(env::var("PIULINK_DRAW_MOUSE").as_deref(), Ok("1"));
 
-        if explicit_ffmpeg.is_none() && find_in_path("ffmpeg").is_none() {
+        if (use_pipewire || (explicit_ffmpeg.is_none() && find_in_path("ffmpeg").is_none()))
+            && find_in_path("gst-launch-1.0").is_some()
+        {
             if let Some(gst) = find_in_path("gst-launch-1.0") {
                 let args = build_gstreamer_args(req, use_testsrc, draw_mouse_bool, &preferred_enc);
                 let mut cmd = Command::new(&gst);
@@ -768,24 +1104,9 @@ impl HostPlatformBackend for LinuxHostBackend {
 
         let ffmpeg = explicit_ffmpeg.unwrap_or_else(resolve_media_helper);
 
-        let (encoder, muxer) = match req.codec {
-            VideoCodec::Hevc => {
-                let enc = if !preferred_enc.is_empty() && preferred_enc != "auto" {
-                    preferred_enc.clone()
-                } else {
-                    detect_ffmpeg_hw_encoder(Path::new(&ffmpeg), VideoCodec::Hevc)
-                };
-                (enc, "hevc")
-            }
-            VideoCodec::H264 => {
-                let enc = if !preferred_enc.is_empty() && preferred_enc != "auto" {
-                    preferred_enc.clone()
-                } else {
-                    detect_ffmpeg_hw_encoder(Path::new(&ffmpeg), VideoCodec::H264)
-                };
-                (enc, "h264")
-            }
-        };
+        let (encoder, muxer) = resolve_ffmpeg_encoder_choice(&preferred_enc, req.codec, |codec| {
+            detect_ffmpeg_hw_encoder(Path::new(&ffmpeg), codec)
+        })?;
 
         let draw_mouse = match env::var("PIULINK_DRAW_MOUSE").as_deref() {
             Ok("1") => "1",
@@ -796,9 +1117,7 @@ impl HostPlatformBackend for LinuxHostBackend {
         cmd.args(["-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay"]);
 
         if encoder.ends_with("_vaapi") {
-            let vaapi_dev = env::var("PIULINK_VAAPI_DEVICE")
-                .unwrap_or_else(|_| "/dev/dri/renderD128".into());
-            if Path::new(&vaapi_dev).exists() {
+            if let Some(vaapi_dev) = find_vaapi_render_device() {
                 cmd.args(["-vaapi_device", &vaapi_dev]);
             }
         }
@@ -812,6 +1131,40 @@ impl HostPlatformBackend for LinuxHostBackend {
                 &format!("testsrc2=size={}x{}:rate={fps}", req.width, req.height),
             ]);
         } else {
+            let mut input_spec = display.clone();
+            if let Some(disp_id) = req.display_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Ok(out) = Command::new("xrandr")
+                    .env("DISPLAY", &display)
+                    .arg("--query")
+                    .output()
+                {
+                    if out.status.success() {
+                        let text = String::from_utf8_lossy(&out.stdout);
+                        for line in text.lines() {
+                            if let Some(rest) = line.strip_prefix(disp_id).filter(|r| r.starts_with(" connected")) {
+                                for tok in rest.split_whitespace() {
+                                    if let Some((wh, off)) = tok.split_once('+') {
+                                        if let (Some((w, h)), Some((ox, oy))) =
+                                            (wh.split_once('x'), off.split_once('+'))
+                                        {
+                                            if w.parse::<u32>().is_ok()
+                                                && h.parse::<u32>().is_ok()
+                                                && ox.parse::<i32>().is_ok()
+                                                && oy.parse::<i32>().is_ok()
+                                            {
+                                                cmd.args(["-video_size", &format!("{w}x{h}")]);
+                                                input_spec = format!("{display}+{ox},{oy}");
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
             cmd.args([
                 "-f",
                 "x11grab",
@@ -820,7 +1173,7 @@ impl HostPlatformBackend for LinuxHostBackend {
                 "-framerate",
                 &fps.to_string(),
                 "-i",
-                &display,
+                &input_spec,
             ]);
         }
 
@@ -837,77 +1190,13 @@ impl HostPlatformBackend for LinuxHostBackend {
             cmd.args(["-vf", &scale_vf, "-pix_fmt", "yuv420p"]);
         }
 
-        let gop = (fps / 2).max(15);
-        cmd.args([
-            "-c:v",
+        cmd.args(build_ffmpeg_encoder_args(
             &encoder,
-            "-b:v",
-            &format!("{}k", req.bitrate_kbps.max(500)),
-            "-maxrate",
-            &format!("{}k", req.bitrate_kbps.max(500)),
-            "-bufsize",
-            &format!("{}k", (req.bitrate_kbps / 2).max(250)),
-            "-g",
-            &gop.to_string(),
-        ]);
-        if encoder.ends_with("_nvenc") {
-            cmd.args([
-                "-preset",
-                "p2",
-                "-tune",
-                "ull",
-                "-bf",
-                "0",
-                "-delay",
-                "0",
-                "-zerolatency",
-                "1",
-                "-rc",
-                "cbr",
-                "-multipass",
-                "qres",
-                "-refs",
-                "1",
-            ]);
-        } else if encoder.ends_with("_vaapi") {
-            cmd.args(["-bf", "0", "-rc_mode", "CBR"]);
-        } else if encoder.ends_with("_qsv") {
-            cmd.args([
-                "-preset",
-                "medium",
-                "-async_depth",
-                "1",
-                "-forced_idr",
-                "1",
-                "-low_delay_brc",
-                "1",
-                "-bf",
-                "0",
-            ]);
-        } else if encoder == "libx264" {
-            cmd.args([
-                "-preset",
-                "ultrafast",
-                "-tune",
-                "zerolatency",
-                "-x264-params",
-                "repeat-headers=1:scenecut=0",
-            ]);
-        } else if encoder == "libx265" {
-            cmd.args([
-                "-preset",
-                "ultrafast",
-                "-tune",
-                "zerolatency",
-                "-x265-params",
-                "info=0:repeat-headers=1:scenecut=0:open-gop=0",
-            ]);
-        }
-        let delimiter = match req.codec {
-            VideoCodec::H264 => "h264_metadata=aud=insert",
-            VideoCodec::Hevc => "hevc_metadata=aud=insert",
-        };
-        cmd.args(["-bsf:v", delimiter, "-f", muxer, "pipe:1"])
+            req.codec,
+            req.bitrate_kbps,
+            fps,
+        ));
+        cmd.args(["-f", muxer, "pipe:1"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
@@ -1016,5 +1305,80 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn nvenc_false_positive_falls_back_to_vaapi_then_software() {
+        let encoders = " V..... h264_nvenc \n V..... h264_vaapi \n V..... hevc_nvenc \n V..... hevc_vaapi \n";
+        // Simulate GT 1030 (/dev/nvidia0 exists, but NVENC session open fails) with working VA-API
+        let chosen = select_hw_encoder_with_probe(
+            VideoCodec::H264,
+            encoders,
+            true,
+            Some("/dev/dri/renderD128"),
+            |cand, _| cand == "h264_vaapi",
+        );
+        assert_eq!(chosen, "h264_vaapi");
+
+        // When both NVENC and VA-API fail to probe, cleanly fall back to libx264 / libx265
+        let sw_h264 = select_hw_encoder_with_probe(
+            VideoCodec::H264,
+            encoders,
+            true,
+            Some("/dev/dri/renderD128"),
+            |_, _| false,
+        );
+        assert_eq!(sw_h264, "libx264");
+
+        let sw_hevc = select_hw_encoder_with_probe(
+            VideoCodec::Hevc,
+            encoders,
+            true,
+            None,
+            |_, _| false,
+        );
+        assert_eq!(sw_hevc, "libx265");
+    }
+
+    #[test]
+    fn explicit_libx264_rejects_hevc_and_never_emits_nvenc_or_hevc_metadata_args() {
+        assert!(resolve_ffmpeg_encoder_choice("libx264", VideoCodec::Hevc, |_| unreachable!()).is_err());
+        let (enc, muxer) =
+            resolve_ffmpeg_encoder_choice(" libx264 ", VideoCodec::H264, |_| unreachable!())
+                .expect("libx264 for H264");
+        assert_eq!(enc, "libx264");
+        assert_eq!(muxer, "h264");
+
+        let args = build_ffmpeg_encoder_args(&enc, VideoCodec::H264, 10_000, 60);
+        assert!(args.windows(2).any(|w| w == ["-preset", "ultrafast"]));
+        assert!(args.windows(2).any(|w| w == ["-tune", "zerolatency"]));
+        assert!(!args.iter().any(|a| a == "p2" || a == "ull"));
+        assert!(args.iter().any(|a| a == "h264_metadata=aud=insert"));
+        assert!(!args.iter().any(|a| a == "hevc_metadata=aud=insert"));
+    }
+
+    #[test]
+    fn vaapi_uses_vbr_native_aud_and_omits_metadata_bsf() {
+        for (enc, codec) in [
+            ("h264_vaapi", VideoCodec::H264),
+            ("hevc_vaapi", VideoCodec::Hevc),
+        ] {
+            let args = build_ffmpeg_encoder_args(enc, codec, 12_000, 60);
+            assert!(args.windows(2).any(|w| w == ["-rc_mode", "VBR"]), "{args:?}");
+            assert!(args.windows(2).any(|w| w == ["-aud", "1"]), "{args:?}");
+            assert!(!args.iter().any(|a| a == "-bsf:v"), "{args:?}");
+            assert!(!args.iter().any(|a| a.contains("_metadata")), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn software_alias_resolves_per_codec() {
+        let (h264, m1) =
+            resolve_ffmpeg_encoder_choice("software", VideoCodec::H264, |_| unreachable!())
+                .unwrap();
+        assert_eq!((h264.as_str(), m1), ("libx264", "h264"));
+        let (hevc, m2) =
+            resolve_ffmpeg_encoder_choice("cpu", VideoCodec::Hevc, |_| unreachable!()).unwrap();
+        assert_eq!((hevc.as_str(), m2), ("libx265", "hevc"));
     }
 }

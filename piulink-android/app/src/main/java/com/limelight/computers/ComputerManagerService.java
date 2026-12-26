@@ -316,7 +316,10 @@ public class ComputerManagerService extends Service {
                                 populateExternalAddress(details);
                             }
                         }
-                    } catch (UnknownHostException ignored) {}
+                    } catch (UnknownHostException e) {
+                        LimeLog.info("ComputerManagerService skipped STUN probe for unresolved host "
+                                + details.activeAddress + ": " + e.getMessage());
+                    }
 
                     if (normalizedUuid != null && removedComputerUuids.contains(normalizedUuid)) {
                         releaseLocalDatabaseReference();
@@ -461,7 +464,7 @@ public class ComputerManagerService extends Service {
                         discoveryServiceConnection.wait(1000);
                     }
                 } catch (InterruptedException e) {
-                    e.printStackTrace();
+                    LimeLog.warning("waitForReady interrupted: " + e.getMessage());
 
                     // InterruptedException clears the thread's interrupt status. Since we can't
                     // handle that here, we will re-interrupt the thread to set the interrupt
@@ -476,7 +479,7 @@ public class ComputerManagerService extends Service {
                 try {
                     Thread.sleep(250);
                 } catch (InterruptedException e) {
-                    e.printStackTrace();
+                    LimeLog.warning("waitForPollingStopped interrupted: " + e.getMessage());
 
                     // InterruptedException clears the thread's interrupt status. Since we can't
                     // handle that here, we will re-interrupt the thread to set the interrupt
@@ -722,33 +725,39 @@ public class ComputerManagerService extends Service {
                 if (lan != null) queue.add(address);
             }
             List<ComputerDetails.AddressTuple> preferredLan = vpn ? new ArrayList<>(queue) : java.util.Collections.emptyList();
+            boolean hasLocalLan = !queue.isEmpty();
             // Cellular and unrelated Wi-Fi have no local address worth waiting for.
             boolean lastUsedInvite = invite != null && !history.routes.isEmpty() &&
                     history.routes.get(0).lastUsed > 0 && accepted.equals(history.routes.get(0).value);
-            int lanHeadStart = queue.isEmpty() || lastUsedInvite ? 0 : DIRECT_LAN_PREFERENCE_WINDOW_MS;
+            int lanHeadStart = !hasLocalLan || lastUsedInvite ? 0 : DIRECT_LAN_PREFERENCE_WINDOW_MS;
             addresses.removeAll(queue);
             queue.addAll(addresses);
-            LimeLog.warning("[route-probe] start host=" + saved.name +
+            LimeLog.info("[route-probe] start host=" + saved.name +
                     " candidates=" + queue.size() +
                     " preferredLan=" + preferredLan.size() +
                     " hasInvite=" + (invite != null) +
                     " lanHeadStartMs=" + lanHeadStart +
                     " vpn=" + vpn);
+            // When on cellular/remote network with no local LAN match and no P2P invite,
+            // fail fast (4s instead of 10s) so the user reaches the route picker promptly.
+            long probeTimeoutMs = invite != null ? invitationTimeoutMs : (hasLocalLan ? 10_000L : 4_000L);
             return DesktopRouteSelector.firstVerified(queue, preferredLan, address -> verifyDesktopEndpoint(saved, address),
                     invite == null ? null : () -> verifyInvitation(saved, invite, false, progress),
-                    lanHeadStart, invite == null ? 10_000 : invitationTimeoutMs);
+                    lanHeadStart, probeTimeoutMs);
         }
 
         private ComputerDetails verifyInvitation(ComputerDetails saved, HostInvite invite, boolean explicit,
                                                  java.util.function.IntConsumer progress) throws IOException, InterruptedException {
             long t0 = SystemClock.elapsedRealtime();
             DirectInviteTunnel.Path active = DirectInviteTunnel.active(ComputerManagerService.this, invite);
-            LimeLog.warning("[route-probe] invite start host=" + saved.name + " hasActiveTunnel=" + (active != null));
+            LimeLog.info("[route-probe] invite start host=" + saved.name + " hasActiveTunnel=" + (active != null));
             if (active != null && !(explicit && active.retryForExplicitInvite(ComputerManagerService.this))) {
                 if (progress != null) progress.accept(R.string.connection_verifying_saved_host);
                 ComputerDetails peer = verifyDesktopEndpoint(saved, active.address);
-                LimeLog.warning("[route-probe] invite reuse-verify ok=" + (peer != null) +
-                        " ms=" + (SystemClock.elapsedRealtime() - t0));
+                String reuseMsg = "[route-probe] invite reuse-verify ok=" + (peer != null) +
+                        " ms=" + (SystemClock.elapsedRealtime() - t0);
+                if (peer != null) LimeLog.info(reuseMsg);
+                else LimeLog.warning(reuseMsg);
                 if (peer != null) return peer;
             }
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
@@ -761,13 +770,15 @@ public class ComputerManagerService extends Service {
                         (SystemClock.elapsedRealtime() - tConn) + " err=" + e.getClass().getSimpleName() + ": " + e.getMessage());
                 throw e;
             }
-            LimeLog.warning("[route-probe] invite connect OK ms=" + (SystemClock.elapsedRealtime() - tConn));
+            LimeLog.info("[route-probe] invite connect OK ms=" + (SystemClock.elapsedRealtime() - tConn));
             if (progress != null) progress.accept(R.string.connection_verifying_saved_host);
             long tVer = SystemClock.elapsedRealtime();
             ComputerDetails verified = verifyDesktopEndpoint(saved, path.address);
-            LimeLog.warning("[route-probe] invite post-verify ok=" + (verified != null) +
+            String postVerifyMsg = "[route-probe] invite post-verify ok=" + (verified != null) +
                     " verifyMs=" + (SystemClock.elapsedRealtime() - tVer) +
-                    " totalMs=" + (SystemClock.elapsedRealtime() - t0));
+                    " totalMs=" + (SystemClock.elapsedRealtime() - t0);
+            if (verified != null) LimeLog.info(postVerifyMsg);
+            else LimeLog.warning(postVerifyMsg);
             return verified;
         }
 
@@ -799,7 +810,7 @@ public class ComputerManagerService extends Service {
                 peer.serverCert = saved.serverCert;
                 DirectInviteTunnel.retainVerified(ComputerManagerService.this, saved.uuid, address,
                         idManager.getUniqueId());
-                LimeLog.warning("[route-probe] endpoint OK ms=" +
+                LimeLog.info("[route-probe] endpoint OK ms=" +
                         (SystemClock.elapsedRealtime() - t0) + " isTunnel=" + DirectInviteTunnel.isEndpoint(address.address));
                 return peer;
             } catch (IOException | XmlPullParserException unavailable) {
@@ -1100,8 +1111,7 @@ public class ComputerManagerService extends Service {
 
             @Override
             public void notifyDiscoveryFailure(Exception e) {
-                LimeLog.severe("mDNS discovery failed");
-                e.printStackTrace();
+                LimeLog.severe("mDNS discovery failed: " + e);
             }
         };
     }
@@ -1491,7 +1501,7 @@ public class ComputerManagerService extends Service {
             com.limelight.piulink.access.DeviceAccessFlow.noteCompanionPort(newDetails.uuid, address.address, newDetails.companionPort);
             return newDetails;
         } catch (XmlPullParserException e) {
-            e.printStackTrace();
+            LimeLog.warning("Host poll XML parse failed at " + address + ": " + e.getMessage());
             return null;
         } catch (IOException e) {
             if (unreachable != null && unreachable.length > 0 && isUnreachableFailure(e)) {
@@ -1893,7 +1903,8 @@ public class ComputerManagerService extends Service {
             if (connMgr != null) {
                 try {
                     connMgr.unregisterNetworkCallback(networkCallback);
-                } catch (IllegalArgumentException ignored) {
+                } catch (IllegalArgumentException e) {
+                    LimeLog.info("ComputerManagerService unregisterNetworkCallback ignored: " + e.getMessage());
                 }
             }
             networkCallback = null;
@@ -1901,7 +1912,11 @@ public class ComputerManagerService extends Service {
 
         if (discoveryBinder != null) {
             // Unbind from the discovery service
-            unbindService(discoveryServiceConnection);
+            try {
+                unbindService(discoveryServiceConnection);
+            } catch (IllegalArgumentException e) {
+                LimeLog.info("ComputerManagerService unbind discovery ignored: " + e.getMessage());
+            }
         }
 
         // FIXME: Should await termination here but we have timeout issues in HttpURLConnection
@@ -2072,7 +2087,7 @@ public class ComputerManagerService extends Service {
                                 ) {
                                     CacheHelper.writeStringToOutputStream(cacheOut, appList);
                                 } catch (IOException e) {
-                                    e.printStackTrace();
+                                    LimeLog.warning("App list cache write failed for " + computer.uuid + ": " + e.getMessage());
                                 }
 
                                 // Reset empty count if it wasn't empty this time
@@ -2098,7 +2113,7 @@ public class ComputerManagerService extends Service {
                             ComputerManagerListener activeListener = listener;
                             if (activeListener != null && Thread.currentThread() == thread)
                                 activeListener.notifyAppListUnavailable(computer);
-                            e.printStackTrace();
+                            LimeLog.warning("App list polling failed for " + computer.name + ": " + e);
                         } finally {
                             retryStatus = checkRunning && verifiedRunningApp == null;
                             if (runningApp != null) runningApp.cancel(true);

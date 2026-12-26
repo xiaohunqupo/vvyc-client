@@ -10,8 +10,10 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
+import android.os.Build;
 import android.view.KeyEvent;
 
+import com.limelight.LimeLog;
 import com.limelight.R;
 import com.limelight.nvstream.input.KeyboardPacket;
 
@@ -102,7 +104,7 @@ public final class StreamRightDockConfig {
         public String label;
 
         public Item(String id, String type, String action, int keyCode, byte modifiers, String icon, String label) {
-            this.id = id != null && !id.isEmpty() ? id : UUID.randomUUID().toString().substring(0, 8);
+            this.id = id != null && !id.isEmpty() ? id : UUID.randomUUID().toString();
             this.type = TYPE_SHORTCUT.equals(type) ? TYPE_SHORTCUT : TYPE_FUNCTION;
             this.action = action == null ? "" : action;
             this.keyCode = keyCode;
@@ -158,7 +160,8 @@ public final class StreamRightDockConfig {
                 obj.put("modifiers", modifiers & 0x0F);
                 obj.put("icon", icon);
                 obj.put("label", label);
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                LimeLog.warning("StreamRightDockConfig.toJson failed: " + e.getMessage());
             }
             return obj;
         }
@@ -234,6 +237,7 @@ public final class StreamRightDockConfig {
             new ShortcutPreset("锁屏", "Lock PC", "lock", KeyEvent.KEYCODE_L, KeyboardPacket.MODIFIER_META),
             new ShortcutPreset("刷新", "Refresh", "switch", KeyEvent.KEYCODE_F5, (byte) 0),
             new ShortcutPreset("全屏", "Fullscreen", "pip", KeyEvent.KEYCODE_F11, (byte) 0),
+            new ShortcutPreset("大小写锁定", "Caps Lock", "lock", KeyEvent.KEYCODE_CAPS_LOCK, (byte) 0),
             new ShortcutPreset("Esc", "Esc", "back", KeyEvent.KEYCODE_ESCAPE, (byte) 0)
     ));
 
@@ -241,7 +245,10 @@ public final class StreamRightDockConfig {
 
     public static boolean isChinese(Context ctx) {
         if (ctx == null) return false;
-        String lang = ctx.getResources().getConfiguration().locale.getLanguage();
+        android.content.res.Configuration cfg = ctx.getResources().getConfiguration();
+        String lang = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !cfg.getLocales().isEmpty()
+                ? cfg.getLocales().get(0).getLanguage()
+                : cfg.locale.getLanguage();
         return "zh".equalsIgnoreCase(lang);
     }
 
@@ -267,6 +274,14 @@ public final class StreamRightDockConfig {
         return list;
     }
 
+    private static volatile boolean lastLoadCorrupted;
+
+    public static boolean consumeLoadCorrupted() {
+        boolean v = lastLoadCorrupted;
+        lastLoadCorrupted = false;
+        return v;
+    }
+
     public static List<Item> load(SharedPreferences prefs) {
         if (prefs == null) return defaults();
         String raw = prefs.getString(PREF_KEY, null);
@@ -279,7 +294,10 @@ public final class StreamRightDockConfig {
                 if (item != null) out.add(item);
             }
             return out.isEmpty() ? defaults() : out;
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            LimeLog.warning("StreamRightDockConfig.load corrupt JSON, backing up to .corrupt: " + e.getMessage());
+            prefs.edit().putString(PREF_KEY + ".corrupt", raw).apply();
+            lastLoadCorrupted = true;
             return defaults();
         }
     }

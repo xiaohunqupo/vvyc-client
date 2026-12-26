@@ -84,25 +84,41 @@ fn show_picture(
     controls: &Arc<Controls>,
     picture: Arc<FramePicture>,
 ) -> io::Result<()> {
-    *frames
-        .lock()
-        .map_err(|_| io::Error::other("Player frame queue unavailable"))? = Some(picture.clone());
+    let size_changed = {
+        let mut slot = frames
+            .lock()
+            .map_err(|_| io::Error::other("Player frame queue unavailable"))?;
+        let changed = slot
+            .as_ref()
+            .is_some_and(|prev| (prev.width, prev.height) != (picture.width, picture.height));
+        *slot = Some(picture.clone());
+        changed
+    };
     let gpu_ready = gpu_surface
         .lock()
         .ok()
         .and_then(|slot| slot.clone())
         .filter(|handle| !handle.is_failed());
     if let Some(handle) = gpu_ready {
-        let source = (picture.width, picture.height);
-        let serial = picture.serial;
-        if let Some(gpu) = picture.gpu_frame.clone() {
-            handle.submit_gpu_frame(gpu, picture, source, serial);
-        } else {
-            handle.submit_frame(picture, source, serial);
-        }
-        if !controls.first_presented.load(Ordering::Acquire) {
+        if size_changed {
+            // Defer submission to the UI thread's NEW_FRAME handler so the
+            // child-window target size, draw_viewport, and new frame are
+            // updated atomically without a transient frame/viewport mismatch.
             unsafe {
                 PostMessageW(window as HWND, NEW_FRAME, 0, 0);
+            }
+        } else {
+            let source = (picture.width, picture.height);
+            let serial = picture.serial;
+            if let Some(gpu) = picture.gpu_frame.clone() {
+                handle.submit_gpu_frame(gpu, picture, source, serial);
+            } else {
+                handle.submit_frame(picture, source, serial);
+            }
+            if !controls.first_presented.load(Ordering::Acquire) {
+                unsafe {
+                    PostMessageW(window as HWND, NEW_FRAME, 0, 0);
+                }
             }
         }
     } else {
@@ -114,7 +130,7 @@ fn show_picture(
 }
 
 pub fn run() -> io::Result<()> {
-    let config = PlayerConfig::read()?;
+    let mut config = PlayerConfig::read()?;
     let name = std::env::var("PIULINK_ENGINE_PIPE").ok().filter(|name| {
         (10..=160).contains(&name.len())
             && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
@@ -215,13 +231,26 @@ pub fn run() -> io::Result<()> {
                 VideoColor::Hdr10
             };
             if let Ok(surface) = VideoSurface::new(window, frame, color) {
+                surface.set_target_fps(config.fps);
                 state.bind_gpu_surface(window, &surface);
                 state.surface.replace(Some(surface));
                 true
             } else {
-                state.failure.set(Some(
-                    "当前显示器无法使用 HDR。请在 Windows 设置中开启 HDR，或关闭串流 HDR。",
-                ));
+                config.hdr = false;
+                let sdr_color = match (config.enable_yuv444, state.full_color_range) {
+                    (true, true) => VideoColor::Bt709Full444,
+                    (true, false) => VideoColor::Bt709Limited444,
+                    (false, true) => VideoColor::Bt709Full,
+                    (false, false) => VideoColor::Bt709Limited,
+                };
+                if let Ok(sdr_surface) = VideoSurface::new(window, frame, sdr_color) {
+                    sdr_surface.set_target_fps(config.fps);
+                    state.bind_gpu_surface(window, &sdr_surface);
+                    state.surface.replace(Some(sdr_surface));
+                }
+                crate::stream_bar::push_hot_apply_toast(
+                    "当前显示器未开启 HDR，已自动平滑切换为 SDR 串流",
+                );
                 false
             }
         } else {
@@ -274,6 +303,7 @@ pub fn run() -> io::Result<()> {
             ),
             rate_started: Instant::now(),
             rate_sampled: Instant::now(),
+            pending_cursor_hide_resend: false,
         };
         let _ = state.input.send(Input::Extension {
             operation: 0,

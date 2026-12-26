@@ -828,6 +828,7 @@ impl AppleAppController {
                 if id.is_empty() || id.len() > 64 {
                     return Some(DispatchResult::err(action, "无效的公告 ID。"));
                 }
+                let prev_dismissed = self.state.dismissed_announcements.clone();
                 if !self.state.dismissed_announcements.iter().any(|x| x == id) {
                     if self.state.dismissed_announcements.len() >= 200 {
                         self.state.dismissed_announcements.remove(0);
@@ -840,6 +841,7 @@ impl AppleAppController {
                         &self.state.dismissed_announcements,
                         &self.state.skipped_update_version,
                     ) {
+                        self.state.dismissed_announcements = prev_dismissed;
                         return Some(DispatchResult::err(action, err));
                     }
                 }
@@ -854,6 +856,7 @@ impl AppleAppController {
                 if ver.is_empty() || ver.len() > 64 {
                     return Some(DispatchResult::err(action, "无效的版本号。"));
                 }
+                let prev_skipped = self.state.skipped_update_version.clone();
                 self.state.skipped_update_version = ver.to_owned();
                 #[cfg(target_os = "macos")]
                 if self.mac_rt.is_some() {
@@ -861,6 +864,7 @@ impl AppleAppController {
                         &self.state.dismissed_announcements,
                         &self.state.skipped_update_version,
                     ) {
+                        self.state.skipped_update_version = prev_skipped;
                         return Some(DispatchResult::err(action, err));
                     }
                 }
@@ -1056,7 +1060,8 @@ impl AppleAppController {
             }
 
             // --- Logs / Updates / Community ---
-            "refresh-logs" | "copy-logs" | "open-log-dir" | "export-skill" | "open-updates"
+            "refresh-logs" | "copy-logs" | "open-log-dir" | "export-skill"
+            | "export-diagnostics-report" | "open-updates"
             | "check-updates" | "choose-update-base" | "open-website" => {
                 let mut res = DispatchResult::ok(action, format!("已执行 {action}。"));
                 if (action == "open-updates" || action == "check-updates") && !self.state.app_store {
@@ -1101,6 +1106,24 @@ impl AppleAppController {
                         res.external_url = Some(format!("file://{home}/Library/Logs/PiuLink"));
                     }
                 } else if action == "export-skill" {
+                    #[cfg(target_os = "macos")]
+                    if let Some(rt) = self.mac_rt.as_ref() {
+                        match rt.export_skill_zip() {
+                            Ok(path) => {
+                                let msg = format!("已导出 AI 诊断 Skill 包：{}", path.display());
+                                self.state.toast = Some(msg.clone());
+                                res.message = msg;
+                                if let Some(parent) = path.parent() {
+                                    res.external_url = Some(format!("file://{}", parent.display()));
+                                }
+                            }
+                            Err(err) => {
+                                self.state.toast = Some(err.clone());
+                                return Some(DispatchResult::err(action, err));
+                            }
+                        }
+                    }
+                } else if action == "export-diagnostics-report" {
                     #[cfg(target_os = "macos")]
                     if let Some(rt) = self.mac_rt.as_ref() {
                         match rt.export_diagnostics_report(&self.state) {

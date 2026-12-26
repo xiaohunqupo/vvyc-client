@@ -64,6 +64,7 @@ struct Owned {
     helper: Helper,
     session: Option<Arc<AtomicBool>>,
     multi_mode: bool,
+    hidpi: bool,
 }
 
 pub(crate) struct DetachedDisplay(#[allow(dead_code)] Owned);
@@ -148,6 +149,14 @@ impl VirtualDisplays {
             .any(|entry| entry.display.id == id && entry.multi_mode)
     }
 
+    pub(crate) fn display_state(&mut self, id: u32) -> Option<(Display, bool)> {
+        self.reap();
+        self.displays
+            .iter()
+            .find(|entry| entry.display.id == id)
+            .map(|entry| (entry.display, entry.hidpi))
+    }
+
     pub(crate) fn record_size(
         &mut self,
         id: u32,
@@ -220,6 +229,7 @@ impl VirtualDisplays {
         entry.display.width = actual_w;
         entry.display.height = actual_h;
         entry.display.fps = actual_fps;
+        entry.hidpi = hidpi;
         Ok(())
     }
 
@@ -304,6 +314,7 @@ impl VirtualDisplays {
             helper: process,
             session,
             multi_mode,
+            hidpi: false,
         });
         Ok(id)
     }
@@ -481,6 +492,18 @@ fn create(
         .and_then(|id| id.parse::<u32>().ok())
         .filter(|id| *id != 0)
         .ok_or(ErrorKind::InvalidData)?;
+    if let Some(stdout) = helper.stdout.as_mut() {
+        let mut extra = [0u8; 1];
+        loop {
+            match stdout.read(&mut extra) {
+                Ok(0) => return Err(ErrorKind::BrokenPipe.into()),
+                Ok(_) => return Err(ErrorKind::InvalidData.into()),
+                Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
     if helper.child.try_wait()?.is_some() {
         return Err(ErrorKind::BrokenPipe.into());
     }

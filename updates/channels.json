@@ -1,28 +1,4 @@
 {
-  "android-client": {
-    "version": "0.7.3",
-    "tag": "v0.7.3",
-    "name": "PiuLink-v0.7.3-android-universal.apk",
-    "bytes": 17452425,
-    "sha256": "c8a538eec14d53e45f9bf0f29329b4fcc81a4228afb923662a751f541f59bf07",
-    "mapSha256": "847824d8ad96f822514cbba8423049b572b1d39fe4f56ecbad6cfe6bad76ee0e"
-  },
-  "android-arm64": {
-    "version": "0.7.3",
-    "tag": "v0.7.3",
-    "name": "PiuLink-v0.7.3-android-arm64-v8a.apk",
-    "bytes": 6556512,
-    "sha256": "e530ba660cfa24ce981c09272ef3188093a10c2c9e0a65981ee12f472cdeb97d",
-    "mapSha256": "178b0328cf863f7d781f5bce319cdbba58cc029a0d9af97f423c590a12b0f734"
-  },
-  "mac-arm64": {
-    "version": "0.7.3",
-    "tag": "v0.7.3",
-    "name": "PiuLink-v0.7.3-macos-arm64-unsigned.zip",
-    "bytes": 8468646,
-    "sha256": "5fbc69786b5a5bcffc47d20d05c554176f727452dd71d67d963fc1594da463e6",
-    "mapSha256": "bd109c08c857fe98343296401742afff5ee536cb36d0b2e52b7919a1dac80646"
-  },
   "mac-x64": {
     "version": "0.7.3",
     "tag": "v0.7.3",
@@ -111,14 +87,6 @@
     "sha256": "48b25f2055669ae9823f07309e0044941791c66c0c7830e8aa94e343e74c390c",
     "mapSha256": "90117e54067a5102c2fd358ff2c853270f0d1f0ba092e8ae952e4026a8b50027"
   },
-  "linux-suite": {
-    "version": "0.7.3",
-    "tag": "v0.7.3",
-    "name": "PiuLink-v0.7.3-linux-amd64.deb",
-    "bytes": 3388264,
-    "sha256": "914df6833ab6f71ce8c1262b90a52152f3c5839ed64ca7dc23d7a02de676c857",
-    "mapSha256": "8a14ed2972c5a00469e9c3c5d2fca8e1064751c3e63da3da484dc7b2ea8e6b5e"
-  },
   "win-assist": {
     "version": "0.7.2",
     "tag": "v0.7.2",
@@ -143,28 +111,67 @@
     "sha256": "220335b43fb70a40005a6fd900cad18e5cae107c9dde93759fd4868b8c662808",
     "mapSha256": "7dbaaea5b8c1e7345c377d35c37b878daa055a5655d9cb6c0f5ccb140f783184"
   },
+  "android-arm64": {
+    "version": "0.7.9",
+    "tag": "v0.7.9",
+    "name": "PiuLink-v0.7.9-android-arm64-v8a.apk",
+    "bytes": 6688408,
+    "sha256": "81fc5feb3ca9b508442c58b38308d216d58ea43f0e4f09ca43f13c673d268c7a",
+    "mapSha256": "24e82e72c66e472581487fba7c5961dca3eb7a6ce1ee0848b84188bab806d4da",
+    "minCompatibleProtocolVersion": "0.7.0"
+  },
+  "android-client": {
+    "version": "0.7.9",
+    "tag": "v0.7.9",
+    "name": "PiuLink-v0.7.9-android-universal.apk",
+    "bytes": 17781093,
+    "sha256": "7c74bb3606ce334c08d5de249f181e75d55bb6fa859bb88fe54464fa9af0a012",
+    "mapSha256": "a6556afcedc9f6a664b2c256dc66acf68f88266e675af5a7ae5003ea6edaed39",
+    "minCompatibleProtocolVersion": "0.7.0"
+  },
+  "linux-suite": {
+    "version": "0.7.9",
+    "tag": "v0.7.9",
+    "name": "PiuLink-v0.7.9-linux-amd64.deb",
+    "bytes": 3517416,
+    "sha256": "b18668f465fe3b7639acc1a7e5d89332227253d0758fa9474fc8d1564568bc97",
+    "mapSha256": "ff6f75c035e38057decb95e6c1497740cf594265e2d05fecbfab8cc8d999c81a",
+    "minCompatibleProtocolVersion": "0.7.0"
+  },
+  "mac-arm64": {
+    "version": "0.7.9",
+    "tag": "v0.7.9",
+    "name": "PiuLink-v0.7.9-macos-arm64-unsigned.zip",
+    "bytes": 8726536,
+    "sha256": "443eb7eb5971283bd042e2f3f6522335874e25641b593da7c6a78938db7e846e",
+    "mapSha256": "449dc331b585f3d87c9f5fb50096de82425da08234a7044b9a27f835b7e1c26d",
+    "minCompatibleProtocolVersion": "0.7.0"
+  },
   "win-suite": {
-    "version": "0.7.3",
-    "tag": "v0.7.3",
-    "name": "PiuLink-v0.7.3-win-x64.exe",
-    "bytes": 20109791,
-    "sha256": "65f1bb95998d5594f7a63fee2447410258665e319c7fcd370f8d96ed213511a6",
-    "mapSha256": "810a60c4c0861b5121c4189de9398a52efcf7bc55f6530c099a6a17c773ce15f"
+    "version": "0.7.9",
+    "tag": "v0.7.9",
+    "name": "PiuLink-v0.7.9-win-x64.exe",
+    "bytes": 20399283,
+    "sha256": "f1ac4413417867f673127e89af50fb926232186250df8a3d6af5d461b22daed5",
+    "mapSha256": "b4aa6e4e465209f22fe1cd924c92c5b639c1b0cca2a4c8565373b5efea0622e1",
+    "minCompatibleProtocolVersion": "0.7.0"
   },
   "win-host": {
-    "version": "0.7.3",
-    "tag": "v0.7.3",
-    "name": "PiuLink-v0.7.3-win-x64.exe",
-    "bytes": 20109791,
-    "sha256": "65f1bb95998d5594f7a63fee2447410258665e319c7fcd370f8d96ed213511a6",
-    "mapSha256": "810a60c4c0861b5121c4189de9398a52efcf7bc55f6530c099a6a17c773ce15f"
+    "version": "0.7.9",
+    "tag": "v0.7.9",
+    "name": "PiuLink-v0.7.9-win-x64.exe",
+    "bytes": 20399283,
+    "sha256": "f1ac4413417867f673127e89af50fb926232186250df8a3d6af5d461b22daed5",
+    "mapSha256": "b4aa6e4e465209f22fe1cd924c92c5b639c1b0cca2a4c8565373b5efea0622e1",
+    "minCompatibleProtocolVersion": "0.7.0"
   },
   "win-client": {
-    "version": "0.7.3",
-    "tag": "v0.7.3",
-    "name": "PiuLink-v0.7.3-win-x64.exe",
-    "bytes": 20109791,
-    "sha256": "65f1bb95998d5594f7a63fee2447410258665e319c7fcd370f8d96ed213511a6",
-    "mapSha256": "810a60c4c0861b5121c4189de9398a52efcf7bc55f6530c099a6a17c773ce15f"
+    "version": "0.7.9",
+    "tag": "v0.7.9",
+    "name": "PiuLink-v0.7.9-win-x64.exe",
+    "bytes": 20399283,
+    "sha256": "f1ac4413417867f673127e89af50fb926232186250df8a3d6af5d461b22daed5",
+    "mapSha256": "b4aa6e4e465209f22fe1cd924c92c5b639c1b0cca2a4c8565373b5efea0622e1",
+    "minCompatibleProtocolVersion": "0.7.0"
   }
 }

@@ -52,6 +52,8 @@ pub(super) fn render_client_settings_only(mut state: Signal<MatteUiState>) -> El
     let reduced = s.reduced_motion;
     let logs_txt = s.logs_text.clone();
     let logs_loading = s.logs_loading;
+    let qos_probe_busy = s.qos_probe_busy;
+    let qos_probe_text = s.qos_probe_text.clone();
     let diag_desc = s.diag_desc.clone();
     let diag_busy = s.diag_busy;
     let diag_res = s.diag_result.clone();
@@ -297,6 +299,7 @@ pub(super) fn render_client_settings_only(mut state: Signal<MatteUiState>) -> El
                                         div { class: "p-note", "显示采集：{diag_display_text}" }
                                         div { class: "p-note", "虚拟显示驱动：{diag_vdd_text}" }
                                         div { class: "p-note", "远程邀请开关：{diag_enabled_text}" }
+                                        div { class: "p-note", "运营商 UDP QoS 探测：{qos_probe_text}" }
                                     }
                                     div { class: "p-inline-actions", style: "margin-top: 12px; flex-wrap: wrap;",
                                         button {
@@ -312,6 +315,24 @@ pub(super) fn render_client_settings_only(mut state: Signal<MatteUiState>) -> El
                                                 });
                                             },
                                             "重新自查"
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "p-btn p-secondary v6-sm",
+                                            disabled: qos_probe_busy,
+                                            onclick: move |_| {
+                                                {
+                                                    let mut st = state.write();
+                                                    st.qos_probe_busy = true;
+                                                    st.qos_probe_text = "正在探测中（轻量 UDP 突发包检测，约 1.2 秒）…".to_string();
+                                                }
+                                                let tx = state.read().tx.clone();
+                                                std::thread::spawn(move || {
+                                                    let summary = settings::run_udp_qos_probe();
+                                                    let _ = tx.send(UiEvent::QosProbeFinished(summary));
+                                                });
+                                            },
+                                            if qos_probe_busy { "QoS 探测中…" } else { "QoS 探测" }
                                         }
                                         if host_installed && !host_ready && !svc_not_installed {
                                             if svc_running_port_down {
@@ -554,7 +575,36 @@ pub(super) fn render_client_settings_only(mut state: Signal<MatteUiState>) -> El
                                         }
                                     }
                                     if !diag_res.is_empty() {
-                                        p { class: "p-note", style: "margin-top: 10px;", "{diag_res}" }
+                                        div {
+                                            class: "p-inline-actions",
+                                            style: "margin-top: 10px; align-items: center; gap: 10px; flex-wrap: wrap;",
+                                            p { class: "p-note", style: "margin: 0; user-select: text;", "{diag_res}" }
+                                            if let Some(receipt) = diag_res
+                                                .split_once("回执编号：")
+                                                .map(|(_, r)| r.trim().to_owned())
+                                                .filter(|r| !r.is_empty())
+                                            {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "p-btn v6-sm",
+                                                    onclick: move |_| {
+                                                        if super::actions::copy_text(&receipt) {
+                                                            super::actions::announce(
+                                                                state,
+                                                                format!("已复制回执编号：{receipt}"),
+                                                            );
+                                                        } else {
+                                                            super::actions::announce(
+                                                                state,
+                                                                "复制失败，请手动选中复制",
+                                                            );
+                                                        }
+                                                    },
+                                                    Icon { kind: IconKind::Copy, size: 14 }
+                                                    span { "复制回执编号" }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -634,7 +684,11 @@ pub(super) fn render_client_settings_only(mut state: Signal<MatteUiState>) -> El
                                                     class: "p-btn p-tint v6-sm",
                                                     disabled: upd_busy,
                                                     onclick: move |_| {
-                                                        state.write().update_busy = true;
+                                                        {
+                                                            let mut st = state.write();
+                                                            st.update_busy = true;
+                                                            st.update_status = "正在下载并校验增量更新，请稍候…".to_string();
+                                                        }
                                                         let exe = exe_dl.clone();
                                                         let rel_c = rel.clone();
                                                         let tx = state.read().tx.clone();

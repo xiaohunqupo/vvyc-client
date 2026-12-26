@@ -18,7 +18,12 @@ pub use controls::{
     pl_client_stream_controls_request_disconnect, pl_client_stream_controls_reset,
     pl_client_stream_controls_set, pl_client_stream_controls_set_mic, BitrateState, ControlState,
 };
-pub(crate) use display::{display_items_snapshot, DisplayItem};
+pub(crate) use display::{
+    capture_display_items, display_items_snapshot, display_state_revision, pending_capture_target,
+    DisplayItem,
+};
+#[cfg(test)]
+pub(crate) use display::{set_display_items_for_test, DISPLAY_TEST_LOCK};
 #[allow(unused_imports)]
 pub use display::{
     pl_client_stream_display_finish, pl_client_stream_display_item_count,
@@ -41,8 +46,9 @@ pub(crate) use theme::{
     load_custom_shortcuts, CustomShortcut, BITRATE, BITRATES, BUILTIN_SHORTCUTS, DISPLAY_APPLIED,
     DISPLAY_FAILED, DISPLAY_MODE, DISPLAY_PENDING, FRAME_RATES, MACOS_BUILTIN_SHORTCUTS, MOD_ALT,
     MOD_CTRL, MOD_META, MOD_SHIFT, OPEN_FILE_TRANSFER, REFRESH_DISPLAY_MENU, SEND_CTRL_ALT_DEL,
-    SEND_CUSTOM_SHORTCUT, SEND_SHORTCUT_PRESET, SIZE_EDGES, TOGGLE_COMPACT, TOGGLE_HOST_SCREEN_OFF,
-    TOGGLE_LOCK_ON_DISCONNECT, TOGGLE_SYSTEM_KEYS, TOGGLE_VIEW_ONLY,
+    SEND_CUSTOM_SHORTCUT, SEND_SHORTCUT_PRESET, SET_VIEWPORT_ZOOM, SIZE_EDGES,
+    TOGGLE_BORDERLESS_WINDOW, TOGGLE_COMPACT, TOGGLE_HOST_SCREEN_OFF, TOGGLE_LOCK_ON_DISCONNECT,
+    TOGGLE_SYSTEM_KEYS, TOGGLE_VIEW_ONLY, VIEWPORT_ZOOM_LEVELS,
 };
 #[allow(unused_imports)]
 pub use theme::{

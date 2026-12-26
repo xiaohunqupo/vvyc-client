@@ -3,10 +3,83 @@ use super::server::{read_framed_json, write_framed_json};
 use super::types::*;
 use crate::access_authority::PasswordVerifyError;
 use crate::tls_identity::compute_cert_sha256_upper;
+use base64::Engine as _;
 use rustls::{ServerConnection, StreamOwned};
 use std::io::{ErrorKind, Read};
 use std::net::{IpAddr, TcpStream};
 use std::time::{Duration, Instant};
+
+const P256_SPKI_PREFIX: &[u8] = &[
+    0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08,
+    0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+];
+
+fn verify_optional_nonce_proof(
+    proof: &serde_json::Value,
+    peer_cert: &[u8],
+    host_fp: &str,
+    peer_fp: &str,
+    nonce: &str,
+) -> bool {
+    if let Some(echoed) = proof.get("nonce").and_then(|v| v.as_str()) {
+        if !echoed.eq_ignore_ascii_case(nonce) {
+            return false;
+        }
+    }
+    let Some(sig_b64) = proof
+        .get("signature")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        // Mutual TLS CertificateVerify already authenticated peer key possession for this session.
+        return true;
+    };
+    let Ok(sig_bytes) = base64::engine::general_purpose::STANDARD.decode(sig_b64) else {
+        return false;
+    };
+    let v1_msg = format!("piulink-device-access-v1\n{host_fp}\n{nonce}\n{peer_fp}");
+    let algs = rustls::crypto::ring::default_provider()
+        .signature_verification_algorithms;
+    // Clients use a dedicated ECDSA P-256 DeviceAccessKey (separate from the mTLS streaming cert).
+    // Strictly validate canonical DER SPKI encoding and bind the signature to the exact v1
+    // transcript (host_fp + nonce + mTLS peer_fp) using ECDSA_NISTP256_SHA256 only.
+    if let Some(key_b64) = proof
+        .get("key")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let Ok(pub_spki) = base64::engine::general_purpose::STANDARD.decode(key_b64) else {
+            return false;
+        };
+        if pub_spki.len() != P256_SPKI_PREFIX.len() + 65
+            || !pub_spki.starts_with(P256_SPKI_PREFIX)
+        {
+            return false;
+        }
+        let point = &pub_spki[P256_SPKI_PREFIX.len()..];
+        if point[0] != 0x04 {
+            return false;
+        }
+        return algs
+            .mapping
+            .iter()
+            .find(|(scheme, _)| *scheme == rustls::SignatureScheme::ECDSA_NISTP256_SHA256)
+            .is_some_and(|(_, p256_algs)| {
+                p256_algs
+                    .iter()
+                    .any(|alg| alg.verify_signature(point, v1_msg.as_bytes(), &sig_bytes).is_ok())
+            });
+    }
+    let Ok((_, cert)) = x509_parser::parse_x509_certificate(peer_cert) else {
+        return false;
+    };
+    let spki_key = cert.tbs_certificate.subject_pki.subject_public_key.data.as_ref();
+    algs.all
+        .iter()
+        .any(|alg| alg.verify_signature(spki_key, v1_msg.as_bytes(), &sig_bytes).is_ok())
+}
 
 pub(super) fn handle_device_access_tls(
     tls: &mut StreamOwned<ServerConnection, TcpStream>,
@@ -29,6 +102,17 @@ pub(super) fn handle_device_access_tls(
     write_framed_json(tls, &serde_json::json!({ "nonce": nonce }))?;
 
     let proof = read_framed_json(tls)?;
+    let (_, live_fp) = ctx.live_tls_and_fingerprint();
+    if !verify_optional_nonce_proof(&proof, peer_cert.as_ref(), &live_fp, &peer_fp, &nonce) {
+        return write_framed_json(
+            tls,
+            &serde_json::json!({
+                "status": "ProofRejected",
+                "method": "signature",
+                "launchPermit": serde_json::Value::Null,
+            }),
+        );
+    }
     let device_name = proof
         .get("name")
         .and_then(|v| v.as_str())

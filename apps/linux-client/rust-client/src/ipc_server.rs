@@ -15,13 +15,14 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
+    mpsc, Arc, Mutex,
 };
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use crate::{
@@ -93,11 +94,150 @@ struct ServerState {
     token: String,
     smoke_mode: bool,
     verify_all_buttons: bool,
-    players: PlayerManager,
+    players: Arc<PlayerManager>,
     active_p2p_tunnels: Mutex<HashMap<String, p2p_tunnel::P2pTunnelHandle>>,
     file_queue: Arc<FileQueueWorker>,
+    picker_tokens: Mutex<HashMap<String, PathBuf>>,
     smoke_ack: Arc<Mutex<Option<SmokeAck>>>,
     on_smoke_ack: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>,
+}
+
+fn build_set_displays_ipc_payload(
+    inv: &piulink_client_app::CompanionInventory,
+    active_device_id: Option<&str>,
+    active_index_override: Option<i32>,
+) -> Value {
+    let mut sorted: Vec<_> = inv.displays.iter().collect();
+    sorted.sort_by_key(|d| d.capture_index);
+    let current_pos = active_index_override
+        .and_then(|sel_idx| {
+            sorted.iter().enumerate().position(|(pos, d)| {
+                i32::try_from(d.capture_index).unwrap_or(pos as i32) == sel_idx
+            })
+        })
+        .or_else(|| {
+            active_device_id
+                .filter(|s| !s.is_empty())
+                .and_then(|sel_id| {
+                    sorted
+                        .iter()
+                        .position(|d| d.device_id.eq_ignore_ascii_case(sel_id))
+                })
+        })
+        .or_else(|| sorted.iter().position(|d| d.is_selected))
+        .or_else(|| sorted.iter().position(|d| d.is_primary))
+        .or_else(|| (!sorted.is_empty()).then_some(0));
+
+    let items: Vec<Value> = sorted
+        .iter()
+        .enumerate()
+        .map(|(pos, d)| {
+            let idx = i32::try_from(d.capture_index).unwrap_or(pos as i32);
+            let current = current_pos == Some(pos);
+            json!({
+                "index": idx,
+                "title": d.name,
+                "primary": d.is_primary,
+                "current": current,
+                "virtual": d.is_virtual,
+                "width": d.width,
+                "height": d.height,
+            })
+        })
+        .collect();
+    let mut payload = json!({
+        "protocolVersion": 1,
+        "command": "setDisplays",
+        "displays": items,
+    });
+    if let Some(sel_idx) = active_index_override {
+        payload["appliedDisplayIndex"] = json!(sel_idx);
+    }
+    payload
+}
+
+fn build_select_display_error_ipc_payload(display_index: i32, detail: &str) -> Value {
+    json!({
+        "protocolVersion": 1,
+        "error": "control_failed",
+        "command": "selectDisplay",
+        "displayIndex": display_index,
+        "detail": detail,
+    })
+}
+
+fn next_display_select_seq(
+    seq_map: &Mutex<HashMap<String, u64>>,
+    session_id: &str,
+) -> u64 {
+    let mut guard = seq_map.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = guard.entry(session_id.to_string()).or_insert(0);
+    *entry = entry.wrapping_add(1);
+    *entry
+}
+
+fn is_latest_display_select_seq(
+    seq_map: &Mutex<HashMap<String, u64>>,
+    session_id: &str,
+    seq: u64,
+) -> bool {
+    let guard = seq_map.lock().unwrap_or_else(|e| e.into_inner());
+    guard.get(session_id).copied() == Some(seq)
+}
+
+fn push_remote_displays_snapshot_async(
+    players: Arc<PlayerManager>,
+    session_id: String,
+    host: String,
+    companion_port: u16,
+    identity: gamestream::ClientIdentity,
+    pinned_fp: [u8; 32],
+    active_device_id: Option<String>,
+    active_index_override: Option<i32>,
+) {
+    thread::spawn(move || {
+        let timeout = Duration::from_secs(6);
+        let inv = companion::fetch_companion_displays_http_mtls(
+            &host,
+            companion_port,
+            &identity,
+            pinned_fp,
+            timeout,
+        )
+        .or_else(|_| {
+            companion::fetch_companion_displays_mtls(
+                &host,
+                companion_port,
+                &identity,
+                pinned_fp,
+                timeout,
+            )
+        });
+        let Ok(inv) = inv else {
+            return;
+        };
+        let payload = build_set_displays_ipc_payload(
+            &inv,
+            active_device_id.as_deref(),
+            active_index_override,
+        );
+        // Retry briefly while player connects its Unix IPC socket on startup
+        for attempt in 0..8 {
+            if players
+                .send_stream_ipc_command(Some(&session_id), &payload)
+                .is_ok()
+            {
+                break;
+            }
+            if attempt < 7 {
+                thread::sleep(Duration::from_millis(120));
+            }
+        }
+    });
+}
+
+fn ct_token_eq(provided: &str, expected: &str) -> bool {
+    provided.len() == expected.len() && bool::from(provided.as_bytes().ct_eq(expected.as_bytes()))
 }
 
 fn trigger_file_queue_drainer(paths: ClientPaths, worker: Arc<FileQueueWorker>) {
@@ -156,17 +296,18 @@ fn trigger_file_queue_drainer(paths: ClientPaths, worker: Arc<FileQueueWorker>) 
 
             let upload_res: Result<u64> = (|| {
                 let reg = load_registry(&paths)?;
-                let (host, companion_port) = if let Some(rec) = reg.get_by_uuid(&item.host_uuid) {
-                    let h = rec
-                        .preferred_address()
-                        .ok_or_else(|| anyhow::anyhow!("host '{}' has no address", rec.name))?;
-                    (
-                        h.to_string(),
-                        rec.companion_port.unwrap_or(DEFAULT_COMPANION_PORT),
-                    )
-                } else {
-                    (item.host_uuid.clone(), DEFAULT_COMPANION_PORT)
-                };
+                let rec = reg
+                    .get_by_uuid(&item.host_uuid)
+                    .or_else(|| reg.get_by_address(&item.host_uuid))
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("host '{}' not found or not paired", item.host_uuid)
+                    })?;
+                let host = rec
+                    .preferred_address()
+                    .ok_or_else(|| anyhow::anyhow!("host '{}' has no address", rec.name))?
+                    .to_string();
+                let companion_port = rec.companion_port.unwrap_or(DEFAULT_COMPANION_PORT);
+                let pinned_fp = crate::require_pinned_host_fp(rec)?;
                 if local_host::is_self_host_address(&host) {
                     anyhow::bail!("不能连接本机作为远程主机。");
                 }
@@ -175,6 +316,7 @@ fn trigger_file_queue_drainer(paths: ClientPaths, worker: Arc<FileQueueWorker>) 
                     &host,
                     companion_port,
                     &identity,
+                    pinned_fp,
                     &PathBuf::from(&item.local_path),
                     Duration::from_secs(60),
                 )?;
@@ -260,43 +402,69 @@ pub fn start_ipc_server_with_options(
     let smoke_ack = Arc::new(Mutex::new(None));
     let on_smoke_ack: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>> = Arc::new(Mutex::new(None));
 
-    let players = PlayerManager::new();
+    let file_queue = Arc::new(FileQueueWorker::default());
+    let players = Arc::new(PlayerManager::new());
     let drop_paths = paths.clone();
+    let drop_queue = Arc::clone(&file_queue);
     players.set_drop_handler(Arc::new(move |ev| {
-        let host = ev
+        let Ok(reg) = load_registry(&drop_paths) else {
+            return;
+        };
+        let rec = ev
             .host_uuid
             .as_deref()
-            .and_then(|uuid| {
-                load_registry(&drop_paths)
-                    .ok()
-                    .and_then(|reg| reg.get_by_uuid(uuid).and_then(|r| r.preferred_address().map(str::to_owned)))
-            })
-            .unwrap_or_else(|| {
+            .and_then(|uuid| reg.get_by_uuid(uuid))
+            .or_else(|| {
                 let raw = ev.endpoint.trim();
-                raw.rsplit_once(':')
+                let bare = raw
+                    .rsplit_once(':')
                     .filter(|(_, port)| port.parse::<u16>().is_ok())
-                    .map(|(h, _)| h.trim_matches(['[', ']']).to_owned())
-                    .unwrap_or_else(|| raw.to_owned())
+                    .map(|(h, _)| h.trim_matches(['[', ']']))
+                    .unwrap_or(raw);
+                reg.get_by_address(bare)
             });
+        let Some(rec) = rec else {
+            crate::append_client_log(&format!(
+                "drop-upload[{}] rejected: no paired host record for {}",
+                ev.session_id, ev.endpoint
+            ));
+            return;
+        };
+        let Some(host) = rec.preferred_address().map(str::to_owned) else {
+            return;
+        };
         if host.is_empty() || local_host::is_self_host_address(&host) {
             return;
         }
+        let Ok(pinned_fp) = crate::require_pinned_host_fp(rec) else {
+            crate::append_client_log(&format!(
+                "drop-upload[{}] rejected: host '{}' lacks pinned TLS certificate",
+                ev.session_id, rec.name
+            ));
+            return;
+        };
+        let companion_port = rec.companion_port.unwrap_or(DEFAULT_COMPANION_PORT);
         let Ok(identity) = gamestream::ClientIdentity::load_or_create(&drop_paths.identity_dir()) else {
             return;
         };
-        let host_uuid = ev.host_uuid.unwrap_or_else(|| host.clone());
+        let host_uuid = rec.uuid.clone();
         for raw_path in ev.paths {
             let local_path = PathBuf::from(&raw_path);
-            let mut store = files::FileTransferStore::load(&drop_paths.files_file()).unwrap_or_default();
-            let item_id = store.enqueue_send(&host_uuid, &local_path).ok().map(|item| {
-                store.mark_in_progress(&item.id);
-                let _ = store.save(&drop_paths.files_file());
-                item.id
-            });
+            let item_id = {
+                let _guard = drop_queue.store_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let mut store =
+                    files::FileTransferStore::load(&drop_paths.files_file()).unwrap_or_default();
+                store.enqueue_send(&host_uuid, &local_path).ok().map(|item| {
+                    store.mark_in_progress(&item.id);
+                    let _ = store.save(&drop_paths.files_file());
+                    item.id
+                })
+            };
             match companion::upload_dropped_transfer_file(
                 &host,
-                DEFAULT_COMPANION_PORT,
+                companion_port,
                 &identity,
+                pinned_fp,
                 &local_path,
                 ev.drop_nx,
                 ev.drop_ny,
@@ -304,6 +472,9 @@ pub fn start_ipc_server_with_options(
             ) {
                 Ok(uploaded) => {
                     if let Some(id) = item_id {
+                        let _guard = drop_queue.store_lock.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut store =
+                            files::FileTransferStore::load(&drop_paths.files_file()).unwrap_or_default();
                         store.mark_completed(&id, uploaded.size_bytes);
                         let _ = store.save(&drop_paths.files_file());
                     }
@@ -314,6 +485,9 @@ pub fn start_ipc_server_with_options(
                 }
                 Err(err) => {
                     if let Some(id) = item_id {
+                        let _guard = drop_queue.store_lock.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut store =
+                            files::FileTransferStore::load(&drop_paths.files_file()).unwrap_or_default();
                         store.mark_failed(&id, err.to_string());
                         let _ = store.save(&drop_paths.files_file());
                     }
@@ -327,7 +501,88 @@ pub fn start_ipc_server_with_options(
         }
     }));
 
-    let file_queue = Arc::new(FileQueueWorker::default());
+    let display_paths = paths.clone();
+    let display_players = Arc::clone(&players);
+    let display_select_seq: Arc<Mutex<HashMap<String, u64>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    players.set_display_select_handler(Arc::new(move |ev| {
+        let my_seq = next_display_select_seq(&display_select_seq, &ev.session_id);
+        let Ok(reg) = load_registry(&display_paths) else {
+            return;
+        };
+        let rec = ev
+            .host_uuid
+            .as_deref()
+            .and_then(|uuid| reg.get_by_uuid(uuid))
+            .or_else(|| {
+                let raw = ev.endpoint.trim();
+                let bare = raw
+                    .rsplit_once(':')
+                    .filter(|(_, port)| port.parse::<u16>().is_ok())
+                    .map(|(h, _)| h.trim_matches(['[', ']']))
+                    .unwrap_or(raw);
+                reg.get_by_address(bare)
+            });
+        let Some(rec) = rec else {
+            return;
+        };
+        let Some(host) = rec.preferred_address().map(str::to_owned) else {
+            return;
+        };
+        if local_host::is_self_host_address(&host) {
+            return;
+        }
+        let Ok(pinned_fp) = crate::require_pinned_host_fp(rec) else {
+            return;
+        };
+        let Ok(identity) = gamestream::ClientIdentity::load_or_create(&display_paths.identity_dir()) else {
+            return;
+        };
+        let Ok(dev_key) = crate::device_access::DeviceKey::load_or_create(&display_paths.identity_dir()) else {
+            return;
+        };
+        let companion_port = rec.companion_port.unwrap_or(DEFAULT_COMPANION_PORT);
+        match companion::select_host_display_by_index(
+            &host,
+            companion_port,
+            &identity,
+            pinned_fp,
+            &dev_key,
+            ev.display_index,
+            Duration::from_secs(8),
+        ) {
+            Ok(selected_device_id) => {
+                if !is_latest_display_select_seq(&display_select_seq, &ev.session_id, my_seq) {
+                    return;
+                }
+                push_remote_displays_snapshot_async(
+                    Arc::clone(&display_players),
+                    ev.session_id.clone(),
+                    host,
+                    companion_port,
+                    identity,
+                    pinned_fp,
+                    Some(selected_device_id),
+                    Some(ev.display_index),
+                );
+            }
+            Err(err) => {
+                crate::append_client_log(&format!(
+                    "display-select[{}] idx={} failed: {err}",
+                    ev.session_id, ev.display_index
+                ));
+                if !is_latest_display_select_seq(&display_select_seq, &ev.session_id, my_seq) {
+                    return;
+                }
+                let payload = build_select_display_error_ipc_payload(
+                    ev.display_index,
+                    "host declined display switch",
+                );
+                let _ = display_players.send_stream_ipc_command(Some(&ev.session_id), &payload);
+            }
+        }
+    }));
+
     let state = Arc::new(ServerState {
         paths: paths.clone(),
         token: token.clone(),
@@ -336,22 +591,50 @@ pub fn start_ipc_server_with_options(
         players,
         active_p2p_tunnels: Mutex::new(HashMap::new()),
         file_queue: file_queue.clone(),
+        picker_tokens: Mutex::new(HashMap::new()),
         smoke_ack: smoke_ack.clone(),
         on_smoke_ack: on_smoke_ack.clone(),
     });
-    if files::FileTransferStore::load(&paths.files_file())
-        .ok()
-        .is_some_and(|s| {
-            s.items.iter().any(|i| {
-                i.direction == files::TransferDirection::Send
-                    && i.state == files::TransferState::Queued
+    if {
+        let _guard = file_queue.store_lock.lock().unwrap_or_else(|e| e.into_inner());
+        files::FileTransferStore::load(&paths.files_file())
+            .ok()
+            .is_some_and(|s| {
+                s.items.iter().any(|i| {
+                    i.direction == files::TransferDirection::Send
+                        && i.state == files::TransferState::Queued
+                })
             })
-        })
-    {
+    } {
         trigger_file_queue_drainer(paths, file_queue);
     }
     let shutdown_clone = shutdown.clone();
     let url = format!("http://127.0.0.1:{port}/?token={token}");
+
+    const IPC_WORKERS: usize = 12;
+    const IPC_QUEUE_CAP: usize = 64;
+    let (conn_tx, conn_rx) = mpsc::sync_channel::<TcpStream>(IPC_QUEUE_CAP);
+    let shared_rx = Arc::new(Mutex::new(conn_rx));
+    let mut workers = Vec::with_capacity(IPC_WORKERS);
+    for idx in 0..IPC_WORKERS {
+        let rx_clone = Arc::clone(&shared_rx);
+        let st_clone = Arc::clone(&state);
+        if let Ok(w) = thread::Builder::new()
+            .name(format!("piulink-ipc-worker-{idx}"))
+            .spawn(move || loop {
+                let next_stream = {
+                    let guard = rx_clone.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.recv()
+                };
+                let Ok(stream) = next_stream else {
+                    break;
+                };
+                let _ = handle_connection(stream, &st_clone);
+            })
+        {
+            workers.push(w);
+        }
+    }
 
     let handle = thread::spawn(move || {
         for incoming in listener.incoming() {
@@ -365,10 +648,15 @@ pub fn start_ipc_server_with_options(
                 }
                 continue;
             };
-            let st = state.clone();
-            thread::spawn(move || {
-                let _ = handle_connection(stream, &st);
-            });
+            if let Err(mpsc::TrySendError::Full(mut s) | mpsc::TrySendError::Disconnected(mut s)) =
+                conn_tx.try_send(stream)
+            {
+                let _ = write_http(&mut s, 503, "text/plain", b"IPC server busy");
+            }
+        }
+        drop(conn_tx);
+        for w in workers {
+            let _ = w.join();
         }
     });
 
@@ -381,6 +669,60 @@ pub fn start_ipc_server_with_options(
         on_smoke_ack,
         thread: Some(handle),
     })
+}
+
+fn parse_http_headers(header_text: &str) -> Result<(&str, &str, usize, Option<String>), (u16, &'static [u8])> {
+    let mut lines = header_text.lines();
+    let req_line = lines.next().unwrap_or("");
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next().unwrap_or("GET");
+    let target = parts.next().unwrap_or("/");
+    let version = parts.next().unwrap_or("");
+    if !version.starts_with("HTTP/1.") || parts.next().is_some() {
+        return Err((400, b"Malformed HTTP request line"));
+    }
+
+    let mut content_length: Option<usize> = None;
+    let mut x_token: Option<String> = None;
+    let mut bearer_token: Option<String> = None;
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = line.split_once(':') else {
+            return Err((400, b"Malformed HTTP header"));
+        };
+        let kl = k.trim().to_ascii_lowercase();
+        let val = v.trim();
+        if kl == "transfer-encoding" {
+            return Err((400, b"Transfer-Encoding not supported"));
+        } else if kl == "content-length" {
+            if content_length.is_some() {
+                return Err((400, b"Duplicate Content-Length header"));
+            }
+            if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                return Err((400, b"Invalid Content-Length header"));
+            }
+            let parsed = val
+                .parse::<usize>()
+                .map_err(|_| (400u16, b"Invalid Content-Length header".as_slice()))?;
+            if parsed > 2 * 1024 * 1024 {
+                return Err((413, b"Body too large"));
+            }
+            content_length = Some(parsed);
+        } else if kl == "x-piulink-token" {
+            x_token = Some(val.to_string());
+        } else if kl == "authorization" {
+            if let Some(tok) = val
+                .strip_prefix("Bearer ")
+                .or_else(|| val.strip_prefix("bearer "))
+            {
+                bearer_token = Some(tok.trim().to_string());
+            }
+        }
+    }
+
+    Ok((method, target, content_length.unwrap_or(0), bearer_token.or(x_token)))
 }
 
 fn handle_connection(mut stream: TcpStream, state: &ServerState) -> Result<()> {
@@ -407,35 +749,20 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) -> Result<()> {
     }
 
     let header_text = String::from_utf8_lossy(&buf[..header_end]);
-    let mut lines = header_text.lines();
-    let req_line = lines.next().unwrap_or("");
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next().unwrap_or("GET");
-    let target = parts.next().unwrap_or("/");
-
-    let mut content_length: usize = 0;
-    let mut header_token: Option<String> = None;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            let kl = k.trim().to_ascii_lowercase();
-            let val = v.trim();
-            if kl == "content-length" {
-                content_length = val.parse().unwrap_or(0);
-            } else if kl == "x-piulink-token" {
-                header_token = Some(val.to_string());
-            }
+    let (method, target, content_length, header_token) = match parse_http_headers(&header_text) {
+        Ok(parsed) => parsed,
+        Err((status, msg)) => {
+            write_http(&mut stream, status, "text/plain", msg)?;
+            return Ok(());
         }
-    }
+    };
 
     let mut body = buf[header_end + 4..].to_vec();
-    if content_length > 2 * 1024 * 1024 {
-        write_http(&mut stream, 413, "text/plain", b"Body too large")?;
-        return Ok(());
-    }
     while body.len() < content_length {
         let n = stream.read(&mut chunk)?;
         if n == 0 {
-            break;
+            write_http(&mut stream, 400, "text/plain", b"Truncated HTTP request body")?;
+            return Ok(());
         }
         body.extend_from_slice(&chunk[..n]);
     }
@@ -444,14 +771,18 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) -> Result<()> {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let query_token = query.split('&').find_map(|kv| kv.strip_prefix("token="));
 
-    // Static assets (index requires query token; theme.css is public on loopback)
+    // Static assets (index requires header or launch query token with constant-time verify)
     if method == "GET" && path == "/theme.css" {
         let css = ui_assets::app_stylesheet();
         write_http(&mut stream, 200, "text/css; charset=utf-8", css.as_bytes())?;
         return Ok(());
     }
     if method == "GET" && path == "/" {
-        if query_token != Some(state.token.as_str()) {
+        let authed = header_token
+            .as_deref()
+            .is_some_and(|t| ct_token_eq(t, &state.token))
+            || query_token.is_some_and(|t| ct_token_eq(t, &state.token));
+        if !authed {
             write_http(&mut stream, 403, "text/plain", b"Forbidden")?;
             return Ok(());
         }
@@ -468,7 +799,10 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) -> Result<()> {
     }
 
     if let Some(api_path) = path.strip_prefix("/api/") {
-        if header_token.as_deref() != Some(state.token.as_str()) {
+        if !header_token
+            .as_deref()
+            .is_some_and(|t| ct_token_eq(t, &state.token))
+        {
             write_json(&mut stream, 403, &json!({ "error": "unauthorized IPC token" }))?;
             return Ok(());
         }
@@ -511,27 +845,8 @@ fn resolve_transfer_target(
     state: &ServerState,
     body: &Value,
     query: &str,
-) -> Result<(String, String, u16)> {
-    let companion_port =
-        parse_valid_port(body.get("companionPort"), "companionPort")?.unwrap_or(DEFAULT_COMPANION_PORT);
-
-    if let Some(direct_host) = body
-        .get("host")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if local_host::is_self_host_address(direct_host) {
-            anyhow::bail!("不能连接本机作为远程主机。");
-        }
-        let uuid = body
-            .get("hostUuid")
-            .and_then(Value::as_str)
-            .unwrap_or(direct_host)
-            .to_string();
-        return Ok((uuid, direct_host.to_string(), companion_port));
-    }
-
+) -> Result<(String, String, u16, [u8; 32])> {
+    let reg = load_registry(&state.paths)?;
     let query_uuid = query
         .split('&')
         .find_map(|kv| kv.strip_prefix("hostUuid="))
@@ -543,10 +858,17 @@ fn resolve_transfer_target(
         .filter(|s| !s.is_empty())
         .or(query_uuid);
 
-    let reg = load_registry(&state.paths)?;
     let rec = if let Some(uuid) = host_uuid {
         reg.get_by_uuid(uuid)
             .ok_or_else(|| anyhow::anyhow!("host '{uuid}' not found"))?
+    } else if let Some(direct_host) = body
+        .get("host")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        reg.get_by_address(direct_host)
+            .ok_or_else(|| anyhow::anyhow!("host '{direct_host}' is not paired/saved"))?
     } else {
         reg.list()
             .into_iter()
@@ -559,7 +881,11 @@ fn resolve_transfer_target(
     if local_host::is_self_host_address(host) {
         anyhow::bail!("不能连接本机作为远程主机。");
     }
-    Ok((rec.uuid.clone(), host.to_string(), companion_port))
+    let pinned_fp = crate::require_pinned_host_fp(rec)?;
+    let companion_port = parse_valid_port(body.get("companionPort"), "companionPort")?
+        .or(rec.companion_port)
+        .unwrap_or(DEFAULT_COMPANION_PORT);
+    Ok((rec.uuid.clone(), host.to_string(), companion_port, pinned_fp))
 }
 
 fn dispatch_api(
@@ -911,6 +1237,7 @@ fn dispatch_api(
                 .get_by_uuid(uuid)
                 .ok_or_else(|| anyhow::anyhow!("host '{uuid}' not found"))?;
             crate::guard_app_list_fetch(rec)?;
+            let pinned_fp = crate::require_pinned_host_fp(rec)?;
             let host = rec
                 .preferred_address()
                 .ok_or_else(|| anyhow::anyhow!("host has no address"))?;
@@ -918,16 +1245,12 @@ fn dispatch_api(
                 anyhow::bail!("不能连接本机作为远程主机。");
             }
             let identity = gamestream::ClientIdentity::load_or_create(&state.paths.identity_dir())?;
-            let pinned_fp = rec
-                .server_cert_pem
-                .as_deref()
-                .and_then(gamestream::cert_pem_fingerprint_bytes);
             let apps = gamestream::fetch_app_list(
                 host,
                 rec.http_port,
                 rec.https_port,
                 &identity,
-                pinned_fp,
+                Some(pinned_fp),
                 Duration::from_secs(5),
             )?;
             Ok(json!({ "apps": apps }))
@@ -938,23 +1261,28 @@ fn dispatch_api(
             let rec = reg
                 .get_by_uuid(uuid)
                 .ok_or_else(|| anyhow::anyhow!("host '{uuid}' not found"))?;
+            let pinned_fp = crate::require_pinned_host_fp(rec)?;
             let host = rec
                 .preferred_address()
                 .ok_or_else(|| anyhow::anyhow!("host has no address"))?;
             if local_host::is_self_host_address(host) {
                 anyhow::bail!("不能连接本机作为远程主机。");
             }
+            let companion_port = rec.companion_port.unwrap_or(DEFAULT_COMPANION_PORT);
             let identity = gamestream::ClientIdentity::load_or_create(&state.paths.identity_dir())?;
-            let inv = companion::fetch_companion_displays_mtls(
+            let inv = companion::fetch_companion_displays_http_mtls(
                 host,
-                DEFAULT_COMPANION_PORT,
+                companion_port,
                 &identity,
+                pinned_fp,
                 Duration::from_secs(5),
             )
             .or_else(|_| {
-                companion::fetch_companion_displays(
+                companion::fetch_companion_displays_mtls(
                     host,
-                    DEFAULT_COMPANION_PORT,
+                    companion_port,
+                    &identity,
+                    pinned_fp,
                     Duration::from_secs(5),
                 )
             })?;
@@ -968,6 +1296,7 @@ fn dispatch_api(
             let rec = reg
                 .get_by_uuid(uuid)
                 .ok_or_else(|| anyhow::anyhow!("host '{uuid}' not found"))?;
+            let pinned_fp = crate::require_pinned_host_fp(rec)?;
             let host = rec
                 .preferred_address()
                 .ok_or_else(|| anyhow::anyhow!("host has no address"))?;
@@ -981,10 +1310,6 @@ fn dispatch_api(
                 .smart_super_screen
                 .unwrap_or(ui_prefs.smart_super_screen);
             let identity = gamestream::ClientIdentity::load_or_create(&state.paths.identity_dir())?;
-            let pinned_fp = rec
-                .server_cert_pem
-                .as_deref()
-                .and_then(gamestream::cert_pem_fingerprint_bytes);
             let companion_port = rec.companion_port.unwrap_or(DEFAULT_COMPANION_PORT);
             let prepared_id =
                 crate::device_access::DeviceKey::load_or_create(&state.paths.identity_dir())
@@ -994,6 +1319,7 @@ fn dispatch_api(
                             host,
                             companion_port,
                             &identity,
+                            pinned_fp,
                             &dev_key,
                             prefs.preferred_display_id.as_deref(),
                             smart_super_screen,
@@ -1019,7 +1345,7 @@ fn dispatch_api(
                 &prefs,
                 live_client_size,
                 &identity,
-                pinned_fp,
+                Some(pinned_fp),
                 prepared_id.as_deref(),
                 Duration::from_secs(8),
             )?;
@@ -1052,9 +1378,22 @@ fn dispatch_api(
             let session = state
                 .players
                 .launch_for_host(&cfg, Some(uuid.to_string()))?;
+            push_remote_displays_snapshot_async(
+                Arc::clone(&state.players),
+                session.session_id.clone(),
+                host.to_string(),
+                companion_port,
+                identity,
+                pinned_fp,
+                prefs.preferred_display_id.clone(),
+                None,
+            );
             Ok(serde_json::to_value(session)?)
         }
-        "stream/sessions" => Ok(serde_json::to_value(state.players.list())?),
+        "stream/sessions" => {
+            let sessions = enrich_sessions_with_effective_prefs(&state.paths, state.players.list());
+            Ok(serde_json::to_value(sessions)?)
+        }
         "stream/stop" => {
             let id = body["sessionId"].as_str().unwrap_or("");
             let stopped = state.players.stop(id)?;
@@ -1078,6 +1417,12 @@ fn dispatch_api(
                 | "sendCtrlAltDel"
                 | "setBitrateKbps"
                 | "setDisplay"
+                | "setViewportZoom"
+                | "setZoom"
+                | "zoomIn"
+                | "zoomOut"
+                | "zoomReset"
+                | "cycleViewportZoom"
                 | "toggleMute"
                 | "toggleViewOnly"
                 | "toggleStats"
@@ -1113,25 +1458,44 @@ fn dispatch_api(
                 return Ok(json!({ "ok": true, "command": command }));
             }
             send_res?;
+            let sessions = state.players.list();
+            let target_session = if let Some(sid) = session_id {
+                sessions.into_iter().find(|s| s.session_id == sid)
+            } else {
+                sessions.into_iter().find(|s| s.running)
+            };
+            if let Some(ref sess) = target_session {
+                let live_bitrate = if command == "setBitrateKbps" {
+                    body.get("value")
+                        .and_then(Value::as_i64)
+                        .and_then(|v| u32::try_from(v).ok())
+                        .filter(|v| *v > 0)
+                } else {
+                    None
+                };
+                let live_privacy = if command == "setPrivacyScreen" {
+                    body.get("enabled").and_then(Value::as_bool)
+                } else {
+                    None
+                };
+                let live_lock = if command == "setLockOnDisconnect" {
+                    body.get("enabled").and_then(Value::as_bool)
+                } else {
+                    None
+                };
+                state.players.update_session_control_state(
+                    &sess.session_id,
+                    live_bitrate,
+                    live_privacy,
+                    live_lock,
+                );
+            }
             let host_uuid = body
                 .get("hostUuid")
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_string)
-                .or_else(|| {
-                    let sessions = state.players.list();
-                    if let Some(sid) = session_id {
-                        sessions
-                            .into_iter()
-                            .find(|s| s.session_id == sid)
-                            .and_then(|s| s.host_uuid)
-                    } else {
-                        sessions
-                            .into_iter()
-                            .find(|s| s.running)
-                            .and_then(|s| s.host_uuid)
-                    }
-                });
+                .or_else(|| target_session.and_then(|s| s.host_uuid));
             persist_stream_control_pref_for_host(
                 &state.paths,
                 host_uuid.as_deref(),
@@ -1253,23 +1617,55 @@ fn dispatch_api(
             }
             Ok(json!({ "id": id, "removed": removed }))
         }
-        "ssh/exec" => {
+        "ssh/probe-host-key" => {
             let id = body["id"].as_str().unwrap_or("");
-            let cmd = body["command"].as_str().unwrap_or("");
             let store = ssh::SshStore::load(&state.paths.ssh_file())?;
             let prof = store
                 .get(id)
                 .ok_or_else(|| anyhow::anyhow!("SSH profile '{id}' not found"))?;
-            let res = ssh::run_ssh_command(prof, cmd)?;
+            let info = ssh::probe_ssh_host_key(&prof.host, prof.port)?;
+            Ok(serde_json::to_value(info)?)
+        }
+        "ssh/trust-host-key" => {
+            let id = body["id"].as_str().unwrap_or("");
+            let fp = body["fingerprint"].as_str().unwrap_or("");
+            let mut store = ssh::SshStore::load(&state.paths.ssh_file())?;
+            let prof = store
+                .get_mut(id)
+                .ok_or_else(|| anyhow::anyhow!("SSH profile '{id}' not found"))?;
+            let info = ssh::confirm_and_pin_host_key(
+                prof,
+                &state.paths.ssh_known_hosts_file(),
+                fp,
+            )?;
+            store.save(&state.paths.ssh_file())?;
+            Ok(serde_json::to_value(info)?)
+        }
+        "ssh/exec" => {
+            let id = body["id"].as_str().unwrap_or("");
+            let action = body.get("action").and_then(Value::as_str);
+            let raw_cmd = body.get("command").and_then(Value::as_str).unwrap_or("");
+            let store = ssh::SshStore::load(&state.paths.ssh_file())?;
+            let prof = store
+                .get(id)
+                .ok_or_else(|| anyhow::anyhow!("SSH profile '{id}' not found"))?;
+            let effective_cmd = resolve_ipc_ssh_command(prof, action, raw_cmd)?;
+            let res = ssh::run_ssh_command_pinned(
+                prof,
+                &effective_cmd,
+                &state.paths.ssh_known_hosts_file(),
+            )?;
             Ok(serde_json::to_value(res)?)
         }
         "files/roots" => {
-            let (host_uuid, host, companion_port) = resolve_transfer_target(state, body, query)?;
+            let (host_uuid, host, companion_port, pinned_fp) =
+                resolve_transfer_target(state, body, query)?;
             let identity = gamestream::ClientIdentity::load_or_create(&state.paths.identity_dir())?;
             let roots = companion::fetch_transfer_roots(
                 &host,
                 companion_port,
                 &identity,
+                pinned_fp,
                 Duration::from_secs(10),
             )?;
             Ok(json!({
@@ -1279,6 +1675,11 @@ fn dispatch_api(
             }))
         }
         "files/queue" => {
+            let _guard = state
+                .file_queue
+                .store_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let store = files::FileTransferStore::load(&state.paths.files_file())?;
             Ok(serde_json::to_value(store)?)
         }
@@ -1291,7 +1692,7 @@ fn dispatch_api(
                     .is_some_and(|p| !p.is_empty())
             {
                 let remote_path = body["path"].as_str().unwrap_or("").trim();
-                let (host_uuid, host, companion_port) =
+                let (host_uuid, host, companion_port, pinned_fp) =
                     resolve_transfer_target(state, body, query)?;
                 let identity =
                     gamestream::ClientIdentity::load_or_create(&state.paths.identity_dir())?;
@@ -1299,6 +1700,7 @@ fn dispatch_api(
                     &host,
                     companion_port,
                     &identity,
+                    pinned_fp,
                     remote_path,
                     Duration::from_secs(10),
                 )?;
@@ -1311,8 +1713,28 @@ fn dispatch_api(
                     "truncated": listed.truncated,
                 }));
             }
+            let _guard = state
+                .file_queue
+                .store_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let store = files::FileTransferStore::load(&state.paths.files_file())?;
             Ok(serde_json::to_value(store)?)
+        }
+        "files/pick" => {
+            let picked = pick_local_upload_file_os_dialog()?;
+            let token = Uuid::new_v4().to_string();
+            if let Ok(mut map) = state.picker_tokens.lock() {
+                if map.len() > 128 {
+                    map.clear();
+                }
+                map.insert(token.clone(), picked.clone());
+            }
+            Ok(json!({
+                "ok": true,
+                "pathToken": token,
+                "localPath": picked.to_string_lossy().to_string(),
+            }))
         }
         "files/download" => {
             let remote_path = body
@@ -1322,33 +1744,41 @@ fn dispatch_api(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| anyhow::anyhow!("remotePath is required"))?;
-            let (host_uuid, host, companion_port) = resolve_transfer_target(state, body, query)?;
-            let dest_dir = body
-                .get("destDir")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(files::default_download_dir);
+            let (host_uuid, host, companion_port, pinned_fp) =
+                resolve_transfer_target(state, body, query)?;
+            let dest_dir = resolve_safe_download_dest_dir(
+                body.get("destDir").and_then(Value::as_str),
+            )?;
             let identity = gamestream::ClientIdentity::load_or_create(&state.paths.identity_dir())?;
             let downloaded = companion::download_transfer_file(
                 &host,
                 companion_port,
                 &identity,
+                pinned_fp,
                 remote_path,
                 &dest_dir,
                 Duration::from_secs(15),
             )?;
-            let mut store = files::FileTransferStore::load(&state.paths.files_file())?;
-            let item = store.record_receive(
-                &host_uuid,
-                &downloaded.file_name,
-                &PathBuf::from(&downloaded.local_path),
-                downloaded.size_bytes,
-            );
-            if let Err(err) = store.save(&state.paths.files_file()) {
-                crate::append_client_log(&format!("[WARN] files/download store save failed: {err}"));
-            }
+            let item = {
+                let _guard = state
+                    .file_queue
+                    .store_lock
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let mut store = files::FileTransferStore::load(&state.paths.files_file())?;
+                let item = store.record_receive(
+                    &host_uuid,
+                    &downloaded.file_name,
+                    &PathBuf::from(&downloaded.local_path),
+                    downloaded.size_bytes,
+                )?;
+                if let Err(err) = store.save(&state.paths.files_file()) {
+                    crate::append_client_log(&format!(
+                        "[WARN] files/download store save failed: {err}"
+                    ));
+                }
+                item
+            };
             Ok(json!({
                 "ok": true,
                 "download": downloaded,
@@ -1362,34 +1792,61 @@ fn dispatch_api(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| anyhow::anyhow!("localPath is required"))?;
-            let local_path = PathBuf::from(local_path_str);
-            let (host_uuid, host, companion_port) = resolve_transfer_target(state, body, query)?;
+            let path_token = body.get("pathToken").and_then(Value::as_str);
+            let local_path = validate_ipc_upload_path(
+                &PathBuf::from(local_path_str),
+                path_token,
+                &state.picker_tokens,
+            )?;
+            let (host_uuid, host, companion_port, pinned_fp) =
+                resolve_transfer_target(state, body, query)?;
             let identity = gamestream::ClientIdentity::load_or_create(&state.paths.identity_dir())?;
-            let mut store = files::FileTransferStore::load(&state.paths.files_file())?;
-            let item = store.enqueue_send(&host_uuid, &local_path)?;
-            store.mark_in_progress(&item.id);
-            if let Err(err) = store.save(&state.paths.files_file()) {
-                crate::append_client_log(&format!("[WARN] files/upload store save failed: {err}"));
-            }
+            let item = {
+                let _guard = state
+                    .file_queue
+                    .store_lock
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let mut store = files::FileTransferStore::load(&state.paths.files_file())?;
+                let item = store.enqueue_send(&host_uuid, &local_path)?;
+                store.mark_in_progress(&item.id);
+                if let Err(err) = store.save(&state.paths.files_file()) {
+                    crate::append_client_log(&format!(
+                        "[WARN] files/upload store save failed: {err}"
+                    ));
+                }
+                item
+            };
 
             match companion::upload_transfer_file(
                 &host,
                 companion_port,
                 &identity,
+                pinned_fp,
                 &local_path,
                 Duration::from_secs(15),
             ) {
                 Ok(uploaded) => {
-                    store.mark_completed(&item.id, uploaded.size_bytes);
-                    if let Err(err) = store.save(&state.paths.files_file()) {
-                        crate::append_client_log(&format!("[WARN] files/upload completion save failed: {err}"));
-                    }
-                    let updated = store
-                        .items
-                        .iter()
-                        .find(|i| i.id == item.id)
-                        .cloned()
-                        .unwrap_or(item);
+                    let updated = {
+                        let _guard = state
+                            .file_queue
+                            .store_lock
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        let mut store = files::FileTransferStore::load(&state.paths.files_file())?;
+                        store.mark_completed(&item.id, uploaded.size_bytes);
+                        if let Err(err) = store.save(&state.paths.files_file()) {
+                            crate::append_client_log(&format!(
+                                "[WARN] files/upload completion save failed: {err}"
+                            ));
+                        }
+                        store
+                            .items
+                            .iter()
+                            .find(|i| i.id == item.id)
+                            .cloned()
+                            .unwrap_or(item)
+                    };
                     Ok(json!({
                         "ok": true,
                         "upload": uploaded,
@@ -1397,9 +1854,19 @@ fn dispatch_api(
                     }))
                 }
                 Err(err) => {
-                    store.mark_failed(&item.id, err.to_string());
-                    if let Err(save_err) = store.save(&state.paths.files_file()) {
-                        crate::append_client_log(&format!("[WARN] files/upload failure save failed: {save_err}"));
+                    let _guard = state
+                        .file_queue
+                        .store_lock
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if let Ok(mut store) = files::FileTransferStore::load(&state.paths.files_file())
+                    {
+                        store.mark_failed(&item.id, err.to_string());
+                        if let Err(save_err) = store.save(&state.paths.files_file()) {
+                            crate::append_client_log(&format!(
+                                "[WARN] files/upload failure save failed: {save_err}"
+                            ));
+                        }
                     }
                     Err(err)
                 }
@@ -1431,36 +1898,72 @@ fn dispatch_api(
                 .and_then(Value::as_f64)
                 .map(|v| (v as f32).clamp(0.0, 1.0))
                 .unwrap_or(-1.0);
-            let (host_uuid, host, companion_port) = resolve_transfer_target(state, body, query)?;
+            let (host_uuid, host, companion_port, pinned_fp) =
+                resolve_transfer_target(state, body, query)?;
             let identity = gamestream::ClientIdentity::load_or_create(&state.paths.identity_dir())?;
-            let mut store = files::FileTransferStore::load(&state.paths.files_file())?;
             let mut uploads = Vec::new();
-            for local_path in paths {
-                let item = store.enqueue_send(&host_uuid, &local_path)?;
-                store.mark_in_progress(&item.id);
-                if let Err(err) = store.save(&state.paths.files_file()) {
-                    crate::append_client_log(&format!("[WARN] files/drop-upload store save failed: {err}"));
-                }
+            for raw_local_path in paths {
+                let local_path =
+                    validate_ipc_upload_path(&raw_local_path, None, &state.picker_tokens)?;
+                let item = {
+                    let _guard = state
+                        .file_queue
+                        .store_lock
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let mut store = files::FileTransferStore::load(&state.paths.files_file())?;
+                    let item = store.enqueue_send(&host_uuid, &local_path)?;
+                    store.mark_in_progress(&item.id);
+                    if let Err(err) = store.save(&state.paths.files_file()) {
+                        crate::append_client_log(&format!(
+                            "[WARN] files/drop-upload store save failed: {err}"
+                        ));
+                    }
+                    item
+                };
                 match companion::upload_dropped_transfer_file(
                     &host,
                     companion_port,
                     &identity,
+                    pinned_fp,
                     &local_path,
                     drop_nx,
                     drop_ny,
                     Duration::from_secs(15),
                 ) {
                     Ok(uploaded) => {
-                        store.mark_completed(&item.id, uploaded.size_bytes);
-                        if let Err(err) = store.save(&state.paths.files_file()) {
-                            crate::append_client_log(&format!("[WARN] files/drop-upload completion save failed: {err}"));
+                        let _guard = state
+                            .file_queue
+                            .store_lock
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        if let Ok(mut store) =
+                            files::FileTransferStore::load(&state.paths.files_file())
+                        {
+                            store.mark_completed(&item.id, uploaded.size_bytes);
+                            if let Err(err) = store.save(&state.paths.files_file()) {
+                                crate::append_client_log(&format!(
+                                    "[WARN] files/drop-upload completion save failed: {err}"
+                                ));
+                            }
                         }
                         uploads.push(uploaded);
                     }
                     Err(err) => {
-                        store.mark_failed(&item.id, err.to_string());
-                        if let Err(save_err) = store.save(&state.paths.files_file()) {
-                            crate::append_client_log(&format!("[WARN] files/drop-upload failure save failed: {save_err}"));
+                        let _guard = state
+                            .file_queue
+                            .store_lock
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        if let Ok(mut store) =
+                            files::FileTransferStore::load(&state.paths.files_file())
+                        {
+                            store.mark_failed(&item.id, err.to_string());
+                            if let Err(save_err) = store.save(&state.paths.files_file()) {
+                                crate::append_client_log(&format!(
+                                    "[WARN] files/drop-upload failure save failed: {save_err}"
+                                ));
+                            }
                         }
                         return Err(err);
                     }
@@ -1473,7 +1976,13 @@ fn dispatch_api(
         }
         "files/enqueue" => {
             let host_uuid = body["hostUuid"].as_str().unwrap_or("");
-            let local_path = PathBuf::from(body["localPath"].as_str().unwrap_or(""));
+            let local_path_raw = PathBuf::from(body["localPath"].as_str().unwrap_or(""));
+            let path_token = body.get("pathToken").and_then(Value::as_str);
+            let local_path = validate_ipc_upload_path(
+                &local_path_raw,
+                path_token,
+                &state.picker_tokens,
+            )?;
             let item = {
                 let _guard = state
                     .file_queue
@@ -1547,9 +2056,9 @@ fn dispatch_api(
                 prefs.hdr_enabled = v;
             }
             if let Some(v) = body.get("codec").and_then(Value::as_str) {
-                prefs.codec = match v.to_ascii_lowercase().as_str() {
-                    "h264" => VideoCodecPref::H264,
-                    "hevc" | "h265" => VideoCodecPref::Hevc,
+                prefs.codec = match v.trim().to_ascii_lowercase().as_str() {
+                    "h264" | "h.264" | "avc" => VideoCodecPref::H264,
+                    "hevc" | "h265" | "h.265" => VideoCodecPref::Hevc,
                     "av1" => VideoCodecPref::Av1,
                     _ => VideoCodecPref::Auto,
                 };
@@ -1569,17 +2078,59 @@ fn dispatch_api(
                 };
             }
             save_prefs(&state.paths, &prefs)?;
+            let mut out = serde_json::to_value(&prefs)?;
             if prefs.bitrate_kbps != prev_bitrate {
-                let _ = state.players.send_stream_ipc_command(
-                    None,
-                    &json!({
-                        "protocolVersion": 1,
-                        "command": "setBitrateKbps",
-                        "value": prefs.bitrate_kbps,
-                    }),
+                let sessions = state.players.list();
+                let (reg_opt, reg_err) = match load_registry(&state.paths) {
+                    Ok(reg) => (Some(reg), None),
+                    Err(err) => {
+                        crate::append_client_log(&format!(
+                            "[WARN] prefs/save failed to load host registry for live bitrate sync: {err}"
+                        ));
+                        (None, Some(err.to_string()))
+                    }
+                };
+                let cmd = json!({
+                    "protocolVersion": 1,
+                    "command": "setBitrateKbps",
+                    "value": prefs.bitrate_kbps,
+                });
+                let report = apply_global_bitrate_to_sessions(
+                    &sessions,
+                    reg_opt.as_ref(),
+                    reg_err.as_deref(),
+                    |sid| {
+                        state.players.send_stream_ipc_command(Some(sid), &cmd)?;
+                        state.players.update_session_control_state(
+                            sid,
+                            Some(prefs.bitrate_kbps),
+                            None,
+                            None,
+                        );
+                        Ok(())
+                    },
                 );
+                for fail in &report.failed_sessions {
+                    crate::append_client_log(&format!(
+                        "[WARN] prefs/save live bitrate sync failed for session {}: {}",
+                        fail.session_id, fail.error
+                    ));
+                }
+                if let Some(obj) = out.as_object_mut() {
+                    obj.insert("liveBitrateSync".into(), serde_json::to_value(&report)?);
+                    if !report.failed_sessions.is_empty() {
+                        obj.insert("ipcDeferred".into(), json!(true));
+                        let note = report
+                            .failed_sessions
+                            .iter()
+                            .map(|f| format!("{}: {}", f.session_id, f.error))
+                            .collect::<Vec<_>>()
+                            .join("; ");
+                        obj.insert("ipcNote".into(), json!(note));
+                    }
+                }
             }
-            Ok(serde_json::to_value(prefs)?)
+            Ok(out)
         }
         "diagnose" => Ok(serde_json::to_value(run_diagnostics(&state.paths)?)?),
         "notices/fetch" => {
@@ -1701,6 +2252,278 @@ fn write_notices_state_atomic(path: &std::path::Path, saved: &Value) -> Result<(
     Ok(())
 }
 
+fn safe_ssh_ops_command(action_or_cmd: &str) -> Option<&'static str> {
+    match action_or_cmd.trim() {
+        "systemInfo" | "uname" | "uname -a" => Some("uname -a"),
+        "hostname" => Some("hostname"),
+        "uptime" => Some("uptime"),
+        "diskUsage" | "df" | "df -h" => Some("df -h"),
+        "memory" | "free" | "free -h" => Some("free -h"),
+        "serviceStatus" | "systemctl --user status piulink-host.service" => {
+            Some("systemctl --user status piulink-host.service")
+        }
+        "listDir" | "ls -la" => Some("ls -la"),
+        _ => None,
+    }
+}
+
+fn confirm_ssh_command_os_dialog(profile: &ssh::SshProfile, command: &str) -> Result<()> {
+    let prompt = format!(
+        "Allow executing remote SSH command on {}@{}:{}?\n\nCommand:\n{}",
+        profile.username, profile.host, profile.port, command
+    );
+    if let Ok(status) = std::process::Command::new("zenity")
+        .args(["--question", "--title=PiuLink SSH Confirmation", "--no-markup", "--text", &prompt])
+        .status()
+    {
+        if status.success() {
+            return Ok(());
+        }
+        anyhow::bail!("SSH command rejected by user confirmation dialog");
+    }
+    if let Ok(status) = std::process::Command::new("kdialog")
+        .args(["--title", "PiuLink SSH Confirmation", "--yesno", &prompt])
+        .status()
+    {
+        if status.success() {
+            return Ok(());
+        }
+        anyhow::bail!("SSH command rejected by user confirmation dialog");
+    }
+    anyhow::bail!("arbitrary SSH commands over IPC require a native OS confirmation dialog (zenity or kdialog) or a predefined safe ops action")
+}
+
+fn resolve_ipc_ssh_command(
+    profile: &ssh::SshProfile,
+    action: Option<&str>,
+    raw_cmd: &str,
+) -> Result<String> {
+    if let Some(act) = action.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(fixed) = safe_ssh_ops_command(act) {
+            return Ok(fixed.to_string());
+        }
+        anyhow::bail!("unknown safe SSH ops action '{act}'");
+    }
+    let trimmed = raw_cmd.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        anyhow::bail!("SSH command must be non-empty and free of NUL bytes");
+    }
+    if let Some(fixed) = safe_ssh_ops_command(trimmed) {
+        return Ok(fixed.to_string());
+    }
+    confirm_ssh_command_os_dialog(profile, trimmed)?;
+    Ok(trimmed.to_string())
+}
+
+fn is_sensitive_client_path(path: &Path) -> bool {
+    let raw_str = path.to_string_lossy();
+    if raw_str.contains('\0') {
+        return true;
+    }
+    let normalized = raw_str
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
+    for comp in path.components() {
+        if matches!(comp, Component::ParentDir) {
+            return true;
+        }
+        if let Component::Normal(seg) = comp {
+            if seg.to_str() == Some("..") {
+                return true;
+            }
+        }
+    }
+    if normalized
+        .split('/')
+        .any(|seg| seg == "..")
+    {
+        return true;
+    }
+    const SENSITIVE_PREFIXES: &[&str] = &[
+        "/etc/shadow",
+        "/etc/gshadow",
+        "/etc/sudoers",
+        "/etc/ssh",
+        "/proc",
+        "/sys",
+        "/dev",
+        "/root",
+    ];
+    if SENSITIVE_PREFIXES.iter().any(|p| {
+        normalized == *p || normalized.starts_with(&format!("{p}/"))
+    }) {
+        return true;
+    }
+    const SENSITIVE_SEGMENTS: &[&str] = &[
+        "/.ssh",
+        "/.gnupg",
+        "/.aws",
+        "/.kube",
+        "/.docker",
+        "/.config/gcloud",
+        "/.azure",
+        "/.cargo/credentials",
+        "/.cargo/credentials.toml",
+        "/.git-credentials",
+        "/.netrc",
+        "/.npmrc",
+        "/.pypirc",
+        "/.pki",
+        "/.local/share/keyrings",
+        "/.local/share/kwalletd",
+        "/.config/piulink",
+        "/.config/google-chrome",
+        "/.config/chromium",
+        "/.config/bravesoftware",
+        "/.config/microsoft-edge",
+        "/.mozilla",
+        "/.bashrc",
+        "/.bash_profile",
+        "/.bash_logout",
+        "/.bash_history",
+        "/.zshrc",
+        "/.zprofile",
+        "/.zsh_history",
+        "/.profile",
+        "/.xauthority",
+        "/.iceauthority",
+    ];
+    SENSITIVE_SEGMENTS.iter().any(|s| {
+        normalized == *s
+            || normalized.ends_with(s)
+            || normalized.contains(&format!("{s}/"))
+    })
+}
+
+fn safe_client_upload_roots() -> Vec<PathBuf> {
+    let Some(home) = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+    else {
+        return Vec::new();
+    };
+    ["Desktop", "Documents", "Downloads", "Pictures", "Videos", "Public"]
+        .into_iter()
+        .map(|sub| home.join(sub))
+        .filter(|p| p.is_dir())
+        .filter_map(|p| std::fs::canonicalize(p).ok())
+        .collect()
+}
+
+fn resolve_safe_download_dest_dir(requested: Option<&str>) -> Result<PathBuf> {
+    let default_dir = files::default_download_dir();
+    std::fs::create_dir_all(&default_dir)?;
+    let canonical_default = std::fs::canonicalize(&default_dir)?;
+    let Some(raw) = requested.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(canonical_default);
+    };
+    let req_path = PathBuf::from(raw);
+    if !req_path.is_absolute() || is_sensitive_client_path(&req_path) {
+        anyhow::bail!("destDir must be inside default download directory {}", canonical_default.display());
+    }
+    if req_path.exists() {
+        let meta = std::fs::symlink_metadata(&req_path)?;
+        if meta.file_type().is_symlink() {
+            anyhow::bail!("destDir must not be a symlink");
+        }
+        let canon = std::fs::canonicalize(&req_path)?;
+        if !canon.starts_with(&canonical_default) {
+            anyhow::bail!("destDir must stay inside {}", canonical_default.display());
+        }
+        return Ok(canon);
+    }
+    if let Some(parent) = req_path.parent() {
+        if parent.exists() {
+            let canon_parent = std::fs::canonicalize(parent)?;
+            if canon_parent.starts_with(&canonical_default) {
+                if let Some(name) = req_path.file_name() {
+                    let name_str = name.to_string_lossy();
+                    if name_str != "." && name_str != ".." {
+                        let candidate = canon_parent.join(name);
+                        if !is_sensitive_client_path(&candidate) {
+                            return Ok(candidate);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    anyhow::bail!("destDir must stay inside {}", canonical_default.display());
+}
+
+fn validate_ipc_upload_path(
+    raw_path: &Path,
+    path_token: Option<&str>,
+    picker_tokens: &Mutex<HashMap<String, PathBuf>>,
+) -> Result<PathBuf> {
+    if let Some(tok) = path_token.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(mut map) = picker_tokens.lock() {
+            if let Some(approved_path) = map.remove(tok) {
+                if is_sensitive_client_path(&approved_path) {
+                    anyhow::bail!("refusing to upload sensitive path");
+                }
+                let meta = std::fs::symlink_metadata(&approved_path)?;
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    anyhow::bail!("selected path is not a regular file");
+                }
+                return Ok(approved_path);
+            }
+        }
+        anyhow::bail!("invalid or expired upload pathToken");
+    }
+    if !raw_path.is_absolute() || is_sensitive_client_path(raw_path) {
+        anyhow::bail!(
+            "upload path '{}' is outside allowed shared directories or points to a sensitive path; use native file picker",
+            raw_path.display()
+        );
+    }
+    let meta = std::fs::symlink_metadata(raw_path)
+        .with_context(|| format!("stat upload file {}", raw_path.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        anyhow::bail!("upload path must be a regular non-symlink file");
+    }
+    let canon = std::fs::canonicalize(raw_path)?;
+    if is_sensitive_client_path(&canon) {
+        anyhow::bail!("refusing to upload sensitive path");
+    }
+    let allowed_roots = safe_client_upload_roots();
+    if !allowed_roots.iter().any(|r| canon.starts_with(r)) {
+        anyhow::bail!(
+            "upload path must be inside Desktop/Documents/Downloads/Pictures/Videos/Public or selected via native file picker"
+        );
+    }
+    Ok(canon)
+}
+
+fn pick_local_upload_file_os_dialog() -> Result<PathBuf> {
+    if let Ok(out) = std::process::Command::new("zenity")
+        .args(["--file-selection", "--title=Select File to Upload"])
+        .output()
+    {
+        if out.status.success() {
+            let p = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            if p.is_file() {
+                return Ok(p);
+            }
+        }
+        anyhow::bail!("file picker cancelled");
+    }
+    if let Ok(out) = std::process::Command::new("kdialog")
+        .args(["--getopenfilename", "."])
+        .output()
+    {
+        if out.status.success() {
+            let p = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            if p.is_file() {
+                return Ok(p);
+            }
+        }
+        anyhow::bail!("file picker cancelled");
+    }
+    anyhow::bail!("native file picker requires zenity or kdialog")
+}
+
 fn write_json(stream: &mut TcpStream, status: u16, val: &Value) -> Result<()> {
     let body = serde_json::to_vec(val)?;
     write_http(stream, status, "application/json; charset=utf-8", &body)
@@ -1714,10 +2537,11 @@ fn write_http(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u
         404 => "Not Found",
         413 => "Payload Too Large",
         431 => "Request Header Fields Too Large",
+        503 => "Service Unavailable",
         _ => "Error",
     };
     let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(head.as_bytes())?;
@@ -1726,57 +2550,163 @@ fn write_http(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u
     Ok(())
 }
 
-/// Persists in-stream control changes. When a `host_uuid` is present and registered in
-/// `hosts.json`, updates ONLY that host's per-host settings override so live adjustments never
-/// bleed across hosts or clobber global defaults. Falls back to global prefs only when no host
-/// context is available.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GlobalBitrateSyncReport {
+    applied_session_ids: Vec<String>,
+    skipped_overridden_session_ids: Vec<String>,
+    failed_sessions: Vec<GlobalBitrateSyncFailure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GlobalBitrateSyncFailure {
+    session_id: String,
+    error: String,
+}
+
+/// Applies a global bitrate update to all running sessions whose host does NOT have an explicit
+/// per-host bitrate override. Sessions with a host override are skipped; send errors are recorded
+/// rather than discarded.
+fn apply_global_bitrate_to_sessions<F>(
+    sessions: &[crate::player::ActiveStreamSession],
+    registry: Option<&piulink_client_app::ComputerRegistry>,
+    registry_err: Option<&str>,
+    mut send_to_session: F,
+) -> GlobalBitrateSyncReport
+where
+    F: FnMut(&str) -> Result<()>,
+{
+    let mut report = GlobalBitrateSyncReport::default();
+    for session in sessions.iter().filter(|s| s.running) {
+        if let Some(host_uuid) = session
+            .host_uuid
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+        {
+            match registry {
+                Some(reg) => {
+                    if let Some(rec) = reg.get_by_uuid(host_uuid) {
+                        if rec.has_bitrate_override() {
+                            report
+                                .skipped_overridden_session_ids
+                                .push(session.session_id.clone());
+                            continue;
+                        }
+                    }
+                }
+                None => {
+                    let reason = registry_err.unwrap_or("host registry unavailable");
+                    report.failed_sessions.push(GlobalBitrateSyncFailure {
+                        session_id: session.session_id.clone(),
+                        error: format!(
+                            "skipped live sync because host override could not be verified ({reason})"
+                        ),
+                    });
+                    continue;
+                }
+            }
+        }
+        match send_to_session(&session.session_id) {
+            Ok(()) => report.applied_session_ids.push(session.session_id.clone()),
+            Err(err) => report.failed_sessions.push(GlobalBitrateSyncFailure {
+                session_id: session.session_id.clone(),
+                error: err.to_string(),
+            }),
+        }
+    }
+    report
+}
+
+/// Enriches active stream sessions with each host's effective bitrate and override status so the
+/// stream control panel displays the session's own effective settings instead of global defaults.
+fn enrich_sessions_with_effective_prefs(
+    paths: &ClientPaths,
+    mut sessions: Vec<crate::player::ActiveStreamSession>,
+) -> Vec<crate::player::ActiveStreamSession> {
+    let global_prefs = load_prefs(paths).unwrap_or_default();
+    let reg = load_registry(paths).ok();
+    for session in &mut sessions {
+        let host_rec = session
+            .host_uuid
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .and_then(|uuid| reg.as_ref().and_then(|r| r.get_by_uuid(uuid)));
+        if let Some(rec) = host_rec {
+            session.has_bitrate_override = rec.has_bitrate_override();
+            if session.bitrate_kbps == 0 {
+                session.bitrate_kbps = rec.effective_stream_prefs(&global_prefs).bitrate_kbps;
+            }
+        } else {
+            session.has_bitrate_override = false;
+            if session.bitrate_kbps == 0 {
+                session.bitrate_kbps = global_prefs.bitrate_kbps;
+            }
+        }
+    }
+    sessions
+}
+
+/// Persists in-stream control changes. When a `host_uuid` is present, updates ONLY that host's
+/// per-host settings override so live adjustments never bleed across hosts or clobber global
+/// defaults — and if the registry cannot be loaded or the host record is missing, returns an error
+/// without mutating global prefs. Falls back to global prefs ONLY when `host_uuid` is `None`/empty.
 fn persist_stream_control_pref_for_host(
     paths: &ClientPaths,
     host_uuid: Option<&str>,
     command: &str,
     body: &Value,
 ) -> Result<()> {
-    if let Some(uuid) = host_uuid.filter(|u| !u.trim().is_empty()) {
-        if let Ok(mut reg) = load_registry(paths) {
-            if let Some(rec) = reg.get_by_uuid_mut(uuid) {
-                match command {
-                    "setBitrateKbps" => {
-                        if let Some(v) = body.get("value").and_then(Value::as_i64) {
-                            if v <= 0 {
-                                anyhow::bail!("bitrateKbps must be positive");
-                            }
-                            let mut prefs = match rec.stream_prefs.clone() {
-                                Some(existing) => existing,
-                                None => load_prefs(paths)?,
-                            };
-                            prefs.bitrate_kbps = u32::try_from(v)
-                                .map_err(|_| anyhow::anyhow!("bitrateKbps out of range"))?;
-                            prefs.validate()?;
-                            rec.stream_prefs = Some(prefs);
-                            save_registry(paths, &reg)?;
-                        }
-                        return Ok(());
-                    }
-                    "setPrivacyScreen" => {
-                        if let Some(enabled) = body.get("enabled").and_then(Value::as_bool) {
-                            rec.privacy_screen = Some(enabled);
-                            save_registry(paths, &reg)?;
-                        }
-                        return Ok(());
-                    }
-                    "setLockOnDisconnect" => {
-                        if let Some(enabled) = body.get("enabled").and_then(Value::as_bool) {
-                            rec.lock_on_disconnect = Some(enabled);
-                            save_registry(paths, &reg)?;
-                        }
-                        return Ok(());
-                    }
-                    _ => return Ok(()),
-                }
-            }
-        }
+    let Some(uuid) = host_uuid.map(str::trim).filter(|u| !u.is_empty()) else {
+        return persist_stream_control_pref(paths, command, body);
+    };
+    if !matches!(
+        command,
+        "setBitrateKbps" | "setPrivacyScreen" | "setLockOnDisconnect"
+    ) {
+        return Ok(());
     }
-    persist_stream_control_pref(paths, command, body)
+    let mut reg = load_registry(paths).with_context(|| {
+        format!(
+            "failed to load host registry while persisting {command} for host '{uuid}'; global defaults unchanged"
+        )
+    })?;
+    let Some(rec) = reg.get_by_uuid_mut(uuid) else {
+        anyhow::bail!(
+            "host '{uuid}' not found in registry while persisting {command}; global defaults unchanged"
+        );
+    };
+    match command {
+        "setBitrateKbps" => {
+            if let Some(v) = body.get("value").and_then(Value::as_i64) {
+                if v <= 0 {
+                    anyhow::bail!("bitrateKbps must be positive");
+                }
+                let kbps = u32::try_from(v)
+                    .map_err(|_| anyhow::anyhow!("bitrateKbps out of range"))?;
+                rec.set_bitrate_override(kbps)?;
+                save_registry(paths, &reg)?;
+            }
+            Ok(())
+        }
+        "setPrivacyScreen" => {
+            if let Some(enabled) = body.get("enabled").and_then(Value::as_bool) {
+                rec.privacy_screen = Some(enabled);
+                save_registry(paths, &reg)?;
+            }
+            Ok(())
+        }
+        "setLockOnDisconnect" => {
+            if let Some(enabled) = body.get("enabled").and_then(Value::as_bool) {
+                rec.lock_on_disconnect = Some(enabled);
+                save_registry(paths, &reg)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Persists global fallback stream control changes when no per-host session UUID is available.
@@ -1862,9 +2792,10 @@ mod tests {
             token: "test-token".to_string(),
             smoke_mode: false,
             verify_all_buttons: false,
-            players: PlayerManager::new(),
+            players: Arc::new(PlayerManager::new()),
             active_p2p_tunnels: Mutex::new(HashMap::new()),
             file_queue: Arc::new(FileQueueWorker::default()),
+            picker_tokens: Mutex::new(HashMap::new()),
             smoke_ack: Arc::new(Mutex::new(None)),
             on_smoke_ack: Arc::new(Mutex::new(None)),
         };
@@ -1935,17 +2866,419 @@ mod tests {
         assert_eq!(crate::load_ui_prefs(&paths).privacy_screen, ui_before.privacy_screen);
         assert_eq!(crate::load_ui_prefs(&paths).lock_on_disconnect, ui_before.lock_on_disconnect);
 
-        // Host B has its isolated overrides; Host A remains clean.
+        // Host B has its isolated per-field overrides; Host A remains clean.
         let reloaded = load_registry(&paths).unwrap();
         let a = reloaded.get_by_uuid("host-a").unwrap();
         let b = reloaded.get_by_uuid("host-b").unwrap();
         assert!(a.stream_prefs.is_none());
+        assert!(!a.has_bitrate_override());
         assert!(a.privacy_screen.is_none());
         assert!(a.lock_on_disconnect.is_none());
-        assert_eq!(b.stream_prefs.as_ref().unwrap().bitrate_kbps, 12000);
+        assert!(
+            b.stream_prefs.is_none(),
+            "per-host bitrate adjustment must not snapshot full stream_prefs"
+        );
+        assert!(b.has_bitrate_override());
+        assert_eq!(
+            b.stream_prefs_overrides.as_ref().and_then(|o| o.bitrate_kbps),
+            Some(12000)
+        );
         assert_eq!(b.privacy_screen, Some(true));
         assert_eq!(b.lock_on_disconnect, Some(true));
 
+        // Subsequent global changes (width, fps, codec) must still be inherited by Host B
+        // while Host B keeps its 12000 kbps bitrate override.
+        let mut updated_global = load_prefs(&paths).unwrap();
+        updated_global.width = 2560;
+        updated_global.height = 1440;
+        updated_global.fps = 120;
+        updated_global.codec = VideoCodecPref::Hevc;
+        updated_global.bitrate_kbps = 45000;
+        save_prefs(&paths, &updated_global).unwrap();
+
+        let effective_b = b.effective_stream_prefs(&updated_global);
+        assert_eq!(effective_b.bitrate_kbps, 12000);
+        assert_eq!(effective_b.width, 2560);
+        assert_eq!(effective_b.height, 1440);
+        assert_eq!(effective_b.fps, 120);
+        assert_eq!(effective_b.codec, VideoCodecPref::Hevc);
+
         let _ = std::fs::remove_dir_all(&paths.data_dir);
+    }
+
+    #[test]
+    fn stream_control_with_known_host_never_falls_back_to_global_when_missing_or_unreadable() {
+        use piulink_client_app::{ComputerRecord, ComputerRegistry};
+        let paths = test_paths("known-host-no-global-fallback");
+        let mut reg = ComputerRegistry::new();
+        reg.upsert(ComputerRecord::new("host-a", "Host A", "192.168.1.10"))
+            .unwrap();
+        save_registry(&paths, &reg).unwrap();
+
+        let global_before = load_prefs(&paths).unwrap();
+        let ui_before = crate::load_ui_prefs(&paths);
+
+        // 1. Known host UUID that is missing from hosts.json must error and NOT touch globals.
+        assert!(persist_stream_control_pref_for_host(
+            &paths,
+            Some("host-missing"),
+            "setBitrateKbps",
+            &json!({ "value": 9000 }),
+        )
+        .is_err());
+        assert!(persist_stream_control_pref_for_host(
+            &paths,
+            Some("host-missing"),
+            "setPrivacyScreen",
+            &json!({ "enabled": true }),
+        )
+        .is_err());
+        assert_eq!(
+            load_prefs(&paths).unwrap().bitrate_kbps,
+            global_before.bitrate_kbps
+        );
+        assert_eq!(
+            crate::load_ui_prefs(&paths).privacy_screen,
+            ui_before.privacy_screen
+        );
+
+        // 2. Corrupt/unreadable hosts.json with known host UUID must error and NOT touch globals.
+        std::fs::write(paths.registry_file(), "{not-valid-json").unwrap();
+        assert!(persist_stream_control_pref_for_host(
+            &paths,
+            Some("host-a"),
+            "setBitrateKbps",
+            &json!({ "value": 8000 }),
+        )
+        .is_err());
+        assert!(persist_stream_control_pref_for_host(
+            &paths,
+            Some("host-a"),
+            "setLockOnDisconnect",
+            &json!({ "enabled": true }),
+        )
+        .is_err());
+        assert_eq!(
+            load_prefs(&paths).unwrap().bitrate_kbps,
+            global_before.bitrate_kbps
+        );
+        assert_eq!(
+            crate::load_ui_prefs(&paths).lock_on_disconnect,
+            ui_before.lock_on_disconnect
+        );
+
+        // 3. Genuine None host context falls back to global prefs.
+        persist_stream_control_pref_for_host(
+            &paths,
+            None,
+            "setBitrateKbps",
+            &json!({ "value": 32000 }),
+        )
+        .unwrap();
+        assert_eq!(load_prefs(&paths).unwrap().bitrate_kbps, 32000);
+
+        let _ = std::fs::remove_dir_all(&paths.data_dir);
+    }
+
+    #[test]
+    fn global_bitrate_sync_targets_only_non_overridden_running_sessions_and_tracks_errors() {
+        use piulink_client_app::{ComputerRecord, ComputerRegistry};
+
+        let mut reg = ComputerRegistry::new();
+        reg.upsert(ComputerRecord::new("host-inherit-1", "H1", "192.168.1.11"))
+            .unwrap();
+        let mut host_override = ComputerRecord::new("host-override", "H2", "192.168.1.12");
+        host_override.set_bitrate_override(12000).unwrap();
+        reg.upsert(host_override).unwrap();
+        let mut host_legacy = ComputerRecord::new("host-legacy", "H3", "192.168.1.13");
+        host_legacy.stream_prefs = Some(StreamPrefs::default());
+        reg.upsert(host_legacy).unwrap();
+        reg.upsert(ComputerRecord::new("host-fail", "H4", "192.168.1.14"))
+            .unwrap();
+
+        let mk_session = |sid: &str, host_uuid: Option<&str>, running: bool| {
+            crate::player::ActiveStreamSession {
+                session_id: sid.to_string(),
+                host_uuid: host_uuid.map(str::to_string),
+                pid: 100,
+                endpoint: "192.168.1.10".to_string(),
+                title: sid.to_string(),
+                width: 1920,
+                height: 1080,
+                fps: 60,
+                codec: "hevc".to_string(),
+                bitrate_kbps: 20000,
+                has_bitrate_override: false,
+                privacy_screen: false,
+                lock_on_disconnect: false,
+                running,
+                ipc_socket: None,
+                exit_code: None,
+                last_error: None,
+                telemetry: None,
+                should_reconnect: false,
+            }
+        };
+
+        let sessions = vec![
+            mk_session("s-inherit-1", Some("host-inherit-1"), true),
+            mk_session("s-override", Some("host-override"), true),
+            mk_session("s-legacy", Some("host-legacy"), true),
+            mk_session("s-fail", Some("host-fail"), true),
+            mk_session("s-anon", None, true),
+            mk_session("s-stopped", Some("host-inherit-1"), false),
+        ];
+
+        let mut sent = Vec::new();
+        let report = apply_global_bitrate_to_sessions(&sessions, Some(&reg), None, |sid| {
+            sent.push(sid.to_string());
+            if sid == "s-fail" {
+                anyhow::bail!("ipc pipe broken");
+            }
+            Ok(())
+        });
+
+        assert_eq!(sent, vec!["s-inherit-1", "s-fail", "s-anon"]);
+        assert_eq!(report.applied_session_ids, vec!["s-inherit-1", "s-anon"]);
+        assert_eq!(
+            report.skipped_overridden_session_ids,
+            vec!["s-override", "s-legacy"]
+        );
+        assert_eq!(report.failed_sessions.len(), 1);
+        assert_eq!(report.failed_sessions[0].session_id, "s-fail");
+        assert!(report.failed_sessions[0].error.contains("ipc pipe broken"));
+
+        // When registry is unavailable, host-scoped sessions are not clobbered; errors recorded.
+        let mut sent_no_reg = Vec::new();
+        let report_no_reg = apply_global_bitrate_to_sessions(
+            &sessions,
+            None,
+            Some("disk read error"),
+            |sid| {
+                sent_no_reg.push(sid.to_string());
+                Ok(())
+            },
+        );
+        assert_eq!(sent_no_reg, vec!["s-anon"]);
+        assert_eq!(report_no_reg.applied_session_ids, vec!["s-anon"]);
+        assert_eq!(report_no_reg.failed_sessions.len(), 4);
+    }
+
+    #[test]
+    fn enrich_sessions_and_ui_script_preserve_per_session_bitrate_and_dirty_guard() {
+        use piulink_client_app::{ComputerRecord, ComputerRegistry};
+
+        let paths = test_paths("enrich-sessions");
+        let mut global = StreamPrefs::default();
+        global.bitrate_kbps = 35000;
+        save_prefs(&paths, &global).unwrap();
+
+        let mut reg = ComputerRegistry::new();
+        let mut host_b = ComputerRecord::new("host-b", "Host B", "192.168.1.20");
+        host_b.set_bitrate_override(12000).unwrap();
+        reg.upsert(host_b).unwrap();
+        reg.upsert(ComputerRecord::new("host-a", "Host A", "192.168.1.10"))
+            .unwrap();
+        save_registry(&paths, &reg).unwrap();
+
+        let enriched = enrich_sessions_with_effective_prefs(
+            &paths,
+            vec![
+                crate::player::ActiveStreamSession {
+                    session_id: "s-b".into(),
+                    host_uuid: Some("host-b".into()),
+                    pid: 1,
+                    endpoint: "192.168.1.20".into(),
+                    title: "Host B".into(),
+                    width: 1920,
+                    height: 1080,
+                    fps: 60,
+                    codec: "hevc".into(),
+                    bitrate_kbps: 0,
+                    has_bitrate_override: false,
+                    privacy_screen: false,
+                    lock_on_disconnect: false,
+                    running: true,
+                    ipc_socket: None,
+                    exit_code: None,
+                    last_error: None,
+                    telemetry: None,
+                    should_reconnect: false,
+                },
+                crate::player::ActiveStreamSession {
+                    session_id: "s-a".into(),
+                    host_uuid: Some("host-a".into()),
+                    pid: 2,
+                    endpoint: "192.168.1.10".into(),
+                    title: "Host A".into(),
+                    width: 1920,
+                    height: 1080,
+                    fps: 60,
+                    codec: "hevc".into(),
+                    bitrate_kbps: 0,
+                    has_bitrate_override: false,
+                    privacy_screen: false,
+                    lock_on_disconnect: false,
+                    running: true,
+                    ipc_socket: None,
+                    exit_code: None,
+                    last_error: None,
+                    telemetry: None,
+                    should_reconnect: false,
+                },
+            ],
+        );
+
+        assert_eq!(enriched[0].bitrate_kbps, 12000);
+        assert!(enriched[0].has_bitrate_override);
+        assert_eq!(enriched[1].bitrate_kbps, 35000);
+        assert!(!enriched[1].has_bitrate_override);
+
+        // Verify generated UI script uses session bitrate + dirty guard and does not clobber
+        // ctrl-bitrate-select from global refreshPrefs().
+        let html = ui_assets::render_app_html("zh-CN", "dark", Some("tok"), false, false);
+        assert!(html.contains("function syncInStreamControlsFromSession(session, force)"));
+        assert!(html.contains("CTRL_BITRATE_DIRTY"));
+        assert!(html.contains("syncInStreamControlsFromSession(activeControlSession(), sessionChanged)"));
+        assert!(!html.contains("syncInStreamControlsFromPrefs(p, ui)"));
+
+        let _ = std::fs::remove_dir_all(&paths.data_dir);
+    }
+
+    #[test]
+    fn http_header_parser_rejects_duplicate_content_length_and_chunked_encoding() {
+        assert!(parse_http_headers(
+            "POST /api/hosts HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\nContent-Length: 2\r\n"
+        )
+        .is_err());
+        assert!(parse_http_headers(
+            "POST /api/hosts HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n"
+        )
+        .is_err());
+        assert!(parse_http_headers(
+            "POST /api/hosts HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: abc\r\n"
+        )
+        .is_err());
+        let ok = parse_http_headers(
+            "POST /api/hosts HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer tok123\r\nContent-Length: 5\r\n"
+        )
+        .unwrap();
+        assert_eq!(ok.2, 5);
+        assert_eq!(ok.3.as_deref(), Some("tok123"));
+    }
+
+    #[test]
+    fn ipc_ssh_and_file_security_boundaries_reject_arbitrary_exec_and_sensitive_paths() {
+        let prof = ssh::SshProfile {
+            id: "1".into(),
+            name: "s".into(),
+            host: "10.0.0.5".into(),
+            port: 22,
+            username: "u".into(),
+            identity_file: None,
+            host_key_fingerprint: None,
+        };
+        assert_eq!(
+            resolve_ipc_ssh_command(&prof, Some("systemInfo"), "").unwrap(),
+            "uname -a"
+        );
+        assert!(resolve_ipc_ssh_command(&prof, Some("rmRf"), "").is_err());
+        assert!(is_sensitive_client_path(Path::new("/home/alice/.ssh/id_ed25519")));
+        assert!(is_sensitive_client_path(Path::new("/home/alice/.kube/config")));
+        assert!(is_sensitive_client_path(Path::new("/home/alice/.gnupg/private-keys-v1.d")));
+        assert!(is_sensitive_client_path(Path::new("/home/alice/.config/piulink/hosts.json")));
+        assert!(is_sensitive_client_path(Path::new("/etc/shadow")));
+        assert!(is_sensitive_client_path(Path::new("/home/alice/Downloads/../.ssh/id_rsa")));
+        assert!(is_sensitive_client_path(Path::new("../outside.txt")));
+        // Legitimate dot-prefixed project directories/files must NOT be over-blocked
+        assert!(!is_sensitive_client_path(Path::new("/home/alice/Documents/repo/.github/workflows/ci.yml")));
+        assert!(!is_sensitive_client_path(Path::new("/home/alice/Documents/repo/.gitignore")));
+        assert!(!is_sensitive_client_path(Path::new("/home/alice/Downloads/.clang-format")));
+        assert!(resolve_safe_download_dest_dir(Some("/etc")).is_err());
+        assert!(resolve_safe_download_dest_dir(None).is_ok());
+
+        let tokens = Mutex::new(HashMap::new());
+        assert!(validate_ipc_upload_path(
+            Path::new("/etc/shadow"),
+            None,
+            &tokens
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn set_displays_ipc_payload_marks_single_current_display_and_distinguishes_switch_vs_refresh() {
+        use piulink_client_app::CompanionInventory;
+
+        // Display 0 is non-primary, Display 1 is primary, neither is marked selected:
+        // fallback must mark ONLY the primary display (index 1) as current, not both!
+        let inv = CompanionInventory::from_json(
+            r#"{
+                "displays": [
+                    {
+                        "captureIndex": 0,
+                        "deviceId": "DISP-0",
+                        "name": "Secondary",
+                        "isPrimary": false,
+                        "isSelected": false,
+                        "isVirtual": false,
+                        "width": 1920,
+                        "height": 1080,
+                        "refreshRate": 60
+                    },
+                    {
+                        "captureIndex": 1,
+                        "deviceId": "DISP-1",
+                        "name": "Primary",
+                        "isPrimary": true,
+                        "isSelected": false,
+                        "isVirtual": false,
+                        "width": 2560,
+                        "height": 1440,
+                        "refreshRate": 120
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let refresh_payload = build_set_displays_ipc_payload(&inv, None, None);
+        assert!(refresh_payload.get("appliedDisplayIndex").is_none());
+        let displays = refresh_payload["displays"].as_array().unwrap();
+        let current_count = displays
+            .iter()
+            .filter(|d| d["current"].as_bool() == Some(true))
+            .count();
+        assert_eq!(current_count, 1, "exactly one display must be current");
+        assert_eq!(displays[0]["current"], json!(false));
+        assert_eq!(displays[1]["current"], json!(true));
+
+        let switch_payload = build_set_displays_ipc_payload(&inv, Some("DISP-0"), Some(0));
+        assert_eq!(switch_payload["appliedDisplayIndex"], json!(0));
+        let sw_displays = switch_payload["displays"].as_array().unwrap();
+        assert_eq!(sw_displays[0]["current"], json!(true));
+        assert_eq!(sw_displays[1]["current"], json!(false));
+    }
+
+    #[test]
+    fn select_display_error_payload_binds_target_index_and_tracks_latest_seq() {
+        let err_payload =
+            build_select_display_error_ipc_payload(2, "host declined display switch");
+        assert_eq!(err_payload["protocolVersion"], json!(1));
+        assert_eq!(err_payload["error"], json!("control_failed"));
+        assert_eq!(err_payload["command"], json!("selectDisplay"));
+        assert_eq!(err_payload["displayIndex"], json!(2));
+        assert_eq!(err_payload["detail"], json!("host declined display switch"));
+
+        let seqs: Mutex<HashMap<String, u64>> = Mutex::new(HashMap::new());
+        let first = next_display_select_seq(&seqs, "sess-1");
+        assert!(is_latest_display_select_seq(&seqs, "sess-1", first));
+        let second = next_display_select_seq(&seqs, "sess-1");
+        assert!(!is_latest_display_select_seq(&seqs, "sess-1", first));
+        assert!(is_latest_display_select_seq(&seqs, "sess-1", second));
+        // Independent session does not supersede sess-1.
+        let other = next_display_select_seq(&seqs, "sess-2");
+        assert!(is_latest_display_select_seq(&seqs, "sess-1", second));
+        assert!(is_latest_display_select_seq(&seqs, "sess-2", other));
     }
 }

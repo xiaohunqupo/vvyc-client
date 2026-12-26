@@ -89,6 +89,7 @@ enum PlaybackEnd {
     RouteUnavailable(String),
     Interrupted(RecoveryPeer),
     Reconfigure(RecoveryPeer),
+    FallbackH264,
 }
 
 /// The controller can request a single handoff after the first frame of each attempt.
@@ -216,6 +217,40 @@ impl PromptBridge<'_> {
         );
     }
 
+    fn notify_toast(&self, message: &str) {
+        let id = self.sequence.fetch_add(1, Ordering::Relaxed);
+        let (response, _inbox) = mpsc::channel();
+        (self.send)(
+            Prompt {
+                id,
+                kind: "toast_notice".into(),
+                host: String::new(),
+                fingerprint: String::new(),
+                status: message.into(),
+                sequence: None,
+                text: None,
+            },
+            response,
+        );
+    }
+
+    fn notify_switch_codec(&self, host: &str, codec: &str) {
+        let id = self.sequence.fetch_add(1, Ordering::Relaxed);
+        let (response, _inbox) = mpsc::channel();
+        (self.send)(
+            Prompt {
+                id,
+                kind: "switch_video_codec".into(),
+                host: host.into(),
+                fingerprint: String::new(),
+                status: codec.into(),
+                sequence: None,
+                text: None,
+            },
+            response,
+        );
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn ask(
         &self,
@@ -278,7 +313,7 @@ pub(crate) fn run(
         return Ok(Reply::Cancelled);
     }
     match result {
-        Ok(PlaybackEnd::Closed) => Ok(Reply::StreamClosed),
+        Ok(PlaybackEnd::Closed | PlaybackEnd::FallbackH264) => Ok(Reply::StreamClosed),
         Ok(PlaybackEnd::RouteUnavailable(error)) => Ok(Reply::StreamRouteUnavailable(error)),
         Ok(PlaybackEnd::Interrupted(peer)) => Ok(Reply::StreamInterrupted(peer)),
         Ok(PlaybackEnd::Reconfigure(peer)) => Ok(Reply::StreamReadyToReconfigure(peer)),
@@ -402,7 +437,7 @@ fn run_stream(
                 return Err("Sunshine 主机没有公布虚拟显示驱动支持，无法启动隐私屏。".into());
             }
             let lease = Lease::foundation(host, port, privacy);
-            return playback(&player, &lease, &address, app, &request, mode, label, false, prompts, cancel, &session_id, started);
+            return playback(&player, &lease, &address, app, &request, mode, label, false, None, prompts, cancel, &session_id, started);
         }
     }
     // Only a route already authenticated with the profile's original certificate
@@ -521,12 +556,97 @@ fn run_stream(
         mode,
         label,
         inventory.live(),
+        Some(&authorize),
         prompts,
         cancel,
         &session_id,
         started,
     );
     let released = lease.finish();
+    if matches!(outcome, Ok(PlaybackEnd::FallbackH264)) {
+        if let Err(err) = released {
+            log_session_failure(
+                cancel,
+                &session_id,
+                started,
+                "connect.control",
+                format!("lease_finish_before_h264: {err}"),
+            );
+            return Err("切换 H.264 重连前未能确认主机释放旧显示会话，请重试。".into());
+        }
+        let mut h264_settings = request.settings.clone();
+        h264_settings.video_codec = "H.264".into();
+        h264_settings.enable_hdr = false;
+        h264_settings.extras.enable_yuv444 = false;
+        let fallback_request = StreamRequest {
+            address: request.address,
+            app: request.app,
+            app_id: request.app_id,
+            display: request.display,
+            settings: &h264_settings,
+            privacy: session_uses_privacy(request.privacy, request.view_only),
+            view_only: request.view_only,
+            label: request.label,
+            unlock_profile: request.unlock_profile,
+            invite: request.invite,
+            auto_reconnect: request.auto_reconnect,
+            report_route_failure: request.report_route_failure,
+            reconnect_to: request.reconnect_to,
+            expected_host: request.expected_host,
+            paired_route: request.paired_route,
+            reconfigure: request.reconfigure,
+            reconfigure_app_id: request.reconfigure_app_id,
+            on_progress: request.on_progress,
+            on_frame: request.on_frame,
+        };
+        let renewed_permit = authorize()?;
+        let fallback_lease = Lease::prepare(
+            host,
+            port,
+            &inventory,
+            fallback_request.display,
+            mode,
+            fallback_request.settings,
+            fallback_request.privacy,
+            renewed_permit.as_deref().map(String::as_str),
+            cancel,
+        )
+        .map_err(PrepareError::message)
+        .inspect_err(|err| {
+            log_session_failure(
+                cancel,
+                &session_id,
+                started,
+                "connect.control",
+                format!("stage=lease_prepare_h264 lease_prepare: {err}"),
+            )
+        })?;
+        drop(renewed_permit);
+        let fallback_outcome = playback(
+            &player,
+            &fallback_lease,
+            &address,
+            app,
+            &fallback_request,
+            mode,
+            label,
+            inventory.live(),
+            Some(&authorize),
+            prompts,
+            cancel,
+            &session_id,
+            started,
+        );
+        let fallback_released = fallback_lease.finish();
+        return match (fallback_outcome, fallback_released) {
+            (Ok(PlaybackEnd::Closed | PlaybackEnd::Reconfigure(_)), Err(err)) => {
+                log_session_failure(cancel, &session_id, started, "connect.control", format!("lease_finish: {err}"));
+                Err("串流已结束，未能确认主机恢复了显示器设置。".into())
+            }
+            (Ok(PlaybackEnd::FallbackH264), _) => Ok(PlaybackEnd::Closed),
+            (outcome, _) => outcome,
+        };
+    }
     match (outcome, released) {
         (Ok(PlaybackEnd::Closed | PlaybackEnd::Reconfigure(_)), Err(err)) => {
             log_session_failure(cancel, &session_id, started, "connect.control", format!("lease_finish: {err}"));
@@ -546,6 +666,7 @@ fn playback(
     mode: Mode,
     label: &str,
     live: bool,
+    renew_permit: Option<&dyn Fn() -> Result<Option<Zeroizing<String>>, String>>,
     prompts: &PromptBridge<'_>,
     cancel: &AtomicBool,
     session_id: &str,
@@ -555,7 +676,7 @@ fn playback(
     let reconfigure = request.reconfigure;
     (request.on_progress)("正在启动远端应用…");
     let mut pipe = EnginePipe::new()?;
-    let parameters = launch::negotiate(
+    let parameters = launch::negotiate_with_permit(
         lease,
         endpoint,
         app,
@@ -567,6 +688,7 @@ fn playback(
         request.reconfigure_app_id,
         request.app_id,
         request.view_only,
+        renew_permit,
     )
     .inspect_err(|err| log_session_failure(cancel, &session_id, started, "connect.rtsp", format!("rtsp_negotiate: {err}")))?;
     let application = parameters.application.clone();
@@ -606,45 +728,9 @@ fn playback(
                 format!("codec_fallback_h264: {err}"),
             );
             (request.on_progress)("当前电脑缺少该编码解码器，正在自动切换 H.264 重连…");
-            let mut h264_settings = settings.clone();
-            h264_settings.video_codec = "H.264".into();
-            h264_settings.enable_hdr = false;
-            h264_settings.extras.enable_yuv444 = false;
-            let fallback_request = StreamRequest {
-                address: request.address,
-                app: request.app,
-                app_id: request.app_id,
-                display: request.display,
-                settings: &h264_settings,
-                privacy: session_uses_privacy(request.privacy, request.view_only),
-                view_only: request.view_only,
-                label: request.label,
-                unlock_profile: request.unlock_profile,
-                invite: request.invite,
-                auto_reconnect: request.auto_reconnect,
-                report_route_failure: request.report_route_failure,
-                reconnect_to: request.reconnect_to,
-                expected_host: request.expected_host,
-                paired_route: request.paired_route,
-                reconfigure: request.reconfigure,
-                reconfigure_app_id: request.reconfigure_app_id,
-                on_progress: request.on_progress,
-                on_frame: request.on_frame,
-            };
-            return playback(
-                player,
-                lease,
-                endpoint,
-                app,
-                &fallback_request,
-                mode,
-                label,
-                live,
-                prompts,
-                cancel,
-                session_id,
-                started,
-            );
+            drop(foundation);
+            drop(session);
+            return Ok(PlaybackEnd::FallbackH264);
         }
         Err(err) => {
             log_session_failure(
@@ -940,6 +1026,11 @@ fn control(
                     if message.open_file_transfer {
                         prompts.notify("open_file_transfer", lease.host.host_id());
                     }
+                    if let Some(ref requested_codec) = message.switch_video_codec {
+                        if let Some(codec) = normalize_switch_codec(requested_codec) {
+                            prompts.notify_switch_codec(lease.host.host_id(), codec);
+                        }
+                    }
                     if let Some(dropped) = message.send_dropped_files {
                         let paths: Vec<std::path::PathBuf> = dropped
                             .paths
@@ -951,7 +1042,7 @@ fn control(
                             let drop_nx = dropped.drop_nx;
                             let drop_ny = dropped.drop_ny;
                             scope.spawn(move || {
-                                if let Err(err) = crate::native_files::send_dropped_files_on(
+                                let send_result = crate::native_files::send_dropped_files_on(
                                     lease.host,
                                     lease.port,
                                     &paths,
@@ -959,13 +1050,100 @@ fn control(
                                     drop_ny,
                                     cancel,
                                     |_progress| {},
-                                ) {
+                                );
+                                match send_result {
+                                    Ok(acks) => {
+                                        let count = acks.len().max(paths.len());
+                                        let dest_label = acks
+                                            .first()
+                                            .map(|a| match a.target_kind.as_str() {
+                                                "desktop" => "远端桌面",
+                                                "explorer_folder" => "远端当前文件夹",
+                                                "inbox_with_clipboard" => "远端接收目录（已复制，可 Ctrl+V）",
+                                                _ => "远端接收目录",
+                                            })
+                                            .unwrap_or("远端主机");
+                                        prompts.notify_toast(&format!(
+                                            "已拖入 {count} 个文件至{dest_label}"
+                                        ));
+                                    }
+                                    Err(err) => {
+                                        eprintln!(
+                                            "[piulink-client] WARN: direct drop file transfer failed: {err}"
+                                        );
+                                        prompts.notify_toast(&format!("拖入文件失败：{err}"));
+                                    }
+                                }
+                                cleanup_staged_drop_paths(&paths);
+                            });
+                        } else if !paths.is_empty() {
+                            prompts.notify_toast("远端文件传输端口尚未就绪，暂无法拖入发送");
+                            cleanup_staged_drop_paths(&paths);
+                        }
+                    }
+                    if message.request_drag_out && settings.extras.virtual_file_drag && lease.port != 0 {
+                        scope.spawn(move || {
+                            match crate::native_files::virtual_drag_bridge::request_remote_drag_out(
+                                lease.host,
+                                lease.port,
+                                cancel,
+                            ) {
+                                Ok(files) if !files.is_empty() => {
+                                    let count = files.len();
+                                    match crate::native_files::virtual_drag_bridge::start_remote_drag_out(
+                                        true,
+                                        lease.host.clone(),
+                                        lease.port,
+                                        &files,
+                                    ) {
+                                        Ok(handle) => {
+                                            let mut outcome = None;
+                                            while !cancel.load(Ordering::Acquire) {
+                                                if let Some(res) = handle.try_take_outcome() {
+                                                    outcome = Some(res);
+                                                    break;
+                                                }
+                                                if handle.is_finished() {
+                                                    outcome = handle.try_take_outcome();
+                                                    break;
+                                                }
+                                                std::thread::sleep(Duration::from_millis(40));
+                                            }
+                                            if cancel.load(Ordering::Acquire) {
+                                                handle.cancel();
+                                            }
+                                            match outcome {
+                                                Some(Ok(piulink_file_transfer::virtual_drag::VirtualFileDragOutcome::DroppedCopy)) => {
+                                                    prompts.notify_toast(&format!(
+                                                        "已从远端拖出 {count} 个文件"
+                                                    ));
+                                                }
+                                                Some(Err(err)) => {
+                                                    eprintln!(
+                                                        "[piulink-client] WARN: virtual drag-out failed: {err}"
+                                                    );
+                                                }
+                                                _ => {}
+                                            }
+                                        }
+                                        Err(err) => {
+                                            eprintln!(
+                                                "[piulink-client] WARN: virtual drag-out start failed: {err}"
+                                            );
+                                            prompts.notify_toast(&format!(
+                                                "拖出远端文件失败：{err}"
+                                            ));
+                                        }
+                                    }
+                                }
+                                Ok(_) => {}
+                                Err(err) => {
                                     eprintln!(
-                                        "[piulink-client] WARN: direct drop file transfer failed: {err}"
+                                        "[piulink-client] WARN: remote drag-out query failed: {err}"
                                     );
                                 }
-                            });
-                        }
+                            }
+                        });
                     }
                     if let Some(coordinator) = &mut coordinator {
                         if let Some(auto_fit) = message.auto_fit_stream {
@@ -1055,9 +1233,40 @@ struct Telemetry {
     #[serde(default)]
     open_file_transfer: bool,
     #[serde(default)]
+    switch_video_codec: Option<String>,
+    #[serde(default)]
     auto_fit_stream: Option<AutoFitStreamRequest>,
     #[serde(default)]
     send_dropped_files: Option<DroppedFilesTelemetry>,
+    #[serde(default)]
+    request_drag_out: bool,
+}
+
+fn normalize_switch_codec(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "h.264" | "h264" | "avc" => Some("H.264"),
+        "hevc" | "h265" | "h.265" => Some("HEVC"),
+        "av1" => Some("AV1"),
+        _ => None,
+    }
+}
+
+fn cleanup_staged_drop_paths(paths: &[std::path::PathBuf]) {
+    let temp_root = std::env::temp_dir();
+    let mut cleaned = std::collections::HashSet::new();
+    for p in paths {
+        if let Ok(rel) = p.strip_prefix(&temp_root) {
+            if let Some(first) = rel.components().next() {
+                let seg = first.as_os_str().to_string_lossy();
+                if seg.starts_with("piulink-drop-stage-") {
+                    let stage_dir = temp_root.join(first.as_os_str());
+                    if cleaned.insert(stage_dir.clone()) {
+                        let _ = std::fs::remove_dir_all(&stage_dir);
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn cancelled(cancel: &AtomicBool) -> Result<(), String> {

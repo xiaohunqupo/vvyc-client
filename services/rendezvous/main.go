@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,14 +13,79 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"os/signal"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
 var extraStunServers = parseExtraStun(os.Getenv("PIULINK_EXTRA_STUN"))
+var trustedProxies = parseTrustedProxies(os.Getenv("PIULINK_TRUSTED_PROXIES"))
+
+func parseTrustedProxies(raw string) []netip.Prefix {
+	var out []netip.Prefix
+	for _, part := range strings.Split(raw, ",") {
+		item := strings.TrimSpace(part)
+		if item == "" {
+			continue
+		}
+		if pfx, err := netip.ParsePrefix(item); err == nil {
+			out = append(out, pfx)
+			continue
+		}
+		if addr, err := netip.ParseAddr(item); err == nil {
+			addr = addr.Unmap()
+			out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
+		}
+	}
+	return out
+}
+
+func isTrustedProxyAddr(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	if addr.IsLoopback() {
+		return true
+	}
+	for _, pfx := range trustedProxies {
+		if pfx.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolvePeerIP returns the peer IP derived from r.RemoteAddr, honoring
+// X-PiuLink-Peer only when the immediate TCP peer is loopback or an explicitly
+// configured trusted reverse proxy (PIULINK_TRUSTED_PROXIES).
+func resolvePeerIP(r *http.Request) string {
+	var remoteAddr netip.Addr
+	hasRemote := false
+	rawRemote := strings.TrimSpace(r.RemoteAddr)
+	if rawRemote != "" {
+		host := rawRemote
+		if h, _, err := net.SplitHostPort(rawRemote); err == nil {
+			host = h
+		}
+		if addr, err := netip.ParseAddr(host); err == nil {
+			remoteAddr = addr.Unmap()
+			hasRemote = true
+		}
+	}
+	if hasRemote && isTrustedProxyAddr(remoteAddr) {
+		if rawHdr := strings.TrimSpace(r.Header.Get("X-PiuLink-Peer")); rawHdr != "" {
+			if addr, err := netip.ParseAddr(rawHdr); err == nil && addr.Zone() == "" {
+				return addr.Unmap().String()
+			}
+		}
+	}
+	if hasRemote {
+		return remoteAddr.String()
+	}
+	return ""
+}
 
 func parseExtraStun(raw string) []string {
 	out := []string{}
@@ -80,6 +146,8 @@ type directory struct {
 	now            func() time.Time
 	webRooms       map[string]*webRoom
 	resolveLimiter *ipRateLimiter
+	webHostLimiter *ipRateLimiter
+	webIceLimiter  *ipRateLimiter
 }
 
 func (d *directory) resolveRateLimiter() *ipRateLimiter {
@@ -89,6 +157,22 @@ func (d *directory) resolveRateLimiter() *ipRateLimiter {
 		d.resolveLimiter = newIPRateLimiter(60, time.Minute, 4096)
 	}
 	return d.resolveLimiter
+}
+
+func (d *directory) webHostRateLimiterLocked() *ipRateLimiter {
+	if d.webHostLimiter == nil {
+		d.webHostLimiter = newIPRateLimiter(24, time.Minute, 4096)
+	}
+	return d.webHostLimiter
+}
+
+func (d *directory) webIceRateLimiter() *ipRateLimiter {
+	d.Lock()
+	defer d.Unlock()
+	if d.webIceLimiter == nil {
+		d.webIceLimiter = newIPRateLimiter(30, time.Minute, 4096)
+	}
+	return d.webIceLimiter
 }
 
 func (d *directory) pruneExpired(now time.Time) {
@@ -103,10 +187,21 @@ func (d *directory) pruneExpired(now time.Time) {
 			delete(d.webRooms, k)
 		}
 	}
+	onlineHosts := len(d.rooms)
 	limiter := d.resolveLimiter
+	webHostLimiter := d.webHostLimiter
+	webIceLimiter := d.webIceLimiter
 	d.Unlock()
+	defaultUsageStats.RecordOnlineHosts(onlineHosts, now)
+	defaultUsageStats.MaybeFlush(now)
 	if limiter != nil {
 		limiter.prune(now)
+	}
+	if webHostLimiter != nil {
+		webHostLimiter.prune(now)
+	}
+	if webIceLimiter != nil {
+		webIceLimiter.prune(now)
 	}
 }
 
@@ -176,7 +271,7 @@ func (d *directory) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		// The deployment proxy overwrites this header with its actual peer IP.
-		if ip, valid := candidate(r.Header.Get("X-PiuLink-Peer")); valid && !seen[ip] {
+		if ip, valid := candidate(resolvePeerIP(r)); valid && !seen[ip] {
 			addresses = append(addresses, ip)
 		}
 		if len(addresses) == 0 {
@@ -185,7 +280,7 @@ func (d *directory) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		p.Addresses = addresses
 		key := roomKey(bearer, p.HostID)
-		peer := r.Header.Get("X-PiuLink-Peer")
+		peer := resolvePeerIP(r)
 		d.Lock()
 		defer d.Unlock()
 		now := d.now()
@@ -213,6 +308,7 @@ func (d *directory) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		d.rooms[key] = entry{p, now.Add(lease), peer}
+		defaultUsageStats.RecordPublish(key, len(d.rooms), now)
 		w.WriteHeader(204)
 	case prefix + "v1/revoke":
 		var req struct {
@@ -237,7 +333,7 @@ func (d *directory) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(400)
 			return
 		}
-		if peer := r.Header.Get("X-PiuLink-Peer"); peer != "" {
+		if peer := resolvePeerIP(r); peer != "" {
 			if ok, retry := d.resolveRateLimiter().allow(peer, d.now()); !ok {
 				secs := int(retry.Seconds()) + 1
 				if secs < 1 {
@@ -259,8 +355,11 @@ func (d *directory) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(404)
 			return
 		}
+		defaultUsageStats.RecordResolve(bearer, resolvePeerIP(r), d.now())
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(e.presence)
+		if err := json.NewEncoder(w).Encode(e.presence); err != nil {
+			log.Printf("encode v1/resolve response failed: %v", err)
+		}
 	default:
 		http.NotFound(w, r)
 	}
@@ -297,18 +396,100 @@ func main() {
 			log.Printf("optional udp6 STUN port %d disabled: %v", port, err)
 		}
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	bgCtx, cancelBg := context.WithCancel(ctx)
+	defer cancelBg()
+
 	d := &directory{rooms: make(map[string]entry), webRooms: make(map[string]*webRoom), now: time.Now}
+	var bgWG sync.WaitGroup
+	bgWG.Add(2)
 	go func() {
-		for now := range time.Tick(lease) {
-			d.pruneExpired(now)
+		defer bgWG.Done()
+		ticker := time.NewTicker(lease)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-bgCtx.Done():
+				return
+			case now := <-ticker.C:
+				d.pruneExpired(now)
+			}
 		}
 	}()
 	go func() {
-		for now := range time.Tick(5 * time.Second) {
-			punches.PruneExpired(now)
+		defer bgWG.Done()
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-bgCtx.Done():
+				return
+			case now := <-ticker.C:
+				punches.PruneExpired(now)
+			}
 		}
 	}()
-	server := &http.Server{Addr: "127.0.0.1:5086", Handler: d, ReadTimeout: 4 * time.Second,
-		ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 40 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 4096}
-	log.Fatal(server.ListenAndServe())
+	server := &http.Server{
+		Addr:              "127.0.0.1:5086",
+		Handler:           d,
+		ReadTimeout:       4 * time.Second,
+		ReadHeaderTimeout: 3 * time.Second,
+		WriteTimeout:      40 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    4096,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+	}
+	if err := serveHTTPWithGracefulShutdown(ctx, server, nil, defaultUsageStats, 10*time.Second, cancelBg, &bgWG); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func serveHTTPWithGracefulShutdown(ctx context.Context, server *http.Server, ln net.Listener, stats *usageStatsTracker, shutdownTimeout time.Duration, cancelBg context.CancelFunc, bgWG *sync.WaitGroup) error {
+	waitBg := func() {
+		if cancelBg != nil {
+			cancelBg()
+		}
+		if bgWG != nil {
+			bgWG.Wait()
+		}
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		var err error
+		if ln != nil {
+			err = server.Serve(ln)
+		} else {
+			err = server.ListenAndServe()
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+			return
+		}
+		errCh <- nil
+	}()
+
+	select {
+	case err := <-errCh:
+		waitBg()
+		stats.Flush(time.Now())
+		return err
+	case <-ctx.Done():
+		if shutdownTimeout <= 0 {
+			shutdownTimeout = 10 * time.Second
+		}
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		shutdownErr := server.Shutdown(shutdownCtx)
+		if shutdownErr != nil {
+			_ = server.Close()
+		}
+		serveErr := <-errCh
+		waitBg()
+		stats.Flush(time.Now())
+		if shutdownErr != nil {
+			return shutdownErr
+		}
+		return serveErr
+	}
 }

@@ -73,12 +73,16 @@ impl LaunchGateRejection {
 }
 
 impl Gate {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Grants> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn arm(&self, id: &str, owner: [u8; 32], address: HostAddress) -> Result<()> {
         ensure!(
             id.len() == 36 && uuid::Uuid::parse_str(id).is_ok() && !address.ip().is_unspecified(),
             "invalid launch binding"
         );
-        self.0.lock().unwrap().permit = Some(Permit {
+        self.lock().permit = Some(Permit {
             id: id.to_ascii_lowercase(),
             owner,
             address,
@@ -87,7 +91,7 @@ impl Gate {
         Ok(())
     }
     fn revoke(&self, owner: Option<[u8; 32]>) {
-        let mut grants = self.0.lock().unwrap();
+        let mut grants = self.lock();
         if grants
             .permit
             .as_ref()
@@ -105,7 +109,7 @@ impl Gate {
             id.len() == 36 && uuid::Uuid::parse_str(id).is_ok(),
             "invalid display request ID"
         );
-        let mut grants = self.0.lock().unwrap();
+        let mut grants = self.lock();
         let now = Instant::now();
         if grants.display.as_ref().is_some_and(|l| l.expires <= now) {
             grants.display = None;
@@ -149,7 +153,9 @@ impl Gate {
         let ready = obj["ready"]
             .as_bool()
             .context("missing display readiness")?;
-        let expires = now + Duration::from_secs(60);
+        // Keep unconsumed pre-launch display leases short (20s instead of 60s) so a
+        // disconnected/monitor-off client never blocks reconnects with stale 409 lockouts.
+        let expires = now + Duration::from_secs(20);
         let shared = obj["shared"] == true && output.is_none();
         grants.display = Some(DisplayLease {
             output: output.map(str::to_owned),
@@ -188,7 +194,7 @@ impl Gate {
     }
 
     pub fn pending_state(&self) -> (bool, bool) {
-        let grants = self.0.lock().unwrap();
+        let grants = self.lock();
         let now = Instant::now();
         let launch_pending = grants.permit.as_ref().is_some_and(|p| p.expires > now);
         let display_prepared = grants.display.as_ref().is_some_and(|l| l.expires > now);
@@ -216,7 +222,7 @@ impl Gate {
         start: impl FnOnce(Option<String>, bool) -> std::result::Result<Option<T>, E>,
     ) -> std::result::Result<std::result::Result<Option<T>, E>, LaunchGateRejection> {
         let (permit, display, output, shared) = {
-            let mut grants = self.0.lock().unwrap();
+            let mut grants = self.lock();
             let owner = <[u8; 32]>::from(Sha256::digest(cert));
             let now = Instant::now();
             let permitted = grants.permit.as_ref().is_some_and(|p| {
@@ -263,7 +269,7 @@ impl Gate {
         };
         let outcome = start(output, shared);
         if !matches!(outcome, Ok(Some(_))) {
-            let mut grants = self.0.lock().unwrap();
+            let mut grants = self.lock();
             if grants.permit.is_none() {
                 grants.permit = Some(permit);
             }
@@ -308,7 +314,7 @@ fn change_owned_display(
             ensure!(id.len() == 36 && uuid::Uuid::parse_str(id).is_ok(), "invalid display request ID");
             let owner = digest(obj["owner"].as_str().context("missing owner")?)?;
             let gate = host.gate.as_ref().context("device access is unavailable")?;
-            let grants = gate.0.lock().unwrap();
+            let grants = gate.lock();
             if grants.display.as_ref().is_some_and(|lease|
                 lease.id == id && lease.owner == owner && lease.expires > Instant::now()) {
                 ensure!(!host.sessions.display_busy(&owner), "another stream owns the desktop");
@@ -322,8 +328,20 @@ fn change_owned_display(
 
 
 fn digest(s: &str) -> Result<[u8; 32]> {
+    let trimmed = s.trim();
+    let stripped = trimmed
+        .strip_prefix("sha256:")
+        .or_else(|| trimmed.strip_prefix("SHA256:"))
+        .unwrap_or(trimmed);
     let mut result = [0; 32];
-    hex::decode_to_slice(s, &mut result)?;
+    if stripped.contains(':') {
+        let compact: String = stripped.chars().filter(|&c| c != ':').collect();
+        hex::decode_to_slice(&compact, &mut result)
+            .with_context(|| format!("invalid owner/fingerprint hex digest (len={})", compact.len()))?;
+    } else {
+        hex::decode_to_slice(stripped, &mut result)
+            .with_context(|| format!("invalid owner/fingerprint hex digest (len={})", stripped.len()))?;
+    }
     Ok(result)
 }
 fn prelogin_token_authenticated(header: &str) -> bool {
@@ -439,7 +457,7 @@ fn transfer_body<R: BufRead>(
 fn change_clients(host: &Host, change: paired_clients::Change<'_>) -> Result<Value> {
     let gate = host.gate.as_ref().context("device access is unavailable")?;
     // Serialize revocation with launch's owner check and session registration.
-    let mut grants = gate.0.lock().unwrap();
+    let mut grants = gate.lock();
     let clear = matches!(change, paired_clients::Change::Clear);
     let result = host.identity.change_clients(change)?;
     if clear || !result.revoked.is_empty() {
@@ -776,7 +794,7 @@ fn handle<R: BufRead>(
         let gate = host.gate.as_ref().context("device access is unavailable")?;
         // Serialize with launch and restart. A reservation or prepared display
         // may belong to the caller and is left intact.
-        let _grants = gate.0.lock().unwrap();
+        let _grants = gate.lock();
         let status = host.sessions.can_save_configuration()
             && crate::display_persistence::reset(host.identity.profile()).is_ok();
         return Ok((200, json!({"status":status})).into());
@@ -800,7 +818,7 @@ fn handle<R: BufRead>(
         if restart_route {
             body.context("missing restart request")??;
             let gate = host.gate.as_ref().context("device access is unavailable")?;
-            let _grants = gate.0.lock().unwrap();
+            let _grants = gate.lock();
             *restart = host.sessions.begin_restart();
             return Ok(if *restart {
                 (200, json!({"status":true}))
@@ -848,7 +866,7 @@ fn handle<R: BufRead>(
                     change_clients(host, change)
                 } else if save_config {
                     let gate = host.gate.as_ref().context("device access is unavailable")?;
-                    let _grants = gate.0.lock().unwrap();
+                    let _grants = gate.lock();
                     if !host.sessions.can_save_configuration() {
                         return Ok(json!({"status":false}));
                     }
@@ -1218,7 +1236,7 @@ mod tests {
             let lease = grants.display.as_ref().unwrap();
             assert!(lease.ready);
             let remaining = lease.expires.saturating_duration_since(Instant::now());
-            assert!(remaining > Duration::from_secs(50), "expected refreshed ~60s display TTL, got {remaining:?}");
+            assert!(remaining > Duration::from_secs(15), "expected refreshed ~20s display TTL, got {remaining:?}");
         }
     }
     #[test]

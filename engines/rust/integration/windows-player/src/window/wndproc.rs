@@ -1,10 +1,13 @@
 use super::{
     client_area,
     drop_target::{
-        normalize_drop_point, revoke_drop_target, screen_to_client, DropHoverState, DropSignal,
-        DroppedFilesEvent,
+        normalize_drop_point_in_zoomed, revoke_drop_target, screen_to_client, DropHoverState,
+        DropSignal, DroppedFilesEvent,
     },
-    input::{modifiers, physical_virtual_key, tracked_modifier},
+    input::{
+        compute_key_modifiers, is_non_repeating_key, modifiers, physical_virtual_key,
+        tracked_modifier,
+    },
     layout::target_rect_for_dpi_change,
     start_wait_animation,
     state::{HotkeyAction, State},
@@ -53,6 +56,19 @@ pub(super) unsafe extern "system" fn wndproc(
     }
 }
 
+const WM_NCUAHDRAWCAPTION: u32 = 0x00AE;
+const WM_NCUAHDRAWFRAME: u32 = 0x00AF;
+
+unsafe fn invalidate_title_bar(state: &State, window: HWND) {
+    if !state.is_frameless() {
+        let mut area = client_area(window);
+        if let Some(chrome) = state.chrome.borrow().as_ref() {
+            area.bottom = chrome.viewport(area, false).top;
+        }
+        InvalidateRect(window, &area, 0);
+    }
+}
+
 unsafe fn wndproc_inner(
     window: HWND,
     message: u32,
@@ -63,20 +79,43 @@ unsafe fn wndproc_inner(
         return DefWindowProcW(window, message, wparam, lparam);
     };
     match message {
-        WM_NCCALCSIZE | WM_NCPAINT => return 0,
+        WM_NCCALCSIZE => return 0,
+        WM_NCUAHDRAWCAPTION | WM_NCUAHDRAWFRAME => return 0,
+        WM_NCPAINT => {
+            if Chrome::dwm_composition_enabled() {
+                let res = DefWindowProcW(window, message, wparam, lparam);
+                invalidate_title_bar(state, window);
+                return res;
+            }
+            return 0;
+        }
         // Keep activation and the native window manager while the client paints the entire frame.
-        WM_NCACTIVATE => return DefWindowProcW(window, message, wparam, -1),
+        WM_NCACTIVATE => {
+            let res = if Chrome::dwm_composition_enabled() {
+                DefWindowProcW(window, message, wparam, -1)
+            } else {
+                1
+            };
+            invalidate_title_bar(state, window);
+            return res;
+        }
+        WM_DWMCOMPOSITIONCHANGED => {
+            Chrome::set_fullscreen(window, state.is_frameless());
+            InvalidateRect(window, null(), 0);
+            return 0;
+        }
         WM_NCHITTEST => {
             let (x, y) = coordinates(lparam);
             let mut position = POINT { x, y };
             ScreenToClient(window, &mut position);
             let area = client_area(window);
             if let Some(chrome) = state.chrome.borrow().as_ref() {
-                return chrome.hit(
+                return chrome.hit_for_mode(
                     area,
                     position.x,
                     position.y,
                     state.windowed.get().is_some(),
+                    state.is_borderless_window(),
                     IsZoomed(window) != 0,
                     state.playing.get(),
                 ) as LRESULT;
@@ -85,18 +124,19 @@ unsafe fn wndproc_inner(
         WM_NCMOUSEMOVE | WM_NCMOUSELEAVE => {
             if message == WM_NCMOUSEMOVE && wparam == HTMAXBUTTON as usize {
                 if state.hovered.replace(Button::Maximize) != Button::Maximize {
-                    InvalidateRect(window, null(), 0);
+                    invalidate_title_bar(state, window);
                 }
                 track_mouse_leave(window, TME_NONCLIENT);
             } else if state.hovered.get() == Button::Maximize {
                 state.hovered.set(Button::None);
-                InvalidateRect(window, null(), 0);
+                invalidate_title_bar(state, window);
             }
             let mut result = 0;
             if DwmDefWindowProc(window, message, wparam, lparam, &mut result) != 0 {
                 return result;
             }
-            return DefWindowProcW(window, message, wparam, lparam);
+            // Do not fall back to DefWindowProcW: UxTheme would paint native caption buttons over our title bar.
+            return 0;
         }
         WM_NCLBUTTONDOWN if wparam == HTMAXBUTTON as usize => {
             state.press_local(window, Button::Maximize);
@@ -139,6 +179,9 @@ unsafe fn wndproc_inner(
                 );
             }
             state.schedule_auto_fit(window, false);
+            if state.controls.hud_visible() {
+                InvalidateRect(window, null(), 0);
+            }
         }
         WM_DISPLAYCHANGE => {
             state.reset_surface_retry();
@@ -164,7 +207,6 @@ unsafe fn wndproc_inner(
         WM_SIZE | WM_MOVE => {
             if message == WM_SIZE {
                 if wparam == SIZE_MINIMIZED as usize {
-                    state.change_microphone(false);
                     if let Ok(mut hud) = state.stats_hud.try_borrow_mut() {
                         hud.hide();
                     }
@@ -259,7 +301,7 @@ unsafe fn wndproc_inner(
         WM_TIMER if wparam == GUIDE_HIDE => {
             KillTimer(window, GUIDE_HIDE);
             state.show_guide.set(false);
-            if state.windowed.get().is_some() {
+            if state.is_frameless() {
                 let mut pt = POINT::default();
                 let hovering = GetCursorPos(&mut pt) != 0
                     && ScreenToClient(window, &mut pt) != 0
@@ -346,6 +388,7 @@ unsafe fn wndproc_inner(
                 EndMenu();
                 return 0;
             }
+            state.restore_borderless_window(window, false);
             state.update_system_keys(window);
             state.release(window);
             state.clear_gpu_surface();
@@ -367,9 +410,11 @@ unsafe fn wndproc_inner(
                 .as_ref()
                 .map(|rx| rx.try_iter().collect())
                 .unwrap_or_default();
-            let rect = state
-                .video_bounds(window)
-                .unwrap_or_else(|| state.viewport(window));
+            let (visible_rect, zoomed_rect) =
+                state.video_bounds_pair(window).unwrap_or_else(|| {
+                    let vp = state.viewport(window);
+                    (vp, vp)
+                });
             for signal in signals {
                 match signal {
                     DropSignal::Hover {
@@ -378,7 +423,8 @@ unsafe fn wndproc_inner(
                         file_count,
                     } => {
                         let client_pt = screen_to_client(window, screen_x, screen_y);
-                        let (nx, ny) = normalize_drop_point(client_pt, rect);
+                        let (nx, ny) =
+                            normalize_drop_point_in_zoomed(client_pt, visible_rect, zoomed_rect);
                         let next = Some(DropHoverState {
                             nx,
                             ny,
@@ -397,13 +443,25 @@ unsafe fn wndproc_inner(
                         paths,
                         screen_x,
                         screen_y,
+                        frozen_norm,
+                        failed_items,
+                        total_items,
                     } => {
                         if state.drop_hover.replace(None).is_some() {
                             needs_paint = true;
                         }
+                        if failed_items > 0 {
+                            let ok_count = total_items.saturating_sub(failed_items);
+                            crate::stream_bar::push_hot_apply_toast(format!(
+                                "部分虚拟文件暂存失败（成功 {ok_count}/{total_items}，失败 {failed_items}）"
+                            ));
+                            needs_paint = true;
+                        }
                         if !paths.is_empty() {
-                            let client_pt = screen_to_client(window, screen_x, screen_y);
-                            let (drop_nx, drop_ny) = normalize_drop_point(client_pt, rect);
+                            let (drop_nx, drop_ny) = frozen_norm.unwrap_or_else(|| {
+                                let client_pt = screen_to_client(window, screen_x, screen_y);
+                                normalize_drop_point_in_zoomed(client_pt, visible_rect, zoomed_rect)
+                            });
                             if let Ok(mut queue) = state.controls.pending_drops.lock() {
                                 queue.push_back(DroppedFilesEvent {
                                     paths,
@@ -435,12 +493,14 @@ unsafe fn wndproc_inner(
                 state.shortcut_keys.borrow_mut().clear();
                 state.hotkey_keys.borrow_mut().clear();
             }
+            invalidate_title_bar(state, window);
         }
         WM_SETFOCUS => {
             state.controls.focused.store(true, Ordering::Relaxed);
             state.update_system_keys(window);
             state.sync_auto_relative_mouse(window);
             state.update_pointer_lock(window);
+            invalidate_title_bar(state, window);
         }
         WM_KILLFOCUS => {
             state.controls.focused.store(false, Ordering::Relaxed);
@@ -448,6 +508,7 @@ unsafe fn wndproc_inner(
             state.release(window);
             state.shortcut_keys.borrow_mut().clear();
             state.hotkey_keys.borrow_mut().clear();
+            invalidate_title_bar(state, window);
         }
         WM_CAPTURECHANGED => {
             state.release_buttons();
@@ -459,7 +520,7 @@ unsafe fn wndproc_inner(
             state.mouse.set(None);
             let hover_changed = state.hovered.get() != Button::Maximize
                 && state.hovered.replace(Button::None) != Button::None;
-            let keep_toolbar = state.show_guide.get() && state.windowed.get().is_some();
+            let keep_toolbar = state.show_guide.get() && state.is_frameless();
             let toolbar_changed = !keep_toolbar && state.show_toolbar.replace(false);
             if hover_changed || toolbar_changed {
                 InvalidateRect(window, null(), 0);
@@ -478,6 +539,7 @@ unsafe fn wndproc_inner(
             {
                 if state.relative_mouse.active()
                     || state.controls.cursor_hidden.load(Ordering::Relaxed)
+                    || state.should_wait_for_remote_cursor_ack()
                 {
                     SetCursor(null_mut());
                     return 1;
@@ -522,12 +584,9 @@ unsafe fn wndproc_inner(
             } else {
                 matches!(message, WM_KEYUP | WM_SYSKEYUP)
             };
-            let mut modifiers = modifiers() | if lparam & (1 << 24) != 0 { 0x10 } else { 0 };
+            let raw_modifiers = modifiers() | if lparam & (1 << 24) != 0 { 0x10 } else { 0 };
             let alt_context = matches!(message, SYSTEM_KEY | WM_SYSKEYDOWN | WM_SYSKEYUP)
                 && lparam & (1 << 29) != 0;
-            if message == SYSTEM_KEY && alt_context {
-                modifiers |= 4;
-            }
             let tracked = state
                 .keys
                 .borrow()
@@ -535,18 +594,20 @@ unsafe fn wndproc_inner(
                 .copied()
                 .map(tracked_modifier)
                 .fold(0, |left, right| left | right);
-            modifiers |= tracked & 8;
+            let modifiers = compute_key_modifiers(
+                raw_modifiers,
+                &state.keys.borrow(),
+                code,
+                released,
+                alt_context,
+                message == SYSTEM_KEY,
+            );
             if message == WM_SYSKEYDOWN && wparam == VK_F4 as usize {
                 return DefWindowProcW(window, message, wparam, lparam);
             }
             let local_modifiers = modifiers | tracked | (u8::from(alt_context) << 2);
-            if state.local_shortcut(
-                window,
-                code,
-                local_modifiers,
-                released,
-                lparam & (1 << 30) != 0,
-            ) {
+            let repeated = lparam & (1 << 30) != 0;
+            if state.local_shortcut(window, code, local_modifiers, released, repeated) {
                 return 0;
             }
             if released {
@@ -604,8 +665,10 @@ unsafe fn wndproc_inner(
                     state.map_key(code, released, modifiers, 0);
                 }
             } else if state.playing.get() && !state.view_only() {
-                state.keys.borrow_mut().insert(code);
-                state.map_key(code, released, modifiers, 0);
+                let inserted = state.keys.borrow_mut().insert(code);
+                if !(is_non_repeating_key(code) && (repeated || !inserted)) {
+                    state.map_key(code, released, modifiers, 0);
+                }
             }
         }
         WM_INPUT => {
@@ -620,7 +683,7 @@ unsafe fn wndproc_inner(
             let point = coordinates(lparam);
             track_mouse_leave(window, 0);
             let toolbar = state.playing.get()
-                && state.windowed.get().is_some()
+                && state.is_frameless()
                 && (state.show_guide.get()
                     || state.chrome.borrow().as_ref().is_some_and(|chrome| {
                         chrome.fullscreen_hover(
@@ -639,6 +702,38 @@ unsafe fn wndproc_inner(
                 state.move_mouse(window, point);
             } else {
                 state.mouse.set(None);
+                // Detect PC-to-PC drag-out: user pressed LMB inside the video viewport in
+                // desktop mouse mode and dragged past the streaming window boundary.
+                if !state.view_only()
+                    && state.playing.get()
+                    && state.controls.virtual_file_drag
+                    && state.absolute.get()
+                    && !state.relative_mouse.active()
+                    && !state.drag_out_emitted.get()
+                {
+                    if let Some((ox, oy)) = state.lmb_drag_origin.get() {
+                        let moved = (point.0 - ox).abs() >= 8 || (point.1 - oy).abs() >= 8;
+                        let client = client_area(window);
+                        let outside_window = point.0 < client.left
+                            || point.0 >= client.right
+                            || point.1 < client.top
+                            || point.1 >= client.bottom;
+                        if moved && outside_window && state.buttons.borrow().contains(&1) {
+                            state.drag_out_emitted.set(true);
+                            state.lmb_drag_origin.set(None);
+                            if GetCapture() == window {
+                                ReleaseCapture();
+                            }
+                            if state.buttons.borrow_mut().remove(&1) {
+                                state.enqueue(Input::Button {
+                                    button: 1,
+                                    released: true,
+                                });
+                            }
+                            state.controls.drag_out_intent.store(true, Ordering::Release);
+                        }
+                    }
+                }
             }
         }
         WM_LBUTTONDBLCLK | WM_MBUTTONDBLCLK | WM_RBUTTONDBLCLK | WM_XBUTTONDBLCLK
@@ -669,12 +764,20 @@ unsafe fn wndproc_inner(
                 WM_LBUTTONUP | WM_MBUTTONUP | WM_RBUTTONUP | WM_XBUTTONUP
             );
             if released {
+                if button == 1 {
+                    state.lmb_drag_origin.set(None);
+                    state.drag_out_emitted.set(false);
+                }
                 if !state.buttons.borrow_mut().remove(&button) {
                     return 0;
                 }
             } else {
                 if !state.video_point(window, point) {
                     return 0;
+                }
+                if button == 1 && state.absolute.get() && !state.relative_mouse.active() {
+                    state.lmb_drag_origin.set(Some(point));
+                    state.drag_out_emitted.set(false);
                 }
                 SetFocus(window);
                 state.auto_capture_escaped.set(false);
@@ -690,11 +793,14 @@ unsafe fn wndproc_inner(
                         state.mouse.set(Some(point));
                     }
                 }
-                if state.absolute.get()
-                    && !state.relative_mouse.active()
-                    && state.buttons.borrow().is_empty()
-                {
-                    windows_sys::Win32::UI::Input::KeyboardAndMouse::SetCapture(window);
+                if state.absolute.get() && !state.relative_mouse.active() {
+                    if state.buttons.borrow().is_empty() {
+                        windows_sys::Win32::UI::Input::KeyboardAndMouse::SetCapture(window);
+                    }
+                    // Sync cursor coordinates right before emitting button DOWN so
+                    // clicking immediately after a zoom or viewport change without
+                    // moving the mouse lands on the updated remote pixel.
+                    state.move_mouse(window, point);
                 }
                 state.buttons.borrow_mut().insert(button);
             }

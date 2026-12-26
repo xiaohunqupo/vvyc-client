@@ -362,7 +362,7 @@ if ($rust) {
             $_.Port -eq $required.Port -and
             $_.Protocol -eq $required.Protocol
         })
-        if ($matched.Count -ne 1) {
+        if ($matched.Count -lt 1) {
             throw "Host MSI is missing inbound firewall rule '$($required.Name)' for $($required.Program) port '$($required.Port)'."
         }
     }

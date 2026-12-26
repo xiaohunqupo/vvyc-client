@@ -179,6 +179,7 @@ pub async fn rendezvous_v3_with_deps(
         nat: probe.profile.clone(),
         signal_rtt_ms: 40,
         candidates: local_cands.clone(),
+        stage3_swap: true,
     };
     let ack = match sig.send_hello(&hello).await {
         Ok(ack) => ack,
@@ -522,20 +523,60 @@ fn build_initial_candidates(probe: &ProbeResult) -> Vec<SignalCandidate> {
         id += 1;
     }
 
-    for (idx, &srflx) in probe.v4_srflx.iter().enumerate() {
-        if probe.v4_upnp.as_ref().is_some_and(|u| u.external == srflx) {
-            continue;
+    if probe.profile.v4_kind == NatKind::MultiWan {
+        // Guarantee one representative anchor per unique egress IP first, then up to 2 extra
+        // distinct ports (total SrflxV4 capped at 6) so secondary WAN IPs are never evicted.
+        let mut seen_ips = std::collections::HashSet::new();
+        let mut seen_addrs = std::collections::HashSet::new();
+        let mut emitted = 0usize;
+        for &srflx in &probe.v4_srflx {
+            if probe.v4_upnp.as_ref().is_some_and(|u| u.external == srflx) {
+                continue;
+            }
+            if seen_ips.insert(srflx.ip()) && seen_addrs.insert(srflx) {
+                cands.push(SignalCandidate {
+                    id,
+                    kind: CandidateKind::SrflxV4,
+                    addr: srflx,
+                    pri: 120u32.saturating_sub(emitted as u32),
+                });
+                id += 1;
+                emitted += 1;
+                if emitted >= 4 {
+                    break;
+                }
+            }
         }
+        for &srflx in &probe.v4_srflx {
+            if emitted >= 6 {
+                break;
+            }
+            if probe.v4_upnp.as_ref().is_some_and(|u| u.external == srflx) {
+                continue;
+            }
+            if seen_addrs.insert(srflx) {
+                cands.push(SignalCandidate {
+                    id,
+                    kind: CandidateKind::SrflxV4,
+                    addr: srflx,
+                    pri: 120u32.saturating_sub(emitted as u32),
+                });
+                id += 1;
+                emitted += 1;
+            }
+        }
+    } else if let Some(&srflx) = probe
+        .v4_srflx
+        .iter()
+        .find(|&&s| !probe.v4_upnp.as_ref().is_some_and(|u| u.external == s))
+    {
         cands.push(SignalCandidate {
             id,
             kind: CandidateKind::SrflxV4,
             addr: srflx,
-            pri: 120u32.saturating_sub(idx as u32),
+            pri: 120,
         });
         id += 1;
-        if probe.profile.v4_kind != NatKind::MultiWan {
-            break;
-        }
     }
 
     // Tailscale EndpointSTUN4LocalPort: when behind symmetric NAT, also advertise
@@ -582,7 +623,7 @@ pub(super) fn path_bonus(kind: Option<CandidateKind>, peer: SocketAddr) -> i32 {
     }
 }
 
-const MAX_FAIL_DETAIL_CHARS: usize = 160;
+const MAX_FAIL_DETAIL_CHARS: usize = 256;
 
 fn classify_and_sanitize_fail_detail(err: &str) -> (&'static str, String) {
     let reason = if err.starts_with("direct punch v3 timed out") {
@@ -757,7 +798,7 @@ mod tests {
         assert_eq!(reason, "timeout");
         assert_eq!(detail, timeout_msg);
 
-        let long_cn = "打洞失败".repeat(60);
+        let long_cn = "打洞失败".repeat(80);
         let (_, truncated) = classify_and_sanitize_fail_detail(&long_cn);
         assert_eq!(truncated.chars().count(), MAX_FAIL_DETAIL_CHARS);
     }
@@ -823,9 +864,11 @@ mod tests {
                 v6_reachable: false,
                 upnp_mapped: false,
                 v4_anchor: None,
+                v4_egress: Vec::new(),
             },
             signal_rtt_ms: 20,
             candidates: Vec::new(),
+            stage3_swap: false,
         })
         .unwrap();
         let hello_env = SignalEnvelope::sign(&key, id, Role::Host, 1, "hello", hello_body);

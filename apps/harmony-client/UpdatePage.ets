@@ -1,5 +1,5 @@
 import { bundleManager, common, ConfigurationConstant } from '@kit.AbilityKit';
-import { fileIo as fs, picker } from '@kit.CoreFileKit';
+import { fileIo as fs, fileUri, picker, statvfs } from '@kit.CoreFileKit';
 import { checkRelease, HapRelease, HapResult, prepareRelease, mib } from '../service/ReleaseUpdate';
 
 @Component
@@ -82,15 +82,77 @@ struct UpdatePage {
       }
       const paths = await new picker.DocumentViewPicker(this.ctx()).save({ newFileNames: [release.name] });
       if (!paths.length) return;
-      const src = fs.openSync(result.path, fs.OpenMode.READ_ONLY);
+      const targetUri = paths[0];
+      let targetPath = '';
+      let targetDir = '';
       try {
-        const target = fs.openSync(paths[0], fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+        targetPath = new fileUri.FileUri(targetUri).path;
+        const slash = targetPath.lastIndexOf('/');
+        if (slash > 0) {
+          targetDir = targetPath.slice(0, slash);
+        }
+      } catch (_uriErr) {
+        targetPath = '';
+        targetDir = '';
+      }
+      try {
+        const freeBytes = await statvfs.getFreeSize(targetDir || this.ctx().filesDir);
+        if (freeBytes >= 0 && freeBytes < srcStat.size + 1024 * 1024) {
+          this.status = '保存失败：目标存储空间不足（需要至少 ' + mib(srcStat.size) + ' MiB）。';
+          return;
+        }
+      } catch (_spaceErr) {
+        // ignore if statvfs is unavailable
+      }
+      const src = fs.openSync(result.path, fs.OpenMode.READ_ONLY);
+      let copySucceeded = false;
+      let targetOpened = false;
+      let targetRemoved = false;
+      try {
+        const target = fs.openSync(targetUri, fs.OpenMode.READ_WRITE);
+        targetOpened = true;
         try {
           await fs.copyFile(src.fd, target.fd);
-          try { fs.fsyncSync(target.fd); } catch (_syncErr) {}
+          const dstStat = fs.statSync(target.fd);
+          if (dstStat.size < srcStat.size) {
+            throw new Error('目标文件写入不完整');
+          }
+          if (dstStat.size > srcStat.size) {
+            fs.truncateSync(target.fd, srcStat.size);
+          }
+          fs.fsyncSync(target.fd);
+          copySucceeded = true;
+        } catch (copyErr) {
+          if (!copySucceeded) {
+            try { fs.truncateSync(target.fd, 0); } catch (_truncErr) {}
+          }
+          throw copyErr as Error;
         } finally {
           fs.closeSync(target);
         }
+      } catch (openErr) {
+        if (!copySucceeded && targetOpened) {
+          try {
+            fs.unlinkSync(targetPath || targetUri);
+            targetRemoved = true;
+          } catch (_unlinkErr) {
+            if (targetPath && targetPath !== targetUri) {
+              try {
+                fs.unlinkSync(targetUri);
+                targetRemoved = true;
+              } catch (_unlinkUriErr) {}
+            }
+          }
+        }
+        const detail = (openErr as Error).message || '未知错误';
+        if (targetRemoved) {
+          this.status = '保存未完成（已清理不完整目标）：' + detail + '，可再次选择保存位置。';
+        } else if (targetOpened) {
+          this.status = '保存未完成（未能删除不完整目标文件，请手动清理）：' + detail + '，可再次选择保存位置。';
+        } else {
+          this.status = '保存未完成：' + detail + '，可再次选择保存位置。';
+        }
+        return;
       } finally {
         fs.closeSync(src);
       }

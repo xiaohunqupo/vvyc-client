@@ -18,6 +18,7 @@ import android.widget.FrameLayout;
 import android.widget.GridLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Space;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -302,7 +303,10 @@ public final class VirtualControlsPresetManager {
         grid.setColumnCount(columns);
         grid.removeAllViews();
         activeCard = null;
-        int availableWidth = activity.getResources().getDisplayMetrics().widthPixels - dp(40);
+        int measuredGridWidth = grid.getWidth();
+        int availableWidth = measuredGridWidth > 0
+                ? measuredGridWidth
+                : activity.getResources().getDisplayMetrics().widthPixels - dp(40);
         int gap = dp(10);
         int cardWidth = Math.max(dp(108), (availableWidth - gap * (columns - 1)) / columns);
         int previewHeight = previewHeightFor(cardWidth - dp(18));
@@ -311,13 +315,35 @@ public final class VirtualControlsPresetManager {
             boolean selected = preset.id.equals(activeId);
             View card = buildCard(preset, selected, cardWidth, previewHeight);
             GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
-            lp.width = cardWidth;
+            lp.width = 0;
             lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
-            lp.columnSpec = GridLayout.spec(i % columns);
+            lp.columnSpec = GridLayout.spec(i % columns, 1, 1f);
             lp.rowSpec = GridLayout.spec(i / columns);
             lp.setMargins(i % columns == 0 ? 0 : gap, 0, 0, gap);
             grid.addView(card, lp);
             if (selected) activeCard = card;
+        }
+        int remainder = presets.size() % columns;
+        if (remainder != 0) {
+            // Keep trailing cards at the normal column width instead of letting
+            // GridLayout's weight stretch them across the rest of the row.
+            int lastRow = (presets.size() - 1) / columns;
+            for (int col = remainder; col < columns; col++) {
+                Space spacer = new Space(activity);
+                GridLayout.LayoutParams spacerLp = new GridLayout.LayoutParams();
+                spacerLp.width = 0;
+                spacerLp.height = 1;
+                spacerLp.columnSpec = GridLayout.spec(col, 1, 1f);
+                spacerLp.rowSpec = GridLayout.spec(lastRow);
+                grid.addView(spacer, spacerLp);
+            }
+        }
+        if (measuredGridWidth <= 0) {
+            grid.post(() -> {
+                if (isShowing() && grid.getWidth() > 0 && grid.getWidth() != availableWidth) {
+                    refresh(scrollToActive);
+                }
+            });
         }
         if (scrollToActive && activeCard != null) {
             final View target = activeCard;
@@ -440,14 +466,10 @@ public final class VirtualControlsPresetManager {
                     ? "虚拟手柄尚未初始化" : "虚拟按键尚未初始化", Toast.LENGTH_SHORT).show();
             return;
         }
-        final EditText input = new EditText(activity);
-        input.setSingleLine(true);
-        input.setHint("预设名称");
-        input.setFilters(new InputFilter[]{
-                new InputFilter.LengthFilter(VirtualControlPresetStore.MAX_NAME_LENGTH)});
+        final EditText input = createPresetNameInput("预设名称", null);
         final android.app.AlertDialog dialog = new TouchDialog(activity)
                 .setTitle("新建预设")
-                .setView(input)
+                .setView(wrapPresetNameInput(input))
                 .setPositiveButton("保存", null)
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();
@@ -475,15 +497,10 @@ public final class VirtualControlsPresetManager {
     private void showRenameDialog(VirtualControlPresetStore.Preset preset) {
         if (preset == null) return;
         final String presetId = preset.id;
-        final EditText input = new EditText(activity);
-        input.setSingleLine(true);
-        input.setText(preset.name);
-        input.setSelection(input.getText().length());
-        input.setFilters(new InputFilter[]{
-                new InputFilter.LengthFilter(VirtualControlPresetStore.MAX_NAME_LENGTH)});
+        final EditText input = createPresetNameInput(null, preset.name);
         final android.app.AlertDialog dialog = new TouchDialog(activity)
                 .setTitle("重命名预设")
-                .setView(input)
+                .setView(wrapPresetNameInput(input))
                 .setPositiveButton("保存", null)
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();
@@ -532,6 +549,28 @@ public final class VirtualControlsPresetManager {
                 })
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();
+    }
+
+    private EditText createPresetNameInput(String hint, String initial) {
+        EditText input = new EditText(activity);
+        input.setSingleLine(true);
+        input.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        input.setPadding(dp(14), dp(10), dp(14), dp(10));
+        if (hint != null) input.setHint(hint);
+        input.setText(initial != null ? initial : "");
+        input.setSelection(input.getText().length());
+        input.setFilters(new InputFilter[]{
+                new InputFilter.LengthFilter(VirtualControlPresetStore.MAX_NAME_LENGTH)});
+        return input;
+    }
+
+    private View wrapPresetNameInput(EditText input) {
+        FrameLayout wrapper = new FrameLayout(activity);
+        int padH = dp(22);
+        wrapper.setPadding(padH, dp(8), padH, 0);
+        wrapper.addView(input, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return wrapper;
     }
 
     private int dp(int value) {

@@ -106,6 +106,7 @@ pub(super) struct Hooks {
     pub(super) rate: BitrateController,
     pub(super) rate_started: Instant,
     pub(super) rate_sampled: Instant,
+    pub(super) pending_cursor_hide_resend: bool,
 }
 
 impl PlaybackHooks for Hooks {
@@ -178,6 +179,14 @@ impl PlaybackHooks for Hooks {
         self.hdr_ready
     }
 
+    fn hdr_fallback_to_sdr(&self) -> bool {
+        true
+    }
+
+    fn notice(&mut self, message: &str) {
+        stream_bar::push_hot_apply_toast(message);
+    }
+
     fn yuv444_supported(&self) -> bool {
         true
     }
@@ -187,7 +196,7 @@ impl PlaybackHooks for Hooks {
             frame.width,
             frame.height,
             frame.bytes,
-            None,
+            frame.gpu_frame,
             frame.timestamp,
             PictureFormat::Chroma444(frame.format),
         )
@@ -215,6 +224,10 @@ impl PlaybackHooks for Hooks {
                 .controls
                 .file_transfer_intent
                 .swap(false, Ordering::AcqRel);
+            let switch_codec = self
+                .controls
+                .codec_switch_intent
+                .swap(0, Ordering::AcqRel);
             let auto_fit = self
                 .controls
                 .auto_fit_intent
@@ -227,6 +240,10 @@ impl PlaybackHooks for Hooks {
                 .lock()
                 .map(|mut queue| queue.drain(..).collect())
                 .unwrap_or_default();
+            let drag_out = self
+                .controls
+                .drag_out_intent
+                .swap(false, Ordering::AcqRel);
             let allow_file_ops = !self.controls.view_only.load(Ordering::Relaxed);
             let mut pipe_failed = false;
             if microphone != 0 && !self.controls.view_only_locked {
@@ -242,6 +259,14 @@ impl PlaybackHooks for Hooks {
                 if let Err(err) = pipe.request_open_file_transfer() {
                     eprintln!("WARN: open file transfer IPC request failed: {err}");
                     stream_bar::push_hot_apply_toast("打开文件传输窗口失败");
+                    pipe_failed = true;
+                }
+            }
+            if switch_codec != 0 {
+                let codec = crate::stream_panel::codec_label(switch_codec.saturating_sub(1));
+                if let Err(err) = pipe.request_switch_codec(codec) {
+                    eprintln!("WARN: switch codec IPC request failed: {err}");
+                    stream_bar::push_hot_apply_toast(format!("切换编解码器至 {codec} 失败"));
                     pipe_failed = true;
                 }
             }
@@ -272,6 +297,14 @@ impl PlaybackHooks for Hooks {
                 if drop_failed {
                     stream_bar::push_hot_apply_toast("拖拽文件传输发送失败，请重试");
                 }
+                if drag_out {
+                    if let Err(err) = pipe.request_drag_out() {
+                        eprintln!("WARN: drag-out IPC request failed: {err}");
+                        pipe_failed = true;
+                    }
+                }
+            } else if !pending_drops.is_empty() {
+                stream_bar::push_hot_apply_toast("当前为仅观看模式，无法拖入发送文件");
             }
             let poll_result = pipe.poll(
                 fps,
@@ -289,6 +322,9 @@ impl PlaybackHooks for Hooks {
                     }
                 },
                 |new_fps| applied_fps = Some(new_fps),
+                || unsafe {
+                    InvalidateRect(self.window as HWND, null(), 0);
+                },
             );
             match poll_result {
                 Ok(input) => {
@@ -328,6 +364,26 @@ impl PlaybackHooks for Hooks {
                 _ => return Some(input),
             }
         }
+        if self.pending_cursor_hide_resend {
+            self.pending_cursor_hide_resend = false;
+            let retries = self
+                .controls
+                .remote_cursor_hide_retries
+                .load(Ordering::Acquire);
+            if retries < super::state::REMOTE_CURSOR_ACK_MAX_RETRIES
+                && !self.controls.remote_cursor_hidden_acked.load(Ordering::Acquire)
+                && self.controls.remote_cursor_hide_sent_ms.load(Ordering::Acquire) != 0
+                && !self.controls.cursor_hidden.load(Ordering::Relaxed)
+            {
+                self.controls
+                    .remote_cursor_hide_retries
+                    .store(retries.saturating_add(1), Ordering::Release);
+                return Some(Input::Extension {
+                    operation: 4,
+                    value: 1,
+                });
+            }
+        }
         self.publish_rate();
         self.rate.poll(self.rate_time()).or_else(|| {
             let allow_input = !self.controls.view_only.load(Ordering::Relaxed);
@@ -353,12 +409,69 @@ impl PlaybackHooks for Hooks {
         if kind != 0x55a1 || payload.len() != 8 {
             return;
         }
-        let operation = u32::from_le_bytes(payload[..4].try_into().unwrap());
-        let value = i32::from_le_bytes(payload[4..].try_into().unwrap());
+        let (Ok(op_bytes), Ok(val_bytes)) = (payload[..4].try_into(), payload[4..].try_into())
+        else {
+            return;
+        };
+        let operation = u32::from_le_bytes(op_bytes);
+        let value = i32::from_le_bytes(val_bytes);
         if operation == 0 {
             self.controls
                 .rate_supported
                 .store(value & 1 != 0, Ordering::Release);
+            if value & 4 == 0 {
+                // Legacy host does not support op=4 remote cursor hide ack; stop waiting
+                // immediately so the local cursor is not hidden during the 1.5s grace window.
+                self.pending_cursor_hide_resend = false;
+                let was_waiting = self
+                    .controls
+                    .remote_cursor_hide_sent_ms
+                    .swap(0, Ordering::AcqRel)
+                    != 0;
+                self.controls
+                    .remote_cursor_hide_retries
+                    .store(0, Ordering::Release);
+                if was_waiting {
+                    unsafe {
+                        PostMessageW(
+                            self.window as HWND,
+                            WM_SETCURSOR,
+                            self.window,
+                            HTCLIENT as isize,
+                        );
+                    }
+                }
+            } else if !self.controls.remote_cursor_hidden_acked.load(Ordering::Acquire)
+                && self.controls.remote_cursor_hide_sent_ms.load(Ordering::Acquire) != 0
+                && !self.controls.cursor_hidden.load(Ordering::Relaxed)
+            {
+                self.pending_cursor_hide_resend = true;
+            }
+        } else if operation == 4 {
+            let acked = value == 1;
+            if acked {
+                self.pending_cursor_hide_resend = false;
+                self.controls
+                    .remote_cursor_hide_sent_ms
+                    .store(0, Ordering::Release);
+                self.controls
+                    .remote_cursor_hide_retries
+                    .store(0, Ordering::Release);
+            }
+            let prev = self
+                .controls
+                .remote_cursor_hidden_acked
+                .swap(acked, Ordering::AcqRel);
+            if prev != acked {
+                unsafe {
+                    PostMessageW(
+                        self.window as HWND,
+                        WM_SETCURSOR,
+                        self.window,
+                        HTCLIENT as isize,
+                    );
+                }
+            }
         } else if operation == 5 {
             let next_shape = value.max(0) as u32;
             let prev = self
@@ -506,14 +619,18 @@ impl Hooks {
             self.mark_telemetry_disconnected();
             return;
         }
+        let mut cleared_mic = false;
         if let Some(Ok(mut mic)) = self.controls.microphone.as_ref().map(Mutex::lock) {
             if mic.state == MicrophoneState::Failed
                 && mic.detail == TELEMETRY_DISCONNECTED_DETAIL
             {
                 mic.state = MicrophoneState::Off;
                 mic.detail.clear();
-                unsafe { InvalidateRect(self.window as HWND, null(), 0) };
+                cleared_mic = true;
             }
+        }
+        if cleared_mic {
+            unsafe { InvalidateRect(self.window as HWND, null(), 0) };
         }
         if !self.first_reported {
             if self.controls.first_presented.load(Ordering::Acquire) {
@@ -539,26 +656,34 @@ impl Hooks {
 
     fn publish_rate(&self) {
         let rate = self.rate.telemetry();
-        self.controls
-            .requested_bitrate
-            .store(rate.requested_kbps.unwrap_or(0) as i32, Ordering::Relaxed);
-        self.controls
-            .applied_bitrate
-            .store(rate.confirmed_kbps.unwrap_or(0) as i32, Ordering::Relaxed);
+        let req = rate
+            .requested_kbps
+            .and_then(|v| i32::try_from(v).ok())
+            .unwrap_or(-1);
+        let ack = rate
+            .confirmed_kbps
+            .and_then(|v| i32::try_from(v).ok())
+            .unwrap_or(-1);
+        self.controls.requested_bitrate.store(req, Ordering::Relaxed);
+        self.controls.applied_bitrate.store(ack, Ordering::Relaxed);
         self.controls
             .auto_active
             .store(rate.auto_selected, Ordering::Relaxed);
     }
 
     fn mark_telemetry_disconnected(&mut self) {
+        let mut updated = false;
         if let Some(Ok(mut mic)) = self.controls.microphone.as_ref().map(Mutex::lock) {
             if mic.state != MicrophoneState::Failed
                 || mic.detail != TELEMETRY_DISCONNECTED_DETAIL
             {
                 mic.state = MicrophoneState::Failed;
                 mic.detail = TELEMETRY_DISCONNECTED_DETAIL.into();
-                unsafe { InvalidateRect(self.window as HWND, null(), 0) };
+                updated = true;
             }
+        }
+        if updated {
+            unsafe { InvalidateRect(self.window as HWND, null(), 0) };
         }
     }
 

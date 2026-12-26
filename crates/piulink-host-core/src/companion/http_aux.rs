@@ -537,13 +537,7 @@ pub(super) fn handle_displays_clipboard_route<S: TerminalHttpStream>(
             }
         }
 
-        let mut state = ctx
-            .clipboard_state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let mut available = true;
-        let mut privacy_blocked = false;
-
+        // Perform potentially blocking OS clipboard reads/writes completely outside `clipboard_state` lock.
         let read_outcome = if let Some(reader) = &ctx.clipboard_reader {
             Some(reader())
         } else if ctx.allow_os_clipboard {
@@ -552,28 +546,86 @@ pub(super) fn handle_displays_clipboard_route<S: TerminalHttpStream>(
             None
         };
 
-        if let Some(read_res) = read_outcome {
-            match read_res {
-                Ok(ClipboardReadOutcome::PrivacyBlocked) => {
-                    privacy_blocked = true;
-                }
-                Ok(ClipboardReadOutcome::Text(os_text)) => {
-                    let filtered = os_text.filter(|t| is_valid_clipboard_text(t));
-                    if filtered != state.text {
-                        state.text = filtered;
-                        state.sequence = state.sequence.saturating_add(1).max(1);
-                        state.updated_at = utc_rfc3339_plus_secs(0);
+        let os_files = if ctx.allow_os_clipboard && ctx.clipboard_reader.is_none() {
+            let raw = read_os_clipboard_files();
+            if raw.is_empty() {
+                Vec::new()
+            } else {
+                super::http_files::authorize_clipboard_files(ctx, &raw)
+            }
+        } else {
+            Vec::new()
+        };
+
+        let mut available = true;
+        let mut privacy_blocked = false;
+        let _current_seq = {
+            let mut state = ctx
+                .clipboard_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(read_res) = read_outcome {
+                match read_res {
+                    Ok(ClipboardReadOutcome::PrivacyBlocked) => {
+                        privacy_blocked = true;
+                    }
+                    Ok(ClipboardReadOutcome::Text(os_text)) => {
+                        let filtered = os_text.filter(|t| is_valid_clipboard_text(t));
+                        let text_changed = filtered != state.text;
+                        let files_changed =
+                            ctx.allow_os_clipboard && ctx.clipboard_reader.is_none() && os_files != state.files;
+                        if text_changed || files_changed {
+                            state.text = filtered;
+                            if ctx.allow_os_clipboard && ctx.clipboard_reader.is_none() {
+                                state.files = os_files;
+                            }
+                            state.sequence = state.sequence.saturating_add(1).max(1);
+                            state.updated_at = utc_rfc3339_plus_secs(0);
+                        }
+                    }
+                    Err(_) => {
+                        if !os_files.is_empty() {
+                            if os_files != state.files {
+                                state.files = os_files;
+                                state.sequence = state.sequence.saturating_add(1).max(1);
+                                state.updated_at = utc_rfc3339_plus_secs(0);
+                            }
+                        } else {
+                            available = false;
+                        }
                     }
                 }
-                Err(_) => {
-                    available = false;
-                }
             }
-        }
+            state.sequence
+        };
 
         if let Some(text) = incoming_text {
+            // Serialize clipboard writes under `clipboard_write_lock` while checking and updating
+            // `clipboard_state` cleanly around the OS/custom write so stale concurrent callers
+            // return `applied: false` without touching the OS clipboard.
+            let _write_guard = ctx
+                .clipboard_write_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let live_seq = {
+                let mut state = ctx
+                    .clipboard_state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(reader) = &ctx.clipboard_reader {
+                    if let Ok(ClipboardReadOutcome::Text(os_text)) = reader() {
+                        let filtered = os_text.filter(|t| is_valid_clipboard_text(t));
+                        if filtered != state.text {
+                            state.text = filtered;
+                            state.sequence = state.sequence.saturating_add(1).max(1);
+                            state.updated_at = utc_rfc3339_plus_secs(0);
+                        }
+                    }
+                }
+                state.sequence
+            };
             let sequence_matches =
-                expected_sequence.is_none_or(|expected| expected == state.sequence);
+                expected_sequence.is_none_or(|expected| expected == live_seq);
             if sequence_matches {
                 let write_res = if let Some(writer) = &ctx.clipboard_writer {
                     writer(text)
@@ -592,35 +644,50 @@ pub(super) fn handle_displays_clipboard_route<S: TerminalHttpStream>(
                             "available": false,
                             "applied": false,
                             "accepted": false,
+                            "sequence": live_seq,
+                            "updatedAt": ctx.clipboard_state.lock().unwrap_or_else(|e| e.into_inner()).updated_at,
+                        }),
+                    );
+                }
+                let mut state = ctx
+                    .clipboard_state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if expected_sequence.is_none_or(|expected| expected == state.sequence) {
+                    state.text = Some(text.to_string());
+                    state.sequence = state.sequence.saturating_add(1).max(1);
+                    state.updated_at = utc_rfc3339_plus_secs(0);
+                    return write_json_response(
+                        reader.into_inner(),
+                        200,
+                        &serde_json::json!({
+                            "status": "accepted",
+                            "accepted": true,
+                            "available": true,
+                            "applied": true,
+                            "privacyBlocked": false,
                             "sequence": state.sequence,
+                            "text": serde_json::Value::Null,
                             "updatedAt": state.updated_at,
                         }),
                     );
                 }
-                state.text = Some(text.to_string());
-                state.sequence = state.sequence.saturating_add(1).max(1);
-                state.updated_at = utc_rfc3339_plus_secs(0);
-                return write_json_response(
-                    reader.into_inner(),
-                    200,
-                    &serde_json::json!({
-                        "status": "accepted",
-                        "accepted": true,
-                        "available": true,
-                        "applied": true,
-                        "privacyBlocked": false,
-                        "sequence": state.sequence,
-                        "text": serde_json::Value::Null,
-                        "updatedAt": state.updated_at,
-                    }),
-                );
             }
         }
 
+        let state = ctx
+            .clipboard_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let response_text = if privacy_blocked {
             None
         } else {
             state.text.as_deref()
+        };
+        let response_files: &[ClipboardFileEntry] = if privacy_blocked {
+            &[]
+        } else {
+            &state.files
         };
         write_json_response(
             reader.into_inner(),
@@ -633,9 +700,61 @@ pub(super) fn handle_displays_clipboard_route<S: TerminalHttpStream>(
                 "privacyBlocked": privacy_blocked,
                 "sequence": state.sequence,
                 "text": response_text,
+                "files": response_files,
                 "updatedAt": state.updated_at,
             }),
         )
+}
+
+pub(super) fn handle_displays_drag_out_route<S: TerminalHttpStream>(
+    ctx: &CompanionContext,
+    mut reader: BufReader<&mut S>,
+    content_length: usize,
+    paired_tls: bool,
+    peer_fp: Option<&str>,
+) -> std::io::Result<()> {
+    if !paired_tls {
+        return write_json_response(
+            reader.into_inner(),
+            403,
+            &serde_json::json!({"error": "paired_tls_required"}),
+        );
+    }
+    if !super::http_files::is_permanently_trusted_peer(ctx, peer_fp) {
+        return write_json_response(
+            reader.into_inner(),
+            403,
+            &serde_json::json!({"error": "permanent_trust_required"}),
+        );
+    }
+    if content_length > 0 && content_length <= MAX_HTTP_BODY_BYTES {
+        let mut discard = vec![0u8; content_length];
+        let _ = reader.read_exact(&mut discard);
+    }
+    let files = if ctx.allow_os_clipboard {
+        trigger_remote_drag_out_copy();
+        let mut collected = Vec::new();
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let raw = read_os_clipboard_files();
+            if !raw.is_empty() {
+                collected = super::http_files::authorize_clipboard_files(ctx, &raw);
+                if !collected.is_empty() {
+                    break;
+                }
+            }
+        }
+        collected
+    } else {
+        Vec::new()
+    };
+    write_json_response(
+        reader.into_inner(),
+        200,
+        &serde_json::json!({
+            "files": files,
+        }),
+    )
 }
 
 pub(super) fn handle_microphone_route<S: TerminalHttpStream>(
@@ -748,24 +867,91 @@ pub(super) fn handle_microphone_route<S: TerminalHttpStream>(
             return Ok(());
         }
         let _ = reader.get_mut().set_microphone_streaming_mode();
-        let mut frame = [0u8; FRAME_BYTES];
+        const MIC_STREAM_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
         let mut frames_until_ack: u8 = 1;
-        while reader.read_exact(&mut frame).is_ok() {
-            if let Err(err) = output.write_frame(&frame) {
+        stream_microphone_frames(
+            &mut reader,
+            MIC_STREAM_IDLE_TIMEOUT,
+            |reader: &mut BufReader<&mut S>, frame| {
+            if let Err(err) = output.write_frame(frame) {
                 eprintln!("[piulink-host] virtual microphone write failed: {err}");
-                break;
+                return false;
             }
             frames_until_ack -= 1;
             if frames_until_ack == 0 {
                 if reader.get_mut().write_all(&[1u8]).is_err()
                     || reader.get_mut().flush().is_err()
                 {
-                    break;
+                    return false;
                 }
                 frames_until_ack = 5;
             }
-        }
+            true
+        });
         Ok(())
+}
+
+fn stream_microphone_frames<R, F>(
+    reader: &mut R,
+    idle_timeout: std::time::Duration,
+    mut on_frame: F,
+) where
+    R: Read,
+    F: FnMut(&mut R, &[u8; FRAME_BYTES]) -> bool,
+{
+    let mut frame = [0u8; FRAME_BYTES];
+    let mut last_audio_at = std::time::Instant::now();
+    loop {
+        let mut offset = 0usize;
+        let mut frame_ok = true;
+        while offset < frame.len() {
+            match reader.read(&mut frame[offset..]) {
+                Ok(0) => {
+                    frame_ok = false;
+                    break;
+                }
+                Ok(n) => {
+                    offset += n;
+                    if offset < frame.len() && last_audio_at.elapsed() >= idle_timeout {
+                        eprintln!(
+                            "[piulink-host] releasing idle remote microphone slot after {}s without a full audio frame",
+                            idle_timeout.as_secs()
+                        );
+                        frame_ok = false;
+                        break;
+                    }
+                }
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    if last_audio_at.elapsed() >= idle_timeout {
+                        eprintln!(
+                            "[piulink-host] releasing idle remote microphone slot after {}s without audio",
+                            idle_timeout.as_secs()
+                        );
+                        frame_ok = false;
+                        break;
+                    }
+                }
+                Err(_) => {
+                    frame_ok = false;
+                    break;
+                }
+            }
+        }
+        if !frame_ok {
+            break;
+        }
+        last_audio_at = std::time::Instant::now();
+        if !on_frame(reader, &frame) {
+            break;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -849,7 +1035,7 @@ pub(super) fn handle_ssh_route<S: TerminalHttpStream>(
         write_json_response(
             reader.into_inner(),
             200,
-            &serde_json::json!({"username": username, "port": port, "platform": "windows"}),
+            &serde_json::json!({"username": username, "port": port, "platform": std::env::consts::OS}),
         )
 }
 
@@ -930,15 +1116,28 @@ pub(super) fn handle_ssh_authorize_route<S: TerminalHttpStream>(
                         "status": "authorized",
                         "username": username,
                         "port": ssh_mgr.configured_port(),
-                        "platform": "windows"
+                        "platform": std::env::consts::OS
                     }),
                 )
             }
-            Err(_) => write_json_response(
-                reader.into_inner(),
-                400,
-                &serde_json::json!({"error": "invalid_request"}),
-            ),
+            Err(err) => {
+                if err.downcast_ref::<std::io::Error>().is_some() {
+                    write_json_response(
+                        reader.into_inner(),
+                        500,
+                        &serde_json::json!({
+                            "error": "ssh_authorization_failed",
+                            "detail": err.to_string(),
+                        }),
+                    )
+                } else {
+                    write_json_response(
+                        reader.into_inner(),
+                        400,
+                        &serde_json::json!({"error": "invalid_request"}),
+                    )
+                }
+            }
         }
 }
 
@@ -1475,5 +1674,52 @@ mod tests {
         assert!(is_win32_editable_class("Scintilla", 0));
         assert!(!is_win32_editable_class("Chrome_WidgetWin_1", 0));
         assert!(!is_win32_editable_class("Button", 0));
+    }
+
+    #[test]
+    fn microphone_partial_byte_trickle_cannot_reset_idle_timeout() {
+        struct TrickleReader {
+            step_delay: std::time::Duration,
+            reads: usize,
+        }
+        impl Read for TrickleReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                std::thread::sleep(self.step_delay);
+                self.reads += 1;
+                if !buf.is_empty() {
+                    buf[0] = 0x5A;
+                    Ok(1)
+                } else {
+                    Ok(0)
+                }
+            }
+        }
+
+        let mut reader = TrickleReader {
+            step_delay: std::time::Duration::from_millis(15),
+            reads: 0,
+        };
+        let mut completed_frames = 0usize;
+        let started = std::time::Instant::now();
+        stream_microphone_frames(&mut reader, std::time::Duration::from_millis(60), |_, _| {
+            completed_frames += 1;
+            true
+        });
+        let elapsed = started.elapsed();
+        assert_eq!(completed_frames, 0, "1-byte trickle must not complete a frame");
+        assert!(
+            reader.reads >= 4 && elapsed < std::time::Duration::from_secs(1),
+            "1-byte trickle should expire near idle_timeout instead of resetting deadline (reads={}, elapsed={elapsed:?})",
+            reader.reads
+        );
+
+        let full_payload = vec![0x2Au8; crate::microphone::FRAME_BYTES * 2 + 10];
+        let mut cursor = std::io::Cursor::new(full_payload);
+        let mut emitted = 0usize;
+        stream_microphone_frames(&mut cursor, std::time::Duration::from_millis(200), |_, _| {
+            emitted += 1;
+            true
+        });
+        assert_eq!(emitted, 2);
     }
 }

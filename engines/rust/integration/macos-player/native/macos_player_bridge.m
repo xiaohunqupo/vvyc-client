@@ -32,6 +32,9 @@ typedef enum {
     PL_EV_SCROLL = 6,
     PL_EV_RESIZED = 7,
     PL_EV_TOOLBAR = 8,
+    PL_EV_FOCUS_LOST = 9,
+    PL_EV_SELECT_DISPLAY = 10,
+    PL_EV_SET_ZOOM = 11,
 } PLWindowEventKind;
 
 typedef struct {
@@ -41,6 +44,13 @@ typedef struct {
     int32_t c;
     int32_t d;
 } PLWindowEvent;
+
+typedef struct {
+    int32_t index;
+    const char *title_utf8;
+    bool is_primary;
+    bool is_current;
+} PLRawDisplayTab;
 
 typedef struct {
     int16_t slot;
@@ -69,15 +79,54 @@ enum {
 
 typedef struct PLWindowHandle PLWindowHandle;
 
+@interface PLDisplayTabModel : NSObject
+@property (nonatomic, assign) int32_t index;
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, assign) BOOL isPrimary;
+@property (nonatomic, assign) BOOL isCurrent;
+- (NSString *)labelForTier:(int)tier;
+@end
+
+@class PLDisplayTabChipView;
+
+@interface PLDisplayTabChipView : NSView
+@property (nonatomic, assign) int32_t chipKind; // 0 = display, 1 = expand (⋯), 2 = overflow (▾)
+@property (nonatomic, assign) int32_t displayIndex;
+@property (nonatomic, copy) NSString *displayText;
+@property (nonatomic, assign) BOOL isPrimary;
+@property (nonatomic, assign) BOOL isCurrent;
+@property (nonatomic, assign) BOOL isPending;
+@property (nonatomic, assign) BOOL isCapsuleMode;
+@property (nonatomic, assign) BOOL showTrailingDivider;
+@property (nonatomic, assign) BOOL hovered;
+@property (nonatomic, assign) BOOL pressed;
+@property (nonatomic, assign) CGFloat pulsePhase;
+@property (nonatomic, copy) void (^onActivate)(PLDisplayTabChipView *sender);
++ (CGFloat)preferredWidthForText:(NSString *)text
+                         hasIcon:(BOOL)hasIcon
+                       isPending:(BOOL)isPending
+                       isCapsule:(BOOL)isCapsule;
+@end
+
 @interface PLStreamBarController : NSObject
 @property (nonatomic, assign) PLWindowHandle *owner;
 @property (nonatomic, strong) NSVisualEffectView *barView;
 @property (nonatomic, strong) NSView *handlePill;
 @property (nonatomic, strong) NSTextField *hintLabel;
+@property (nonatomic, strong) NSView *compactTabBar;
+@property (nonatomic, strong) NSView *inlineCapsuleTrack;
+@property (nonatomic, strong) NSLayoutConstraint *inlineCapsuleWidthConstraint;
+@property (nonatomic, copy) NSArray<PLDisplayTabModel *> *displayTabs;
+@property (nonatomic, assign) int32_t pendingDisplayIndex;
+@property (nonatomic, strong) NSMutableArray<PLDisplayTabChipView *> *activeChips;
+@property (nonatomic, strong) NSTimer *pulseTimer;
+@property (nonatomic, assign) double pulsePhaseStep;
+@property (nonatomic, assign) BOOL autoExpandedForGuide;
 @property (nonatomic, strong) NSStackView *rootStack;
 @property (nonatomic, strong) NSButton *toggleBtn;
 @property (nonatomic, strong) NSStackView *actionsStack;
 @property (nonatomic, strong) NSButton *fullscreenBtn;
+@property (nonatomic, strong) NSButton *zoomBtn;
 @property (nonatomic, strong) NSButton *mouseBtn;
 @property (nonatomic, strong) NSButton *viewOnlyBtn;
 @property (nonatomic, strong) NSButton *shortcutBtn;
@@ -104,18 +153,23 @@ typedef struct PLWindowHandle PLWindowHandle;
 - (void)updateForMousePoint:(NSPoint)loc inBounds:(NSRect)bounds;
 - (void)syncLabels;
 - (void)setStatusText:(NSString *)text;
+- (void)setDisplayTabs:(NSArray<PLDisplayTabModel *> *)tabs pendingIndex:(int32_t)pendingIndex;
+- (void)invalidateTimers;
 @end
 
 @interface PLPlayerView : NSView
 @property (nonatomic, assign) PLWindowHandle *owner;
+@property (nonatomic, strong) CALayer *videoLayer;
 @property (nonatomic, strong) CALayer *hudContainer;
 @property (nonatomic, strong) CATextLayer *hudLayer;
 @property (nonatomic, strong) PLStreamBarController *barController;
 @property (nonatomic, assign) BOOL mouseCaptured;
+@property (nonatomic, assign) CVPixelBufferRef displayedPixelBuffer;
 @property (nonatomic, assign) double relAccumX;
 @property (nonatomic, assign) double relAccumY;
 @property (nonatomic, assign) double scrollAccumX;
 @property (nonatomic, assign) double scrollAccumY;
+- (void)layoutVideoLayer;
 @end
 
 @interface PLWindowDelegate : NSObject <NSWindowDelegate>
@@ -132,8 +186,8 @@ struct PLWindowHandle {
     int32_t ev_tail;
     int32_t width;
     int32_t height;
-    int32_t video_width;
-    int32_t video_height;
+    _Atomic uint64_t video_dims;
+    _Atomic int32_t zoom_percent;
     int32_t cursor_shape;
     bool desktop_mouse_mode;
     bool mouse_captured;
@@ -149,7 +203,25 @@ struct PLWindowHandle {
     bool has_sleep_assertion;
     _Atomic bool present_pending;
     _Atomic(CVPixelBufferRef) pending_pb;
+    uint64_t resize_debounce_gen;
 };
+
+static inline uint64_t pl_pack_video_dims(int32_t w, int32_t h) {
+    return ((uint64_t)(uint32_t)w << 32) | (uint64_t)(uint32_t)h;
+}
+
+static inline void pl_load_video_dims(PLWindowHandle *h, int32_t *out_w, int32_t *out_h) {
+    uint64_t packed = h ? atomic_load_explicit(&h->video_dims, memory_order_acquire) : 0;
+    *out_w = (int32_t)(uint32_t)(packed >> 32);
+    *out_h = (int32_t)(uint32_t)(packed & 0xFFFFFFFFu);
+}
+
+static double pl_window_zoom_scale(PLWindowHandle *h) {
+    int32_t pct = h ? atomic_load_explicit(&h->zoom_percent, memory_order_acquire) : 100;
+    if (pct < 100) pct = 100;
+    if (pct > 200) pct = 200;
+    return (double)pct / 100.0;
+}
 
 static void pl_push_event(PLWindowHandle *h, PLWindowEvent ev) {
     if (!h) return;
@@ -185,18 +257,29 @@ static int pl_mod_slot_for_keycode(uint16_t keyCode) {
     }
 }
 
-static void pl_layout_hud(PLPlayerView *view) {
+static void pl_layout_hud_with_bar(PLPlayerView *view, NSRect barFrame) {
     if (!view || !view.hudContainer || !view.hudLayer) return;
     NSRect b = view.bounds;
     CGFloat w = 360.0;
     CGFloat h = 58.0;
     CGFloat y = b.size.height - h - 10.0;
+    if (barFrame.size.width > 0.0 && barFrame.size.height > 14.0 && (12.0 + w + 10.0 > barFrame.origin.x)) {
+        CGFloat belowBar = barFrame.origin.y - h - 8.0;
+        if (belowBar < y) y = belowBar;
+    }
     if (y < 10.0) y = 10.0;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     view.hudContainer.frame = CGRectMake(12.0, y, w, h);
     view.hudLayer.frame = CGRectMake(10.0, 5.0, w - 20.0, h - 10.0);
     [CATransaction commit];
+}
+
+static void pl_layout_hud(PLPlayerView *view) {
+    NSRect barFrame = (view && view.barController && view.barController.barView && !view.barController.barView.isHidden)
+        ? view.barController.barView.frame
+        : NSZeroRect;
+    pl_layout_hud_with_bar(view, barFrame);
 }
 
 @implementation PLWindowDelegate
@@ -212,18 +295,91 @@ static void pl_layout_hud(PLPlayerView *view) {
     if (!self.owner || !self.owner->view) return;
     NSRect bounds = self.owner->view.bounds;
     NSRect backing = [self.owner->view convertRectToBacking:bounds];
-    int32_t phys_w = (int32_t)llround(backing.size.width);
-    int32_t phys_h = (int32_t)llround(backing.size.height);
-    if (phys_w <= 0) phys_w = (int32_t)bounds.size.width;
-    if (phys_h <= 0) phys_h = (int32_t)bounds.size.height;
+    int32_t phys_w = ((int32_t)llround(backing.size.width)) & ~1;
+    int32_t phys_h = ((int32_t)llround(backing.size.height)) & ~1;
+    if (phys_w <= 0) phys_w = ((int32_t)bounds.size.width) & ~1;
+    if (phys_h <= 0) phys_h = ((int32_t)bounds.size.height) & ~1;
     self.owner->width = phys_w;
     self.owner->height = phys_h;
+    [self.owner->view layoutVideoLayer];
     pl_layout_hud(self.owner->view);
     if (self.owner->view.barController) {
         [self.owner->view.barController layoutInBounds:bounds];
     }
-    PLWindowEvent ev = { PL_EV_RESIZED, phys_w, phys_h, self.owner->fullscreen ? 1 : 0, 0 };
-    pl_push_event(self.owner, ev);
+    PLWindowHandle *owner = self.owner;
+    uint64_t gen = ++owner->resize_debounce_gen;
+    BOOL isFullscreen = owner->fullscreen;
+    PLPlayerView *view = owner->view;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(150 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        if (!view.owner || view.owner != owner || owner->resize_debounce_gen != gen) return;
+        PLWindowEvent ev = { PL_EV_RESIZED, phys_w, phys_h, isFullscreen ? 1 : 0, 0 };
+        pl_push_event(owner, ev);
+    });
+}
+
+static void pl_flush_held_modifiers(PLWindowHandle *h) {
+    if (!h) return;
+    h->ungrab_chord_armed = false;
+    h->ungrab_chord_tainted = false;
+    static const int32_t kModKeyCodes[8] = { 56, 60, 59, 62, 58, 61, 55, 54 };
+    static const NSEventModifierFlags kModMasks[8] = {
+        NSEventModifierFlagShift, NSEventModifierFlagShift,
+        NSEventModifierFlagControl, NSEventModifierFlagControl,
+        NSEventModifierFlagOption, NSEventModifierFlagOption,
+        NSEventModifierFlagCommand, NSEventModifierFlagCommand,
+    };
+    uint16_t mask = h->active_mod_mask;
+    uint32_t prev_flags = h->last_flags;
+    h->active_mod_mask = 0;
+    // Preserve Caps Lock state bit so the next flagsChanged knows whether Caps actually flipped.
+    h->last_flags = prev_flags & (uint32_t)NSEventModifierFlagCapsLock;
+    for (int i = 0; i < 8; i++) {
+        bool was_down = ((mask & (1u << i)) != 0) ||
+                        (mask == 0 && (i % 2 == 0) && (prev_flags & kModMasks[i]) != 0);
+        if (was_down) {
+            PLWindowEvent ev = { PL_EV_KEY, kModKeyCodes[i], 0, 0, 0 };
+            pl_push_event(h, ev);
+        }
+    }
+    PLWindowEvent focusLostEv = { PL_EV_FOCUS_LOST, 0, 0, 0, 0 };
+    pl_push_event(h, focusLostEv);
+}
+
+static int32_t pl_modifier_down_from_event(uint16_t keyCode, NSEventModifierFlags flags, uint32_t cur, uint32_t prev) {
+    NSUInteger raw = (NSUInteger)flags;
+    switch (keyCode) {
+        case 56: // LShift (NX_DEVICELSHIFTKEYMASK = 0x0002, R = 0x0004)
+            if (!(flags & NSEventModifierFlagShift)) return 0;
+            return ((raw & 0x0006u) != 0) ? ((raw & 0x0002u) ? 1 : 0) : 1;
+        case 60: // RShift
+            if (!(flags & NSEventModifierFlagShift)) return 0;
+            return ((raw & 0x0006u) != 0) ? ((raw & 0x0004u) ? 1 : 0) : 1;
+        case 59: // LControl (NX_DEVICELCTLKEYMASK = 0x0001, R = 0x2000)
+            if (!(flags & NSEventModifierFlagControl)) return 0;
+            return ((raw & 0x2001u) != 0) ? ((raw & 0x0001u) ? 1 : 0) : 1;
+        case 62: // RControl
+            if (!(flags & NSEventModifierFlagControl)) return 0;
+            return ((raw & 0x2001u) != 0) ? ((raw & 0x2000u) ? 1 : 0) : 1;
+        case 58: // LOption (NX_DEVICELALTKEYMASK = 0x0020, R = 0x0040)
+            if (!(flags & NSEventModifierFlagOption)) return 0;
+            return ((raw & 0x0060u) != 0) ? ((raw & 0x0020u) ? 1 : 0) : 1;
+        case 61: // ROption
+            if (!(flags & NSEventModifierFlagOption)) return 0;
+            return ((raw & 0x0060u) != 0) ? ((raw & 0x0040u) ? 1 : 0) : 1;
+        case 55: // LCommand (NX_DEVICELCMDKEYMASK = 0x0008, R = 0x0010)
+            if (!(flags & NSEventModifierFlagCommand)) return 0;
+            return ((raw & 0x0018u) != 0) ? ((raw & 0x0008u) ? 1 : 0) : 1;
+        case 54: // RCommand
+            if (!(flags & NSEventModifierFlagCommand)) return 0;
+            return ((raw & 0x0018u) != 0) ? ((raw & 0x0010u) ? 1 : 0) : 1;
+        default:
+            return (cur > prev) ? 1 : 0;
+    }
+}
+
+- (void)windowWillEnterFullScreen:(NSNotification *)notification {
+    (void)notification;
+    pl_flush_held_modifiers(self.owner);
 }
 
 - (void)windowDidEnterFullScreen:(NSNotification *)notification {
@@ -249,6 +405,11 @@ static void pl_layout_hud(PLPlayerView *view) {
     }
 }
 
+- (void)windowWillExitFullScreen:(NSNotification *)notification {
+    (void)notification;
+    pl_flush_held_modifiers(self.owner);
+}
+
 - (void)windowDidExitFullScreen:(NSNotification *)notification {
     (void)notification;
     if (!self.owner) return;
@@ -272,30 +433,26 @@ static void pl_layout_hud(PLPlayerView *view) {
     }
 }
 
+static void pl_sync_auto_mouse_capture(PLWindowHandle *h);
+
+- (void)windowDidBecomeKey:(NSNotification *)notification {
+    (void)notification;
+    if (!self.owner) return;
+    uint32_t capsBit = (uint32_t)([NSEvent modifierFlags] & NSEventModifierFlagCapsLock);
+    self.owner->last_flags = (self.owner->last_flags & ~(uint32_t)NSEventModifierFlagCapsLock) | capsBit;
+    pl_sync_auto_mouse_capture(self.owner);
+}
+
+- (void)appDidBecomeActive:(NSNotification *)notification {
+    (void)notification;
+    if (!self.owner) return;
+    pl_sync_auto_mouse_capture(self.owner);
+}
+
 - (void)windowDidResignKey:(NSNotification *)notification {
     (void)notification;
     if (!self.owner) return;
-    self.owner->ungrab_chord_armed = false;
-    self.owner->ungrab_chord_tainted = false;
-    static const int32_t kModKeyCodes[8] = { 56, 60, 59, 62, 58, 61, 55, 54 };
-    static const NSEventModifierFlags kModMasks[8] = {
-        NSEventModifierFlagShift, NSEventModifierFlagShift,
-        NSEventModifierFlagControl, NSEventModifierFlagControl,
-        NSEventModifierFlagOption, NSEventModifierFlagOption,
-        NSEventModifierFlagCommand, NSEventModifierFlagCommand,
-    };
-    uint16_t mask = self.owner->active_mod_mask;
-    uint32_t prev_flags = self.owner->last_flags;
-    self.owner->active_mod_mask = 0;
-    self.owner->last_flags = 0;
-    for (int i = 0; i < 8; i++) {
-        bool was_down = ((mask & (1u << i)) != 0) ||
-                        (mask == 0 && (i % 2 == 0) && (prev_flags & kModMasks[i]) != 0);
-        if (was_down) {
-            PLWindowEvent ev = { PL_EV_KEY, kModKeyCodes[i], 0, 0, 0 };
-            pl_push_event(self.owner, ev);
-        }
-    }
+    pl_flush_held_modifiers(self.owner);
     if (!self.owner->mouse_captured) return;
     self.owner->mouse_captured = false;
     self.owner->auto_mouse_captured = false;
@@ -307,6 +464,10 @@ static void pl_layout_hud(PLPlayerView *view) {
     if (self.owner->view && self.owner->view.barController) {
         [self.owner->view.barController syncLabels];
     }
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 @end
 
@@ -373,6 +534,219 @@ static NSButton *pl_make_pill_button(NSString *title, id target, SEL action, BOO
     return btn;
 }
 
+@implementation PLDisplayTabModel
+- (NSString *)labelForTier:(int)tier {
+    if (tier == 0 && self.title.length > 0) {
+        return self.title;
+    }
+    if (tier == 1) {
+        return [NSString stringWithFormat:@"屏幕 %d", self.index + 1];
+    }
+    return [NSString stringWithFormat:@"%d", self.index + 1];
+}
+@end
+
+@implementation PLDisplayTabChipView
+- (BOOL)acceptsFirstResponder { return NO; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
+
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    for (NSTrackingArea *area in [self.trackingAreas copy]) {
+        [self removeTrackingArea:area];
+    }
+    NSTrackingAreaOptions opts = NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect;
+    NSTrackingArea *area = [[NSTrackingArea alloc] initWithRect:self.bounds options:opts owner:self userInfo:nil];
+    [self addTrackingArea:area];
+}
+
+- (void)mouseEntered:(NSEvent *)event {
+    (void)event;
+    self.hovered = YES;
+    [self setNeedsDisplay:YES];
+}
+
+- (void)mouseExited:(NSEvent *)event {
+    (void)event;
+    self.hovered = NO;
+    self.pressed = NO;
+    [self setNeedsDisplay:YES];
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    (void)event;
+    self.pressed = YES;
+    [self setNeedsDisplay:YES];
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    BOOL wasPressed = self.pressed;
+    self.pressed = NO;
+    NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
+    self.hovered = NSPointInRect(pt, self.bounds);
+    [self setNeedsDisplay:YES];
+    if (wasPressed && self.hovered && self.onActivate) {
+        self.onActivate(self);
+    }
+}
+
++ (CGFloat)preferredWidthForText:(NSString *)text
+                         hasIcon:(BOOL)hasIcon
+                       isPending:(BOOL)isPending
+                       isCapsule:(BOOL)isCapsule {
+    NSFont *font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightSemibold];
+    CGSize sz = [text ?: @"" sizeWithAttributes:@{ NSFontAttributeName: font }];
+    CGFloat pad = isCapsule ? 14.0 : 18.0;
+    CGFloat iconW = hasIcon ? 16.5 : 0.0;
+    CGFloat pendW = isPending ? 9.0 : 0.0;
+    CGFloat total = ceil(sz.width + pad + iconW + pendW);
+    CGFloat minW = isCapsule ? 38.0 : 44.0;
+    CGFloat maxW = isCapsule ? 112.0 : 168.0;
+    if (total < minW) total = minW;
+    if (total > maxW) total = maxW;
+    return total;
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    NSGraphicsContext *ctx = [NSGraphicsContext currentContext];
+    ctx.shouldAntialias = YES;
+    NSRect b = self.bounds;
+
+    // ChipKind == 1: "⋯" button on the right edge of the compact multi-display tab bar
+    if (self.chipKind == 1) {
+        NSRect pill = NSInsetRect(b, 2.0, 3.0);
+        if (self.pressed || self.hovered) {
+            NSColor *bg = self.pressed
+                ? [NSColor colorWithSRGBRed:0.149 green:0.196 blue:0.239 alpha:0.95]
+                : [NSColor colorWithSRGBRed:0.114 green:0.133 blue:0.161 alpha:0.94];
+            [bg setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:6.5 yRadius:6.5] fill];
+        }
+        NSColor *dotColor = self.hovered
+            ? [NSColor colorWithSRGBRed:0.957 green:0.957 blue:0.965 alpha:1.0]
+            : [NSColor colorWithSRGBRed:0.620 green:0.624 blue:0.655 alpha:0.96];
+        [dotColor setFill];
+        CGFloat cy = NSMidY(b) - 1.4;
+        CGFloat cx = NSMidX(b);
+        for (int i = -1; i <= 1; i++) {
+            NSRect dr = NSMakeRect(cx + (CGFloat)i * 4.8 - 1.4, cy, 2.8, 2.8);
+            [[NSBezierPath bezierPathWithOvalInRect:dr] fill];
+        }
+        return;
+    }
+
+    NSRect pill = NSInsetRect(b, 1.5, 2.5);
+    CGFloat radius = self.isCapsuleMode ? 6.5 : 7.5;
+    NSColor *glacier = [NSColor colorWithSRGBRed:0.557 green:0.773 blue:0.816 alpha:1.0]; // #8EC5D0
+
+    if (self.isPending) {
+        [[NSColor colorWithSRGBRed:0.122 green:0.173 blue:0.212 alpha:0.96] setFill];
+        NSBezierPath *bgPath = [NSBezierPath bezierPathWithRoundedRect:pill xRadius:radius yRadius:radius];
+        [bgPath fill];
+        CGFloat pulseAlpha = 0.42 + 0.56 * self.pulsePhase;
+        [[glacier colorWithAlphaComponent:pulseAlpha] setStroke];
+        NSBezierPath *strokePath = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(pill, 0.6, 0.6)
+                                                                   xRadius:radius - 0.5
+                                                                   yRadius:radius - 0.5];
+        strokePath.lineWidth = 1.25;
+        [strokePath stroke];
+    } else if (self.isCurrent) {
+        [[NSColor colorWithSRGBRed:0.149 green:0.196 blue:0.239 alpha:0.98] setFill]; // #26323D
+        NSBezierPath *bgPath = [NSBezierPath bezierPathWithRoundedRect:pill xRadius:radius yRadius:radius];
+        [bgPath fill];
+        [[glacier colorWithAlphaComponent:0.24] setStroke];
+        NSBezierPath *rim = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(pill, 0.5, 0.5)
+                                                            xRadius:radius - 0.5
+                                                            yRadius:radius - 0.5];
+        rim.lineWidth = 1.0;
+        [rim stroke];
+        // 2px Glacier Cyan bottom indicator bar (#8EC5D0)
+        CGFloat barW = fmax(10.0, NSWidth(pill) - 12.0);
+        NSRect indRect = NSMakeRect(NSMidX(pill) - barW * 0.5, NSMinY(pill) + 0.5, barW, 2.0);
+        [glacier setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:indRect xRadius:1.0 yRadius:1.0] fill];
+    } else if (self.pressed || self.hovered) {
+        NSColor *hov = self.pressed
+            ? [NSColor colorWithSRGBRed:0.133 green:0.165 blue:0.200 alpha:0.95]
+            : [NSColor colorWithSRGBRed:0.114 green:0.133 blue:0.161 alpha:0.92]; // #1D2229
+        [hov setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:radius yRadius:radius] fill];
+    }
+
+    CGFloat leftX = NSMinX(pill) + (self.isCapsuleMode ? 6.5 : 8.0);
+    CGFloat rightEdge = NSMaxX(pill) - (self.isCapsuleMode ? 6.0 : 7.5);
+    CGFloat midY = NSMidY(pill) + (self.isCurrent ? 0.5 : 0.0);
+
+    if (self.chipKind == 0) {
+        NSColor *iconStroke = (self.isCurrent || self.isPending)
+            ? glacier
+            : (self.hovered
+                ? [NSColor colorWithSRGBRed:0.86 green:0.90 blue:0.93 alpha:1.0]
+                : [NSColor colorWithSRGBRed:0.620 green:0.624 blue:0.655 alpha:0.95]);
+        [iconStroke setStroke];
+        NSRect screenRect = NSMakeRect(leftX, midY - 2.3, 11.2, 7.2);
+        NSBezierPath *mon = [NSBezierPath bezierPathWithRoundedRect:screenRect xRadius:1.5 yRadius:1.5];
+        mon.lineWidth = 1.2;
+        [mon stroke];
+        NSBezierPath *stand = [NSBezierPath bezierPath];
+        stand.lineWidth = 1.15;
+        [stand moveToPoint:NSMakePoint(NSMidX(screenRect), NSMinY(screenRect))];
+        [stand lineToPoint:NSMakePoint(NSMidX(screenRect), NSMinY(screenRect) - 2.0)];
+        [stand moveToPoint:NSMakePoint(NSMidX(screenRect) - 2.8, NSMinY(screenRect) - 2.0)];
+        [stand lineToPoint:NSMakePoint(NSMidX(screenRect) + 2.8, NSMinY(screenRect) - 2.0)];
+        [stand stroke];
+        if (self.isPrimary) {
+            NSColor *core = (self.isCurrent || self.isPending)
+                ? glacier
+                : [NSColor colorWithSRGBRed:0.188 green:0.820 blue:0.345 alpha:0.95]; // #30D158
+            [core setFill];
+            NSRect dot = NSMakeRect(NSMidX(screenRect) - 1.3, NSMidY(screenRect) - 1.3, 2.6, 2.6);
+            [[NSBezierPath bezierPathWithOvalInRect:dot] fill];
+        }
+        leftX += 15.2;
+    }
+
+    if (self.isPending) {
+        CGFloat dotAlpha = 0.35 + 0.65 * self.pulsePhase;
+        [[glacier colorWithAlphaComponent:dotAlpha] setFill];
+        NSRect pDot = NSMakeRect(rightEdge - 4.0, midY - 2.0, 4.0, 4.0);
+        [[NSBezierPath bezierPathWithOvalInRect:pDot] fill];
+        rightEdge -= 6.5;
+    }
+
+    NSString *label = self.displayText ?: @"";
+    if (label.length > 0 && rightEdge > leftX + 4.0) {
+        NSFont *font = [NSFont systemFontOfSize:11.5
+                                         weight:(self.isCurrent || self.isPending) ? NSFontWeightSemibold : NSFontWeightMedium];
+        NSColor *fg = self.isCurrent
+            ? [NSColor colorWithSRGBRed:0.957 green:0.957 blue:0.965 alpha:1.0] // #F4F4F6
+            : ((self.isPending || self.hovered)
+                ? [NSColor colorWithSRGBRed:0.902 green:0.925 blue:0.949 alpha:1.0] // #E6ECF2
+                : [NSColor colorWithSRGBRed:0.620 green:0.624 blue:0.655 alpha:1.0]); // #9E9FA7
+        NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
+        ps.lineBreakMode = NSLineBreakByTruncatingTail;
+        ps.alignment = (self.chipKind == 2) ? NSTextAlignmentCenter : NSTextAlignmentLeft;
+        NSDictionary *attrs = @{
+            NSFontAttributeName: font,
+            NSForegroundColorAttributeName: fg,
+            NSParagraphStyleAttributeName: ps,
+        };
+        CGSize ts = [label sizeWithAttributes:attrs];
+        NSRect tr = NSMakeRect(leftX, floor(midY - ts.height * 0.5), rightEdge - leftX, ceil(ts.height));
+        [label drawInRect:tr withAttributes:attrs];
+    }
+
+    // 1px x 14px breathing divider (#2E3138) between adjacent inactive tabs
+    if (self.showTrailingDivider && !self.isCurrent && !self.isPending && !self.hovered) {
+        [[NSColor colorWithSRGBRed:0.180 green:0.192 blue:0.220 alpha:0.95] setFill];
+        NSRect divRect = NSMakeRect(NSMaxX(b) - 0.5, floor((NSHeight(b) - 14.0) * 0.5), 1.0, 14.0);
+        NSRectFill(divRect);
+    }
+}
+@end
+
 @implementation PLStreamBarController
 - (instancetype)initWithOwner:(PLWindowHandle *)owner icon:(NSImage *)icon {
     self = [super init];
@@ -380,6 +754,9 @@ static NSButton *pl_make_pill_button(NSString *title, id target, SEL action, BOO
     _owner = owner;
     _expanded = NO;
     _pinned = NO;
+    _pendingDisplayIndex = -1;
+    _displayTabs = @[];
+    _activeChips = [NSMutableArray array];
 
     NSVisualEffectView *bar = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0, 0, 56, 12)];
     bar.material = NSVisualEffectMaterialHUDWindow;
@@ -390,10 +767,16 @@ static NSButton *pl_make_pill_button(NSString *title, id target, SEL action, BOO
     bar.layer.cornerRadius = 6.0;
     bar.layer.borderWidth = 1.0;
     bar.layer.borderColor = [[NSColor colorWithWhite:1.0 alpha:0.20] CGColor];
-    bar.layer.backgroundColor = [[NSColor colorWithRed:0.08 green:0.09 blue:0.12 alpha:0.62] CGColor];
+    bar.layer.backgroundColor = [[NSColor colorWithSRGBRed:0.086 green:0.133 blue:0.169 alpha:0.78] CGColor];
     bar.layer.masksToBounds = YES;
     bar.alphaValue = 0.58;
     _barView = bar;
+
+    // Docked Windowed Multi-Display Tab Bar (Plan B Mist-Teal & Glacier Vibrancy)
+    NSView *compactTabs = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 200, 32)];
+    compactTabs.hidden = YES;
+    [bar addSubview:compactTabs];
+    _compactTabBar = compactTabs;
 
     // Tiny grabber pill shown when collapsed
     NSView *handle = [[NSView alloc] initWithFrame:NSMakeRect(16, 4, 24, 3.5)];
@@ -461,6 +844,24 @@ static NSButton *pl_make_pill_button(NSString *title, id target, SEL action, BOO
     _toggleBtn = toggle;
     [root addArrangedSubview:toggle];
 
+    // Recessed Segmented Capsule Track (#101820) shown inside fullscreen/expanded floating control pod
+    NSView *capsuleTrack = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 120, 26)];
+    capsuleTrack.wantsLayer = YES;
+    capsuleTrack.layer.cornerRadius = 8.5;
+    capsuleTrack.layer.borderWidth = 1.0;
+    capsuleTrack.layer.borderColor = [[NSColor colorWithSRGBRed:0.557 green:0.773 blue:0.816 alpha:0.18] CGColor];
+    capsuleTrack.layer.backgroundColor = [[NSColor colorWithSRGBRed:0.063 green:0.094 blue:0.125 alpha:0.92] CGColor];
+    capsuleTrack.translatesAutoresizingMaskIntoConstraints = NO;
+    capsuleTrack.hidden = YES;
+    NSLayoutConstraint *capW = [capsuleTrack.widthAnchor constraintEqualToConstant:120.0];
+    capW.active = YES;
+    [capsuleTrack.heightAnchor constraintEqualToConstant:26.0].active = YES;
+    [capsuleTrack setContentCompressionResistancePriority:NSLayoutPriorityRequired
+                                           forOrientation:NSLayoutConstraintOrientationHorizontal];
+    _inlineCapsuleTrack = capsuleTrack;
+    _inlineCapsuleWidthConstraint = capW;
+    [root addArrangedSubview:capsuleTrack];
+
     NSStackView *actions = [[NSStackView alloc] initWithFrame:NSZeroRect];
     actions.orientation = NSUserInterfaceLayoutOrientationHorizontal;
     actions.alignment = NSLayoutAttributeCenterY;
@@ -476,6 +877,7 @@ static NSButton *pl_make_pill_button(NSString *title, id target, SEL action, BOO
                                            forOrientation:NSLayoutConstraintOrientationHorizontal];
 
     _fullscreenBtn = pl_make_pill_button(@"全屏", self, @selector(onFullscreen:), NO);
+    _zoomBtn = pl_make_pill_button(@"缩放 100% ▾", self, @selector(onZoomMenu:), NO);
     _mouseBtn = pl_make_pill_button(@"桌面鼠标", self, @selector(onMouseMode:), NO);
     _viewOnlyBtn = pl_make_pill_button(@"只看", self, @selector(onViewOnly:), NO);
     _shortcutBtn = pl_make_pill_button(@"快捷键 ▾", self, @selector(onShortcutsMenu:), NO);
@@ -485,6 +887,7 @@ static NSButton *pl_make_pill_button(NSString *title, id target, SEL action, BOO
 
     [actions addArrangedSubview:_statusLabel];
     [actions addArrangedSubview:_fullscreenBtn];
+    [actions addArrangedSubview:_zoomBtn];
     [actions addArrangedSubview:_mouseBtn];
     [actions addArrangedSubview:_viewOnlyBtn];
     [actions addArrangedSubview:_shortcutBtn];
@@ -557,6 +960,19 @@ static NSButton *pl_make_pill_button(NSString *title, id target, SEL action, BOO
     _fullscreenBtn.layer.backgroundColor = _owner->fullscreen
         ? [[NSColor colorWithRed:0.56 green:0.77 blue:0.82 alpha:0.96] CGColor]
         : [[NSColor colorWithWhite:1.0 alpha:0.13] CGColor];
+    int32_t zoomPct = atomic_load_explicit(&_owner->zoom_percent, memory_order_acquire);
+    if (zoomPct < 100) zoomPct = 100;
+    BOOL zoomed = (zoomPct != 100);
+    NSString *zTitle = [NSString stringWithFormat:@"缩放 %d%% ▾", zoomPct];
+    _zoomBtn.attributedTitle = [[NSAttributedString alloc] initWithString:zTitle attributes:@{
+        NSForegroundColorAttributeName: zoomed
+            ? [NSColor colorWithRed:0.06 green:0.11 blue:0.13 alpha:1.0]
+            : [NSColor whiteColor],
+        NSFontAttributeName: [NSFont systemFontOfSize:12.0 weight:zoomed ? NSFontWeightSemibold : NSFontWeightMedium],
+    }];
+    _zoomBtn.layer.backgroundColor = zoomed
+        ? [[NSColor colorWithRed:0.56 green:0.77 blue:0.82 alpha:0.96] CGColor]
+        : [[NSColor colorWithWhite:1.0 alpha:0.13] CGColor];
     NSString *mTitle = _owner->mouse_captured ? @"锁定鼠标" : @"桌面鼠标";
     _mouseBtn.attributedTitle = [[NSAttributedString alloc] initWithString:mTitle attributes:@{
         NSForegroundColorAttributeName: [NSColor whiteColor],
@@ -577,32 +993,311 @@ static NSButton *pl_make_pill_button(NSString *title, id target, SEL action, BOO
     }];
 }
 
+- (void)invalidateTimers {
+    if (_pulseTimer) {
+        [_pulseTimer invalidate];
+        _pulseTimer = nil;
+    }
+}
+
+- (void)selectDisplayAtIndex:(int32_t)idx {
+    if (!_owner || idx < 0) return;
+    PLWindowEvent ev = { PL_EV_SELECT_DISPLAY, idx, 0, 0, 0 };
+    pl_push_event(_owner, ev);
+    if (_owner->window && _owner->view) {
+        [_owner->window makeFirstResponder:_owner->view];
+    }
+}
+
+- (void)onOverflowDisplayMenuItem:(NSMenuItem *)item {
+    [self selectDisplayAtIndex:(int32_t)item.tag];
+}
+
+- (void)showOverflowDisplayMenuFromView:(NSView *)anchor {
+    if (_displayTabs.count < 2 || !anchor) return;
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"切换屏幕"];
+    for (PLDisplayTabModel *m in _displayTabs) {
+        NSString *hk = (m.index >= 0 && m.index < 9)
+            ? [NSString stringWithFormat:@"  ⌃⌥⇧%d", m.index + 1]
+            : @"";
+        NSString *pri = m.isPrimary ? @" (主屏)" : @"";
+        NSString *title = [NSString stringWithFormat:@"%@%@%@", [m labelForTier:0], pri, hk];
+        NSMenuItem *mi = [[NSMenuItem alloc] initWithTitle:title
+                                                    action:@selector(onOverflowDisplayMenuItem:)
+                                             keyEquivalent:@""];
+        mi.target = self;
+        mi.tag = m.index;
+        mi.state = m.isCurrent ? NSControlStateValueOn : NSControlStateValueOff;
+        [menu addItem:mi];
+    }
+    [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *zoomSubItem = [[NSMenuItem alloc] initWithTitle:@"画面缩放" action:nil keyEquivalent:@""];
+    zoomSubItem.submenu = [self buildZoomMenu];
+    [menu addItem:zoomSubItem];
+    NSPoint pt = NSMakePoint(0, anchor.bounds.size.height + 4.0);
+    [menu popUpMenuPositioningItem:nil atLocation:pt inView:anchor];
+    if (_owner && _owner->window && _owner->view) {
+        [_owner->window makeFirstResponder:_owner->view];
+    }
+}
+
+- (void)updatePulseTimerState {
+    if (_pendingDisplayIndex >= 0 && _displayTabs.count >= 2) {
+        if (!_pulseTimer) {
+            __weak PLStreamBarController *weakSelf = self;
+            _pulseTimer = [NSTimer timerWithTimeInterval:0.06
+                                                 repeats:YES
+                                                   block:^(NSTimer *timer) {
+                (void)timer;
+                PLStreamBarController *strongSelf = weakSelf;
+                if (!strongSelf) return;
+                strongSelf.pulsePhaseStep += 0.30;
+                CGFloat phase = (CGFloat)(0.5 + 0.5 * sin(strongSelf.pulsePhaseStep));
+                for (PLDisplayTabChipView *chip in strongSelf.activeChips) {
+                    if (chip.isPending) {
+                        chip.pulsePhase = phase;
+                        [chip setNeedsDisplay:YES];
+                    }
+                }
+            }];
+            [[NSRunLoop mainRunLoop] addTimer:_pulseTimer forMode:NSRunLoopCommonModes];
+        }
+    } else {
+        [self invalidateTimers];
+    }
+}
+
+- (CGFloat)rebuildDisplayTabViewsForBounds:(NSRect)bounds {
+    [_activeChips removeAllObjects];
+    for (NSView *sub in [_compactTabBar.subviews copy]) {
+        [sub removeFromSuperview];
+    }
+    for (NSView *sub in [_inlineCapsuleTrack.subviews copy]) {
+        [sub removeFromSuperview];
+    }
+
+    NSUInteger total = _displayTabs.count;
+    if (total < 2) {
+        _inlineCapsuleTrack.hidden = YES;
+        return 0.0;
+    }
+
+    CGFloat curPulse = (CGFloat)(0.5 + 0.5 * sin(_pulsePhaseStep));
+    __weak PLStreamBarController *weakSelf = self;
+
+    // 1. Build inline recessed segmented capsule chips for Fullscreen / Expanded control pod
+    _inlineCapsuleTrack.hidden = NO;
+    NSUInteger capMaxDirect = (total > 4) ? 3 : total;
+    CGFloat capX = 3.0;
+    for (NSUInteger i = 0; i < capMaxDirect; i++) {
+        PLDisplayTabModel *m = _displayTabs[i];
+        BOOL isPend = (_pendingDisplayIndex == m.index);
+        BOOL isCur = m.isCurrent && (_pendingDisplayIndex < 0);
+        NSString *txt = (total <= 3) ? [m labelForTier:1] : [m labelForTier:2];
+        CGFloat w = [PLDisplayTabChipView preferredWidthForText:txt hasIcon:YES isPending:isPend isCapsule:YES];
+        PLDisplayTabChipView *chip = [[PLDisplayTabChipView alloc] initWithFrame:NSMakeRect(capX, 0, w, 26.0)];
+        chip.chipKind = 0;
+        chip.displayIndex = m.index;
+        chip.displayText = txt;
+        chip.isPrimary = m.isPrimary;
+        chip.isCurrent = isCur;
+        chip.isPending = isPend;
+        chip.isCapsuleMode = YES;
+        chip.pulsePhase = curPulse;
+        int32_t targetIdx = m.index;
+        chip.onActivate = ^(PLDisplayTabChipView *sender) {
+            (void)sender;
+            [weakSelf selectDisplayAtIndex:targetIdx];
+        };
+        [_inlineCapsuleTrack addSubview:chip];
+        [_activeChips addObject:chip];
+        capX += w + 2.0;
+    }
+    if (total > capMaxDirect) {
+        BOOL ovPend = NO;
+        BOOL ovCur = NO;
+        for (NSUInteger k = capMaxDirect; k < total; k++) {
+            PLDisplayTabModel *om = _displayTabs[k];
+            if (_pendingDisplayIndex == om.index) ovPend = YES;
+            if (om.isCurrent && _pendingDisplayIndex < 0) ovCur = YES;
+        }
+        NSString *moreTxt = [NSString stringWithFormat:@"+%lu ▾", (unsigned long)(total - capMaxDirect)];
+        CGFloat w = [PLDisplayTabChipView preferredWidthForText:moreTxt hasIcon:NO isPending:ovPend isCapsule:YES];
+        PLDisplayTabChipView *ov = [[PLDisplayTabChipView alloc] initWithFrame:NSMakeRect(capX, 0, w, 26.0)];
+        ov.chipKind = 2;
+        ov.displayIndex = -2;
+        ov.displayText = moreTxt;
+        ov.isCurrent = ovCur;
+        ov.isPending = ovPend;
+        ov.isCapsuleMode = YES;
+        ov.pulsePhase = curPulse;
+        ov.onActivate = ^(PLDisplayTabChipView *sender) {
+            [weakSelf showOverflowDisplayMenuFromView:sender];
+        };
+        [_inlineCapsuleTrack addSubview:ov];
+        [_activeChips addObject:ov];
+        capX += w + 2.0;
+    }
+    _inlineCapsuleWidthConstraint.constant = capX + 1.0;
+
+    // 2. Build Windowed docked UU远程 / Windows Terminal Mist-Teal Tab Bar + right "⋯" expand button
+    CGFloat maxAvailW = fmax(220.0, bounds.size.width - 24.0);
+    NSUInteger maxDirect = (total > 5) ? 4 : total;
+    int chosenTier = 2;
+    for (int tier = 0; tier <= 2; tier++) {
+        CGFloat sumW = 10.0 + 33.0; // padding + right divider + "⋯" button
+        for (NSUInteger i = 0; i < maxDirect; i++) {
+            PLDisplayTabModel *m = _displayTabs[i];
+            BOOL isPend = (_pendingDisplayIndex == m.index);
+            sumW += [PLDisplayTabChipView preferredWidthForText:[m labelForTier:tier]
+                                                        hasIcon:YES
+                                                      isPending:isPend
+                                                      isCapsule:NO] + 2.0;
+        }
+        if (total > maxDirect) sumW += 48.0;
+        if (sumW <= maxAvailW) {
+            chosenTier = tier;
+            break;
+        }
+    }
+
+    CGFloat x = 4.0;
+    for (NSUInteger i = 0; i < maxDirect; i++) {
+        PLDisplayTabModel *m = _displayTabs[i];
+        BOOL isPend = (_pendingDisplayIndex == m.index);
+        BOOL isCur = m.isCurrent && (_pendingDisplayIndex < 0);
+        BOOL nextActive = NO;
+        if (i + 1 < maxDirect) {
+            PLDisplayTabModel *nm = _displayTabs[i + 1];
+            nextActive = (nm.isCurrent && _pendingDisplayIndex < 0) || (_pendingDisplayIndex == nm.index);
+        }
+        NSString *txt = [m labelForTier:chosenTier];
+        CGFloat w = [PLDisplayTabChipView preferredWidthForText:txt hasIcon:YES isPending:isPend isCapsule:NO];
+        PLDisplayTabChipView *chip = [[PLDisplayTabChipView alloc] initWithFrame:NSMakeRect(x, 0, w, 32.0)];
+        chip.chipKind = 0;
+        chip.displayIndex = m.index;
+        chip.displayText = txt;
+        chip.isPrimary = m.isPrimary;
+        chip.isCurrent = isCur;
+        chip.isPending = isPend;
+        chip.isCapsuleMode = NO;
+        chip.showTrailingDivider = ((i + 1 < maxDirect) && !isCur && !isPend && !nextActive);
+        chip.pulsePhase = curPulse;
+        int32_t targetIdx = m.index;
+        chip.onActivate = ^(PLDisplayTabChipView *sender) {
+            (void)sender;
+            [weakSelf selectDisplayAtIndex:targetIdx];
+        };
+        [_compactTabBar addSubview:chip];
+        [_activeChips addObject:chip];
+        x += w + 2.0;
+    }
+    if (total > maxDirect) {
+        BOOL ovPend = NO;
+        BOOL ovCur = NO;
+        for (NSUInteger k = maxDirect; k < total; k++) {
+            PLDisplayTabModel *om = _displayTabs[k];
+            if (_pendingDisplayIndex == om.index) ovPend = YES;
+            if (om.isCurrent && _pendingDisplayIndex < 0) ovCur = YES;
+        }
+        NSString *ovTxt = [NSString stringWithFormat:@"+%lu ▾", (unsigned long)(total - maxDirect)];
+        CGFloat ow = [PLDisplayTabChipView preferredWidthForText:ovTxt hasIcon:NO isPending:ovPend isCapsule:NO];
+        PLDisplayTabChipView *ov = [[PLDisplayTabChipView alloc] initWithFrame:NSMakeRect(x, 0, ow, 32.0)];
+        ov.chipKind = 2;
+        ov.displayIndex = -2;
+        ov.displayText = ovTxt;
+        ov.isCurrent = ovCur;
+        ov.isPending = ovPend;
+        ov.pulsePhase = curPulse;
+        ov.onActivate = ^(PLDisplayTabChipView *sender) {
+            [weakSelf showOverflowDisplayMenuFromView:sender];
+        };
+        [_compactTabBar addSubview:ov];
+        [_activeChips addObject:ov];
+        x += ow + 2.0;
+    }
+
+    // 1px x 14px separator before right "⋯" toolbar expand button
+    NSView *sep = [[NSView alloc] initWithFrame:NSMakeRect(x + 2.0, 9.0, 1.0, 14.0)];
+    sep.wantsLayer = YES;
+    sep.layer.backgroundColor = [[NSColor colorWithSRGBRed:0.180 green:0.192 blue:0.220 alpha:0.95] CGColor];
+    [_compactTabBar addSubview:sep];
+    x += 6.0;
+
+    PLDisplayTabChipView *moreBtn = [[PLDisplayTabChipView alloc] initWithFrame:NSMakeRect(x, 0, 28.0, 32.0)];
+    moreBtn.chipKind = 1;
+    moreBtn.displayIndex = -1;
+    moreBtn.toolTip = @"展开串流控制栏";
+    moreBtn.onActivate = ^(PLDisplayTabChipView *sender) {
+        (void)sender;
+        [weakSelf expandTemporarily:4.0];
+    };
+    [_compactTabBar addSubview:moreBtn];
+    x += 32.0;
+
+    _compactTabBar.frame = NSMakeRect(0, 0, x, 32.0);
+    return x;
+}
+
+- (void)setDisplayTabs:(NSArray<PLDisplayTabModel *> *)tabs pendingIndex:(int32_t)pendingIndex {
+    _displayTabs = tabs ? [tabs copy] : @[];
+    _pendingDisplayIndex = pendingIndex;
+    [self updatePulseTimerState];
+    if (_displayTabs.count >= 2 && _autoExpandedForGuide && !_pinned && _owner && !_owner->fullscreen) {
+        _autoExpandedForGuide = NO;
+        _keepExpandedUntil = 0;
+        _expanded = NO;
+        if (_showingGuide && _guideLabel) {
+            _guideLabel.stringValue = @"顶部标签栏一键无中断切屏 · ⌃⌥⇧1..9 快捷键秒切 · 点右侧 ⋯ 展开控制栏";
+        }
+    }
+    if (_owner && _owner->view) {
+        [self layoutInBounds:_owner->view.bounds animated:YES];
+    }
+}
+
 - (void)layoutInBounds:(NSRect)bounds {
     [self layoutInBounds:bounds animated:NO];
 }
 
 - (void)layoutInBounds:(NSRect)bounds animated:(BOOL)animated {
+    BOOL hasMulti = (_displayTabs.count >= 2);
+    BOOL isFs = (_owner && _owner->fullscreen);
+    BOOL isCaptured = (_owner && _owner->mouse_captured);
+    CGFloat compactW = [self rebuildDisplayTabViewsForBounds:bounds];
+
     BOOL showFull = _expanded || _pinned;
     BOOL showHint = !showFull && _showingHint;
-    CGFloat maxFullW = bounds.size.width > 40.0 ? bounds.size.width - 16.0 : 680.0;
-    CGFloat fullW = fmin(680.0, maxFullW);
-    CGFloat barW = showFull ? fullW : (showHint ? 256.0 : 56.0);
-    CGFloat barH = showFull ? 34.0 : (showHint ? 26.0 : 12.0);
-    CGFloat topMargin = (showFull || showHint) ? 10.0 : 4.0;
+    BOOL showCompactTabs = !showFull && !showHint && hasMulti && !isFs && !isCaptured && compactW > 0.0;
+
+    CGFloat maxFullW = bounds.size.width > 40.0 ? bounds.size.width - 16.0 : 800.0;
+    CGFloat desiredFullW = hasMulti ? (786.0 + _inlineCapsuleWidthConstraint.constant) : 778.0;
+    CGFloat fullW = fmin(desiredFullW, maxFullW);
+
+    CGFloat barW = showFull ? fullW : (showHint ? 256.0 : (showCompactTabs ? compactW : 56.0));
+    CGFloat barH = showFull ? (hasMulti ? 36.0 : 34.0) : (showHint ? 26.0 : (showCompactTabs ? 32.0 : 12.0));
+    CGFloat topMargin = (showFull || showHint) ? 10.0 : (showCompactTabs ? 5.0 : 4.0);
     CGFloat x = floor((bounds.size.width - barW) * 0.5);
     CGFloat y = bounds.size.height - barH - topMargin;
     if (x < 8.0) x = 8.0;
     if (y < 4.0) y = 4.0;
     NSRect targetFrame = NSMakeRect(x, y, barW, barH);
-    CGFloat targetRadius = showFull ? 17.0 : (showHint ? 13.0 : 6.0);
-    CGFloat targetAlpha = showFull ? 0.98 : (showHint ? 0.92 : 0.58);
+    CGFloat targetRadius = showFull ? (hasMulti ? 13.0 : 17.0) : (showHint ? 13.0 : (showCompactTabs ? 10.0 : 6.0));
+    CGFloat targetAlpha = showFull ? 0.98 : (showHint ? 0.92 : (showCompactTabs ? 0.96 : 0.58));
 
     _rootStack.hidden = !showFull;
     _hintLabel.hidden = !showHint;
-    _handlePill.hidden = (showFull || showHint);
+    _compactTabBar.hidden = !showCompactTabs;
+    _handlePill.hidden = (showFull || showHint || showCompactTabs);
+    if (showCompactTabs) {
+        _compactTabBar.frame = NSMakeRect(0, 0, barW, barH);
+    }
+    _barView.layer.borderColor = (showCompactTabs || (showFull && hasMulti))
+        ? [[NSColor colorWithSRGBRed:0.557 green:0.773 blue:0.816 alpha:0.24] CGColor]
+        : [[NSColor colorWithWhite:1.0 alpha:0.20] CGColor];
 
     CGFloat guideMaxW = bounds.size.width > 40.0 ? bounds.size.width - 24.0 : 480.0;
-    CGFloat guideW = fmin(_owner && _owner->fullscreen ? 496.0 : 420.0, guideMaxW);
+    CGFloat guideW = fmin(isFs ? 516.0 : (hasMulti ? 476.0 : 420.0), guideMaxW);
     CGFloat guideH = 32.0;
     CGFloat guideX = floor((bounds.size.width - guideW) * 0.5);
     CGFloat guideY = y - guideH - 8.0;
@@ -629,6 +1324,9 @@ static NSButton *pl_make_pill_button(NSString *title, id target, SEL action, BOO
         _barView.layer.cornerRadius = targetRadius;
         _guideView.frame = guideFrame;
         _guideView.alphaValue = _showingGuide ? 0.96 : 0.0;
+    }
+    if (_owner && _owner->view) {
+        pl_layout_hud_with_bar(_owner->view, targetFrame);
     }
 }
 
@@ -674,14 +1372,22 @@ static NSButton *pl_make_pill_button(NSString *title, id target, SEL action, BOO
 }
 
 - (void)showEntryGuide:(BOOL)fullscreen duration:(NSTimeInterval)seconds {
+    BOOL hasMulti = (_displayTabs.count >= 2);
     if (_guideLabel) {
-        _guideLabel.stringValue = fullscreen
-            ? @"全屏模式 · 移至顶部居中呼出控制栏 · ⌃⌥⇧F 退出全屏 · ⌃⌥⇧Q 断开"
-            : @"顶部居中悬浮栏可切换全屏与快捷键 · 全屏后按 ⌃⌥⇧F 退出";
+        if (fullscreen) {
+            _guideLabel.stringValue = hasMulti
+                ? @"全屏模式 · 移至顶部呼出多屏胶囊与控制栏 · ⌃⌥⇧1..9 切屏 · ⌃⌘F 退出全屏"
+                : @"全屏模式 · 移至顶部居中呼出控制栏 · ⌃⌘F 退出全屏 · ⌃⌥⇧Q 断开";
+        } else {
+            _guideLabel.stringValue = hasMulti
+                ? @"顶部标签栏一键无中断切屏 · ⌃⌥⇧1..9 快捷键秒切 · 点右侧 ⋯ 展开控制栏"
+                : @"顶部居中悬浮栏可切换全屏与快捷键 · 按 ⌃⌘F 切换全屏";
+        }
     }
     _showingGuide = YES;
     uint64_t gen = ++_guideGeneration;
-    if (_owner && !_owner->mouse_captured) {
+    if (_owner && !_owner->mouse_captured && (fullscreen || !hasMulti)) {
+        _autoExpandedForGuide = !fullscreen;
         [self expandTemporarily:seconds];
     } else if (_owner && _owner->view) {
         [self layoutInBounds:_owner->view.bounds animated:YES];
@@ -692,6 +1398,7 @@ static NSButton *pl_make_pill_button(NSString *title, id target, SEL action, BOO
         PLStreamBarController *strongSelf = weakSelf;
         if (!strongSelf || strongSelf.guideGeneration != gen) return;
         strongSelf.showingGuide = NO;
+        strongSelf.autoExpandedForGuide = NO;
         if (strongSelf.owner && strongSelf.owner->view) {
             [strongSelf layoutInBounds:strongSelf.owner->view.bounds animated:YES];
         }
@@ -746,9 +1453,18 @@ static NSButton *pl_make_pill_button(NSString *title, id target, SEL action, BOO
         if (_expanded) [self setExpanded:NO animated:YES];
         return;
     }
+    BOOL hasMulti = (_displayTabs.count >= 2);
+    BOOL isFs = (_owner && _owner->fullscreen);
     if (!_expanded) {
+        // In Windowed multi-display mode, the compact tab bar is permanently docked at top center;
+        // hovering a display tab must stay rock-steady without auto-expanding the full toolbar
+        // (users click the trailing "⋯" button to expand the full toolbar).
+        if (hasMulti && !isFs) {
+            return;
+        }
         CGFloat centerX = bounds.size.width * 0.5;
-        if (fabs(loc.x - centerX) <= 64.0 && loc.y >= bounds.size.height - 22.0) {
+        CGFloat halfHotW = (hasMulti && isFs) ? 140.0 : 64.0;
+        if (fabs(loc.x - centerX) <= halfHotW && loc.y >= bounds.size.height - 22.0) {
             [self setExpanded:YES animated:YES];
         }
     } else {
@@ -757,6 +1473,7 @@ static NSButton *pl_make_pill_button(NSString *title, id target, SEL action, BOO
         if (NSPointInRect(loc, hotZone) || inGuide) {
             _keepExpandedUntil = 0;
         } else if (CFAbsoluteTimeGetCurrent() >= _keepExpandedUntil) {
+            _autoExpandedForGuide = NO;
             [self setExpanded:NO animated:YES];
         }
     }
@@ -793,6 +1510,55 @@ static NSButton *pl_make_pill_button(NSString *title, id target, SEL action, BOO
 - (void)onShortcutAltTab:(id)sender { (void)sender; [self emitAction:9]; }
 - (void)onShortcutTaskMgr:(id)sender { (void)sender; [self emitAction:10]; }
 
+- (void)onZoomMenuItem:(NSMenuItem *)item {
+    if (!_owner) return;
+    int32_t pct = (int32_t)item.tag;
+    PLWindowEvent ev = { PL_EV_SET_ZOOM, pct, 0, 0, 0 };
+    pl_push_event(_owner, ev);
+    if (_owner->window && _owner->view) {
+        [_owner->window makeFirstResponder:_owner->view];
+    }
+}
+
+- (NSMenu *)buildZoomMenu {
+    int32_t curZoom = _owner ? atomic_load_explicit(&_owner->zoom_percent, memory_order_acquire) : 100;
+    if (curZoom < 100) curZoom = 100;
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"画面缩放"];
+    static const int32_t kLevels[4] = { 100, 125, 150, 200 };
+    for (int i = 0; i < 4; i++) {
+        int32_t lvl = kLevels[i];
+        NSString *title = (lvl == 100)
+            ? @"100%（默认）  ⌃⌥⇧0"
+            : [NSString stringWithFormat:@"%d%%", lvl];
+        NSMenuItem *mi = [[NSMenuItem alloc] initWithTitle:title
+                                                    action:@selector(onZoomMenuItem:)
+                                             keyEquivalent:@""];
+        mi.target = self;
+        mi.tag = lvl;
+        mi.state = (curZoom == lvl) ? NSControlStateValueOn : NSControlStateValueOff;
+        [menu addItem:mi];
+    }
+    [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *resetItem = [[NSMenuItem alloc] initWithTitle:@"重置为 100%  ⌃⌥⇧0"
+                                                       action:@selector(onZoomMenuItem:)
+                                                keyEquivalent:@""];
+    resetItem.target = self;
+    resetItem.tag = 100;
+    resetItem.enabled = (curZoom != 100);
+    [menu addItem:resetItem];
+    return menu;
+}
+
+- (void)onZoomMenu:(id)sender {
+    NSButton *btn = (NSButton *)sender;
+    NSMenu *menu = [self buildZoomMenu];
+    NSPoint pt = NSMakePoint(0, btn.bounds.size.height + 4.0);
+    [menu popUpMenuPositioningItem:nil atLocation:pt inView:btn];
+    if (_owner && _owner->window && _owner->view) {
+        [_owner->window makeFirstResponder:_owner->view];
+    }
+}
+
 - (void)onShortcutsMenu:(id)sender {
     NSButton *btn = (NSButton *)sender;
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"快捷键"];
@@ -819,10 +1585,20 @@ static NSButton *pl_make_pill_button(NSString *title, id target, SEL action, BOO
 
 - (void)layout {
     [super layout];
+    [self layoutVideoLayer];
     if (self.barController) {
         [self.barController layoutInBounds:self.bounds];
     }
     pl_layout_hud(self);
+}
+
+- (void)layoutVideoLayer {
+    if (!self.videoLayer) return;
+    NSRect vr = [self videoContentRect];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.videoLayer.frame = vr;
+    [CATransaction commit];
 }
 
 - (void)updateTrackingAreas {
@@ -846,16 +1622,43 @@ static NSButton *pl_make_pill_button(NSString *title, id target, SEL action, BOO
     }
 }
 
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    NSEventModifierFlags flags = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+    BOOL hasCtrl = (flags & NSEventModifierFlagControl) != 0;
+    BOOL hasCmd = (flags & NSEventModifierFlagCommand) != 0;
+    BOOL hasOpt = (flags & NSEventModifierFlagOption) != 0;
+    BOOL hasShift = (flags & NSEventModifierFlagShift) != 0;
+    // Handle macOS-native Ctrl+Cmd+F fullscreen toggle cleanly without an AppKit beep.
+    if (event.keyCode == 0x03 && hasCtrl && hasCmd && !hasOpt && !hasShift) {
+        if (!event.isARepeat) {
+            [self keyDown:event];
+        }
+        return YES;
+    }
+    return [super performKeyEquivalent:event];
+}
+
 - (void)keyDown:(NSEvent *)event {
     if (self.owner) {
         self.owner->ungrab_chord_tainted = true;
+    }
+    NSEventModifierFlags flags = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+    BOOL hasCtrl = (flags & NSEventModifierFlagControl) != 0;
+    BOOL hasCmd = (flags & NSEventModifierFlagCommand) != 0;
+    BOOL hasOpt = (flags & NSEventModifierFlagOption) != 0;
+    BOOL hasShift = (flags & NSEventModifierFlagShift) != 0;
+    BOOL isFullscreenChord = event.keyCode == 0x03 &&
+        ((hasCtrl && hasCmd && !hasOpt && !hasShift) ||
+         (hasCtrl && hasOpt && hasShift && !hasCmd));
+    if (isFullscreenChord && event.isARepeat) {
+        return;
     }
     PLWindowEvent ev = {
         PL_EV_KEY,
         (int32_t)event.keyCode,
         1,
         pl_modifiers_from_flags(event.modifierFlags),
-        0
+        event.isARepeat ? 1 : 0
     };
     pl_push_event(self.owner, ev);
 }
@@ -912,15 +1715,23 @@ static void pl_release_mouse_capture(PLWindowHandle *h, bool openToolbar);
         self.owner->ungrab_chord_tainted = false;
     }
 
-    int32_t down = 0;
-    switch (event.keyCode) {
-        case 56: case 60: down = (flags & NSEventModifierFlagShift) ? 1 : 0; break;
-        case 59: case 62: down = (flags & NSEventModifierFlagControl) ? 1 : 0; break;
-        case 58: case 61: down = (flags & NSEventModifierFlagOption) ? 1 : 0; break;
-        case 55: case 54: down = (flags & NSEventModifierFlagCommand) ? 1 : 0; break;
-        case 57: down = (flags & NSEventModifierFlagCapsLock) ? 1 : 0; break;
-        default: down = (cur > prev) ? 1 : 0; break;
+    // Caps Lock (kVK_CapsLock = 57) on macOS emits a single flagsChanged on state flip
+    // (never a separate release event), and short taps may switch macOS input source without
+    // toggling NSEventModifierFlagCapsLock. Emit a full press+release tap only on actual flips.
+    if (event.keyCode == 57) {
+        BOOL prevCaps = (prev & NSEventModifierFlagCapsLock) != 0;
+        BOOL curCaps = (cur & NSEventModifierFlagCapsLock) != 0;
+        if (curCaps != prevCaps) {
+            int32_t mods = pl_modifiers_from_flags(flags);
+            PLWindowEvent downEv = { PL_EV_KEY, 57, 1, mods, 0 };
+            PLWindowEvent upEv = { PL_EV_KEY, 57, 0, mods, 0 };
+            pl_push_event(self.owner, downEv);
+            pl_push_event(self.owner, upEv);
+        }
+        return;
     }
+
+    int32_t down = pl_modifier_down_from_event(event.keyCode, flags, cur, prev);
     int modSlot = pl_mod_slot_for_keycode(event.keyCode);
     if (modSlot >= 0) {
         if (down) {
@@ -956,18 +1767,28 @@ static NSCursor *pl_cursor_for_shape(int32_t shape) {
     }
 }
 
-- (NSRect)videoContentRect {
+- (NSRect)videoContentRectForWidth:(int32_t)raw_vw height:(int32_t)raw_vh {
     NSRect b = self.bounds;
     double bw = b.size.width > 1.0 ? b.size.width : 1.0;
     double bh = b.size.height > 1.0 ? b.size.height : 1.0;
-    double vw = (self.owner && self.owner->video_width > 0) ? (double)self.owner->video_width : bw;
-    double vh = (self.owner && self.owner->video_height > 0) ? (double)self.owner->video_height : bh;
-    double scale = fmin(bw / vw, bh / vh);
+    double vw = raw_vw > 0 ? (double)raw_vw : bw;
+    double vh = raw_vh > 0 ? (double)raw_vh : bh;
+    double zoom = pl_window_zoom_scale(self.owner);
+    double scale = fmin(bw / vw, bh / vh) * zoom;
     double rw = vw * scale;
     double rh = vh * scale;
+    if (rw < 1.0) rw = 1.0;
+    if (rh < 1.0) rh = 1.0;
     double rx = (bw - rw) * 0.5;
     double ry = (bh - rh) * 0.5;
-    return NSMakeRect(rx, ry, rw > 1.0 ? rw : 1.0, rh > 1.0 ? rh : 1.0);
+    return NSMakeRect(rx, ry, rw, rh);
+}
+
+- (NSRect)videoContentRect {
+    int32_t raw_vw = 0;
+    int32_t raw_vh = 0;
+    pl_load_video_dims(self.owner, &raw_vw, &raw_vh);
+    return [self videoContentRectForWidth:raw_vw height:raw_vh];
 }
 
 - (void)emitMouseMove:(NSEvent *)event {
@@ -996,15 +1817,18 @@ static NSCursor *pl_cursor_for_shape(int32_t shape) {
             }
         }
         [pl_cursor_for_shape(self.owner->cursor_shape) set];
-        NSRect vr = [self videoContentRect];
+        int32_t loaded_vw = 0;
+        int32_t loaded_vh = 0;
+        pl_load_video_dims(self.owner, &loaded_vw, &loaded_vh);
+        NSRect vr = [self videoContentRectForWidth:loaded_vw height:loaded_vh];
         double nx = (loc.x - vr.origin.x) / vr.size.width;
         double ny = 1.0 - ((loc.y - vr.origin.y) / vr.size.height);
         if (nx < 0.0) nx = 0.0;
         if (nx > 1.0) nx = 1.0;
         if (ny < 0.0) ny = 0.0;
         if (ny > 1.0) ny = 1.0;
-        int32_t ref_w = self.owner->video_width > 0 ? self.owner->video_width : (int32_t)vr.size.width;
-        int32_t ref_h = self.owner->video_height > 0 ? self.owner->video_height : (int32_t)vr.size.height;
+        int32_t ref_w = loaded_vw > 0 ? loaded_vw : (int32_t)vr.size.width;
+        int32_t ref_h = loaded_vh > 0 ? loaded_vh : (int32_t)vr.size.height;
         int32_t x = (int32_t)llround(nx * (double)(ref_w - 1));
         int32_t y = (int32_t)llround(ny * (double)(ref_h - 1));
         PLWindowEvent ev = { PL_EV_MOUSE_ABS, x, y, ref_w, ref_h };
@@ -1033,12 +1857,16 @@ static void pl_sync_auto_mouse_capture(PLWindowHandle *h);
 - (void)mouseDown:(NSEvent *)event {
     if (self.owner) {
         self.owner->ungrab_chord_tainted = true;
-        if (self.owner->auto_capture_escaped) {
+        if (self.owner->auto_capture_escaped ||
+            (!self.owner->mouse_captured && self.owner->cursor_shape == 14)) {
             self.owner->auto_capture_escaped = false;
             pl_sync_auto_mouse_capture(self.owner);
         }
     }
     if ([self isEventInToolbar:event]) return;
+    if (!self.mouseCaptured) {
+        [self emitMouseMove:event];
+    }
     PLWindowEvent ev = { PL_EV_MOUSE_BUTTON, 1, 1, 0, 0 };
     pl_push_event(self.owner, ev);
 }
@@ -1048,11 +1876,15 @@ static void pl_sync_auto_mouse_capture(PLWindowHandle *h);
     pl_push_event(self.owner, ev);
 }
 - (void)rightMouseDown:(NSEvent *)event {
-    if (self.owner && self.owner->auto_capture_escaped) {
+    if (self.owner && (self.owner->auto_capture_escaped ||
+            (!self.owner->mouse_captured && self.owner->cursor_shape == 14))) {
         self.owner->auto_capture_escaped = false;
         pl_sync_auto_mouse_capture(self.owner);
     }
     if ([self isEventInToolbar:event]) return;
+    if (!self.mouseCaptured) {
+        [self emitMouseMove:event];
+    }
     PLWindowEvent ev = { PL_EV_MOUSE_BUTTON, 3, 1, 0, 0 };
     pl_push_event(self.owner, ev);
 }
@@ -1063,6 +1895,9 @@ static void pl_sync_auto_mouse_capture(PLWindowHandle *h);
 }
 - (void)otherMouseDown:(NSEvent *)event {
     if ([self isEventInToolbar:event]) return;
+    if (!self.mouseCaptured) {
+        [self emitMouseMove:event];
+    }
     int32_t btn = (event.buttonNumber == 2) ? 2 : (event.buttonNumber == 3 ? 4 : 5);
     PLWindowEvent ev = { PL_EV_MOUSE_BUTTON, btn, 1, 0, 0 };
     pl_push_event(self.owner, ev);
@@ -1088,6 +1923,13 @@ static void pl_sync_auto_mouse_capture(PLWindowHandle *h);
         pl_push_event(self.owner, ev);
     }
 }
+
+- (void)dealloc {
+    if (_displayedPixelBuffer) {
+        CVPixelBufferRelease(_displayedPixelBuffer);
+        _displayedPixelBuffer = NULL;
+    }
+}
 @end
 
 PLWindowHandle *pl_window_create(const char *title_utf8, int32_t width, int32_t height, bool fullscreen, bool desktop_mouse, bool keep_awake) {
@@ -1105,8 +1947,9 @@ PLWindowHandle *pl_window_create(const char *title_utf8, int32_t width, int32_t 
         pthread_mutex_init(&h->lock, NULL);
         h->width = width > 0 ? width : 1280;
         h->height = height > 0 ? height : 720;
-        h->video_width = h->width;
-        h->video_height = h->height;
+        atomic_init(&h->video_dims, pl_pack_video_dims(h->width, h->height));
+        atomic_init(&h->zoom_percent, 100);
+        h->last_flags = (uint32_t)([NSEvent modifierFlags] & NSEventModifierFlagCapsLock);
         h->cursor_shape = 0;
         h->desktop_mouse_mode = desktop_mouse;
         h->mouse_captured = !desktop_mouse;
@@ -1121,7 +1964,10 @@ PLWindowHandle *pl_window_create(const char *title_utf8, int32_t width, int32_t 
                                                     styleMask:style
                                                       backing:NSBackingStoreBuffered
                                                         defer:NO];
-        NSString *title = title_utf8 ? [NSString stringWithUTF8String:title_utf8] : @"PiuLink";
+        // Under ARC, NSWindow defaults to releasedWhenClosed=YES which causes
+        // [window close] + strong-ref nil to double-release inside autoreleasePoolPop.
+        [win setReleasedWhenClosed:NO];
+        NSString *title = title_utf8 ? ([NSString stringWithUTF8String:title_utf8] ?: @"PiuLink") : @"PiuLink";
         [win setTitle:title];
         [win setAcceptsMouseMovedEvents:YES];
         [win setBackgroundColor:[NSColor blackColor]];
@@ -1132,7 +1978,16 @@ PLWindowHandle *pl_window_create(const char *title_utf8, int32_t width, int32_t 
         view.mouseCaptured = h->mouse_captured;
         [view setWantsLayer:YES];
         view.layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
-        view.layer.contentsGravity = kCAGravityResizeAspect;
+        view.layer.masksToBounds = YES;
+
+        CALayer *videoLayer = [CALayer layer];
+        videoLayer.contentsGravity = kCAGravityResize;
+        videoLayer.contentsScale = win.backingScaleFactor > 0 ? win.backingScaleFactor : 2.0;
+        videoLayer.magnificationFilter = kCAFilterLinear;
+        videoLayer.minificationFilter = kCAFilterTrilinear;
+        videoLayer.frame = [view videoContentRect];
+        [view.layer addSublayer:videoLayer];
+        view.videoLayer = videoLayer;
 
         CALayer *hudContainer = [CALayer layer];
         hudContainer.backgroundColor = [[NSColor colorWithRed:0.06 green:0.07 blue:0.09 alpha:0.74] CGColor];
@@ -1162,6 +2017,14 @@ PLWindowHandle *pl_window_create(const char *title_utf8, int32_t width, int32_t 
 
         PLWindowDelegate *del = [[PLWindowDelegate alloc] init];
         del.owner = h;
+        [[NSNotificationCenter defaultCenter] addObserver:del
+                                                 selector:@selector(appDidBecomeActive:)
+                                                     name:NSApplicationDidBecomeActiveNotification
+                                                   object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:del
+                                                 selector:@selector(windowDidResignKey:)
+                                                     name:NSApplicationDidResignActiveNotification
+                                                   object:nil];
         [win setDelegate:del];
         [win setContentView:view];
         [win makeFirstResponder:view];
@@ -1230,12 +2093,6 @@ static void pl_vt_detach_window_locked(PLWindowHandle *h);
 
 void pl_window_present_pixelbuffer(PLWindowHandle *h, CVPixelBufferRef pb) {
     if (!h || !h->view || !pb) return;
-    int32_t pw = (int32_t)CVPixelBufferGetWidth(pb);
-    int32_t ph = (int32_t)CVPixelBufferGetHeight(pb);
-    if (pw > 0 && ph > 0) {
-        h->video_width = pw;
-        h->video_height = ph;
-    }
     // CVID-5: Coalesce pending main-queue presentations so main-thread stalls
     // keep only the newest frame instead of exhausting the CVPixelBuffer pool.
     CVPixelBufferRetain(pb);
@@ -1253,22 +2110,49 @@ void pl_window_present_pixelbuffer(PLWindowHandle *h, CVPixelBufferRef pb) {
         @autoreleasepool {
             // Drain the coalesced slot safely via local pointers captured before destroy
             pthread_mutex_lock(&g_vt_window_mu);
-            if (!view.owner) {
+            PLWindowHandle *owner = view.owner;
+            if (!owner) {
                 pthread_mutex_unlock(&g_vt_window_mu);
                 return;
             }
             CVPixelBufferRef latest = atomic_exchange_explicit(pending_slot, NULL, memory_order_acq_rel);
             atomic_store_explicit(pending_flag, false, memory_order_release);
+            IOSurfaceRef surface = latest ? CVPixelBufferGetIOSurface(latest) : NULL;
+            int32_t pw = 0;
+            int32_t ph = 0;
+            if (surface) {
+                pw = (int32_t)CVPixelBufferGetWidth(latest);
+                ph = (int32_t)CVPixelBufferGetHeight(latest);
+                if (pw > 0 && ph > 0) {
+                    atomic_store_explicit(&owner->video_dims, pl_pack_video_dims(pw, ph), memory_order_release);
+                }
+            }
             pthread_mutex_unlock(&g_vt_window_mu);
             if (latest) {
-                IOSurfaceRef surface = CVPixelBufferGetIOSurface(latest);
                 if (surface) {
+                    OSType pixFmt = CVPixelBufferGetPixelFormatType(latest);
+                    BOOL wantsEdr = (pixFmt != kCVPixelFormatType_32BGRA);
                     [CATransaction begin];
                     [CATransaction setDisableActions:YES];
-                    view.layer.contents = (__bridge id)surface;
+                    CALayer *targetLayer = view.videoLayer ?: view.layer;
+                    if (view.videoLayer) {
+                        view.videoLayer.frame = (pw > 0 && ph > 0)
+                            ? [view videoContentRectForWidth:pw height:ph]
+                            : [view videoContentRect];
+                    }
+                    if ([targetLayer respondsToSelector:@selector(setWantsExtendedDynamicRangeContent:)]) {
+                        [(id)targetLayer setValue:@(wantsEdr) forKey:@"wantsExtendedDynamicRangeContent"];
+                    }
+                    targetLayer.contents = (__bridge id)surface;
                     [CATransaction commit];
+                    CVPixelBufferRef prevDisplayed = view.displayedPixelBuffer;
+                    view.displayedPixelBuffer = latest;
+                    if (prevDisplayed) {
+                        CVPixelBufferRelease(prevDisplayed);
+                    }
+                } else {
+                    CVPixelBufferRelease(latest);
                 }
-                CVPixelBufferRelease(latest);
             }
         }
     });
@@ -1366,11 +2250,39 @@ static void pl_release_mouse_capture(PLWindowHandle *h, bool openToolbar) {
 void pl_window_set_view_only(PLWindowHandle *h, bool view_only) {
     if (!h) return;
     h->view_only = view_only;
+    if (view_only) {
+        pl_release_mouse_capture(h, false);
+    } else {
+        pl_sync_auto_mouse_capture(h);
+    }
     if (h->view && h->view.barController) {
         PLStreamBarController *bar = h->view.barController;
         dispatch_async(dispatch_get_main_queue(), ^{
             [bar syncLabels];
         });
+    }
+}
+
+void pl_window_set_zoom_percent(PLWindowHandle *h, int32_t percent) {
+    if (!h) return;
+    if (percent != 100 && percent != 125 && percent != 150 && percent != 200) {
+        percent = 100;
+    }
+    atomic_store_explicit(&h->zoom_percent, percent, memory_order_release);
+    if (h->view) {
+        PLPlayerView *view = h->view;
+        dispatch_block_t apply = ^{
+            if (!view.owner) return;
+            [view layoutVideoLayer];
+            if (view.barController) {
+                [view.barController syncLabels];
+            }
+        };
+        if ([NSThread isMainThread]) {
+            apply();
+        } else {
+            dispatch_async(dispatch_get_main_queue(), apply);
+        }
     }
 }
 
@@ -1390,15 +2302,47 @@ void pl_window_show_toast(PLWindowHandle *h, const char *text_utf8, double durat
 
 void pl_window_set_status(PLWindowHandle *h, const char *text_utf8) {
     if (!h || !h->view || !h->view.barController) return;
-    NSString *str = text_utf8 ? [NSString stringWithUTF8String:text_utf8] : @"";
+    NSString *str = (text_utf8 ? [NSString stringWithUTF8String:text_utf8] : nil) ?: @"";
     PLStreamBarController *bar = h->view.barController;
     dispatch_async(dispatch_get_main_queue(), ^{
         [bar setStatusText:str];
     });
 }
 
+void pl_window_set_displays(PLWindowHandle *h, const PLRawDisplayTab *tabs, int32_t count, int32_t pending_index) {
+    if (!h || !h->view || !h->view.barController) return;
+    @autoreleasepool {
+        NSMutableArray<PLDisplayTabModel *> *models =
+            [NSMutableArray arrayWithCapacity:(count > 0 ? (NSUInteger)count : 0)];
+        if (tabs && count > 0) {
+            for (int32_t i = 0; i < count; i++) {
+                PLDisplayTabModel *m = [[PLDisplayTabModel alloc] init];
+                m.index = tabs[i].index;
+                NSString *t = tabs[i].title_utf8 ? [NSString stringWithUTF8String:tabs[i].title_utf8] : nil;
+                m.title = (t && t.length > 0) ? t : [NSString stringWithFormat:@"屏幕 %d", tabs[i].index + 1];
+                m.isPrimary = tabs[i].is_primary ? YES : NO;
+                m.isCurrent = tabs[i].is_current ? YES : NO;
+                [models addObject:m];
+            }
+        }
+        NSArray<PLDisplayTabModel *> *snapshot = [models copy];
+        PLStreamBarController *bar = h->view.barController;
+        if ([NSThread isMainThread]) {
+            [bar setDisplayTabs:snapshot pendingIndex:pending_index];
+        } else {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [bar setDisplayTabs:snapshot pendingIndex:pending_index];
+            });
+        }
+    }
+}
+
 void pl_window_toggle_mouse_capture(PLWindowHandle *h) {
     if (!h || !h->view) return;
+    if (h->view_only) {
+        pl_release_mouse_capture(h, false);
+        return;
+    }
     h->auto_capture_escaped = false;
     if (h->mouse_captured) {
         h->desktop_mouse_mode = true;
@@ -1430,11 +2374,23 @@ void pl_window_destroy(PLWindowHandle *h) {
         atomic_store_explicit(&h->present_pending, false, memory_order_release);
         if (h->view) {
             if (h->view.barController) {
+                [h->view.barController invalidateTimers];
                 h->view.barController.owner = NULL;
             }
             h->view.owner = NULL;
         }
         pthread_mutex_unlock(&g_vt_window_mu);
+        if (h->view) {
+            if (h->view.videoLayer) {
+                h->view.videoLayer.contents = nil;
+            }
+            h->view.layer.contents = nil;
+            CVPixelBufferRef displayed = h->view.displayedPixelBuffer;
+            h->view.displayedPixelBuffer = NULL;
+            if (displayed) {
+                CVPixelBufferRelease(displayed);
+            }
+        }
         if (leftover) {
             CVPixelBufferRelease(leftover);
         }
@@ -1447,9 +2403,11 @@ void pl_window_destroy(PLWindowHandle *h) {
             h->has_sleep_assertion = false;
         }
         if (h->delegate) {
+            [[NSNotificationCenter defaultCenter] removeObserver:h->delegate];
             h->delegate.owner = NULL;
         }
         if (h->window) {
+            [h->window setReleasedWhenClosed:NO];
             [h->window setDelegate:nil];
             [h->window close];
             h->window = nil;
@@ -1614,9 +2572,14 @@ static OSStatus pl_audio_render_callback(void *inRefCon,
         return noErr;
     }
     uint32_t channels = h ? h->channels : 2;
-    uint32_t max_samples = buf->mDataByteSize / (uint32_t)sizeof(int16_t);
-    uint32_t req_samples = inNumberFrames * channels;
-    uint32_t sample_count = (req_samples <= max_samples) ? req_samples : max_samples;
+    if (channels == 0 || channels > 8) {
+        channels = 2;
+    }
+    size_t max_samples_sz = (size_t)buf->mDataByteSize / sizeof(int16_t);
+    size_t req_samples_sz = (size_t)inNumberFrames * (size_t)channels;
+    size_t sample_count_sz = (req_samples_sz <= max_samples_sz) ? req_samples_sz : max_samples_sz;
+    uint32_t sample_count = (sample_count_sz <= (size_t)UINT32_MAX) ? (uint32_t)sample_count_sz : UINT32_MAX;
+    uint32_t max_samples = (max_samples_sz <= (size_t)UINT32_MAX) ? (uint32_t)max_samples_sz : UINT32_MAX;
     if (h && h->pull_cb && sample_count > 0) {
         h->pull_cb(h->pull_ctx, (int16_t *)buf->mData, sample_count);
         if (sample_count < max_samples) {
@@ -1823,7 +2786,9 @@ void pl_audio_destroy(PLAudioHandle *h) {
 // -----------------------------------------------------------------------------
 
 typedef struct PLVtDecoder {
+    uintptr_t token;
     int32_t codec;
+    int32_t video_format;
     int32_t width;
     int32_t height;
     PLWindowHandle *window;
@@ -1843,6 +2808,17 @@ typedef struct PLVtDecoder {
 } PLVtDecoder;
 
 static PLVtDecoder *g_vt_decoders = NULL;
+static uintptr_t g_vt_next_token = 1;
+
+static PLVtDecoder *pl_vt_find_by_token_locked(uintptr_t token) {
+    if (token == 0) return NULL;
+    for (PLVtDecoder *it = g_vt_decoders; it != NULL; it = it->next) {
+        if (it->token == token) {
+            return it;
+        }
+    }
+    return NULL;
+}
 
 static void pl_vt_detach_window_locked(PLWindowHandle *h) {
     for (PLVtDecoder *it = g_vt_decoders; it != NULL; it = it->next) {
@@ -1865,22 +2841,32 @@ static void pl_vt_output_cb(
     (void)infoFlags;
     (void)presentationTimeStamp;
     (void)presentationDuration;
-    PLVtDecoder *dec = (PLVtDecoder *)decompressionOutputRefCon;
-    if (!dec) return;
-    if (status == noErr && imageBuffer != NULL) {
-        atomic_fetch_add_explicit(&dec->decoded_frames, 1, memory_order_release);
-        atomic_store_explicit(&dec->last_decode_ok, true, memory_order_release);
-        atomic_store_explicit(&dec->last_cb_status, noErr, memory_order_release);
+    @autoreleasepool {
+        // Resolve opaque integer token under g_vt_window_mu rather than dereferencing
+        // decompressionOutputRefCon as a raw pointer, preventing UAF if VideoToolbox's
+        // XPC event handler fires concurrently with or after pl_vt_destroy().
+        uintptr_t token = (uintptr_t)decompressionOutputRefCon;
+        if (token == 0) return;
         pthread_mutex_lock(&g_vt_window_mu);
-        if (dec->window) {
-            pl_window_present_pixelbuffer(dec->window, (CVPixelBufferRef)imageBuffer);
+        PLVtDecoder *dec = pl_vt_find_by_token_locked(token);
+        if (!dec) {
+            pthread_mutex_unlock(&g_vt_window_mu);
+            return;
+        }
+        if (status == noErr && imageBuffer != NULL) {
+            atomic_fetch_add_explicit(&dec->decoded_frames, 1, memory_order_release);
+            atomic_store_explicit(&dec->last_decode_ok, true, memory_order_release);
+            atomic_store_explicit(&dec->last_cb_status, noErr, memory_order_release);
+            if (dec->window) {
+                pl_window_present_pixelbuffer(dec->window, (CVPixelBufferRef)imageBuffer);
+            }
+        } else {
+            atomic_store_explicit(&dec->last_cb_status, status, memory_order_release);
+            if (status != noErr) {
+                atomic_store_explicit(&dec->async_error_status, status, memory_order_release);
+            }
         }
         pthread_mutex_unlock(&g_vt_window_mu);
-    } else {
-        atomic_store_explicit(&dec->last_cb_status, status, memory_order_release);
-        if (status != noErr) {
-            atomic_store_explicit(&dec->async_error_status, status, memory_order_release);
-        }
     }
 }
 
@@ -1890,14 +2876,18 @@ void pl_vt_probe(bool *out_h264, bool *out_hevc, bool *out_av1) {
     if (out_av1) *out_av1 = VTIsHardwareDecodeSupported((CMVideoCodecType)0x61763031);
 }
 
-PLVtDecoder *pl_vt_create(int32_t codec, int32_t width, int32_t height, PLWindowHandle *window) {
+PLVtDecoder *pl_vt_create(int32_t codec, int32_t video_format, int32_t width, int32_t height, PLWindowHandle *window) {
     PLVtDecoder *dec = (PLVtDecoder *)calloc(1, sizeof(PLVtDecoder));
     if (!dec) return NULL;
     dec->codec = codec;
+    dec->video_format = video_format;
     dec->width = width > 0 ? width : 1280;
     dec->height = height > 0 ? height : 720;
     dec->window = window;
     pthread_mutex_lock(&g_vt_window_mu);
+    uintptr_t tok = g_vt_next_token++;
+    if (tok == 0) tok = g_vt_next_token++;
+    dec->token = tok;
     dec->next = g_vt_decoders;
     g_vt_decoders = dec;
     pthread_mutex_unlock(&g_vt_window_mu);
@@ -1915,6 +2905,9 @@ static void pl_vt_reset_session(PLVtDecoder *dec) {
         CFRelease(dec->fmt_desc);
         dec->fmt_desc = NULL;
     }
+    atomic_store_explicit(&dec->async_error_status, noErr, memory_order_release);
+    atomic_store_explicit(&dec->last_cb_status, noErr, memory_order_release);
+    atomic_store_explicit(&dec->last_decode_ok, false, memory_order_release);
 }
 
 static bool pl_vt_ensure_session(PLVtDecoder *dec) {
@@ -1937,12 +2930,106 @@ static bool pl_vt_ensure_session(PLVtDecoder *dec) {
         st = CMVideoFormatDescriptionCreateFromHEVCParameterSets(
             kCFAllocatorDefault, 3, ps, sizes, 4, NULL, &desc);
     } else if (dec->codec == PL_CODEC_AV1) {
-        // Build av1C box with Sequence Header OBU in configOBUs if available in dec->sps.
-        uint8_t av1c_hdr[4] = { 0x81, 0x0D, 0x0C, 0x00 };
-        NSMutableData *av1c_data = [NSMutableData dataWithBytes:av1c_hdr length:4];
-        if (dec->sps && dec->sps_len > 0) {
-            [av1c_data appendBytes:dec->sps length:dec->sps_len];
+        if (!dec->sps || dec->sps_len == 0) return false;
+        // Build av1C box with accurate profile / level / tier / bit-depth / chroma flags and Sequence Header OBU in configOBUs.
+        // VIDEO_FORMAT_AV1_MAIN10 = 0x2000, HIGH8_444 = 0x4000, HIGH10_444 = 0x8000.
+        bool is_10bit = (dec->video_format & (0x2000 | 0x8000)) != 0;
+        bool is_444 = (dec->video_format & (0x4000 | 0x8000)) != 0;
+        uint8_t seq_profile = is_444 ? 1 : 0;
+        uint8_t seq_level_idx_0 = 13; // fallback Level 5.1
+        uint8_t seq_tier_0 = 0;
+        // Parse seq_profile / seq_level_idx_0 / seq_tier_0 from the actual Sequence Header OBU.
+        if (dec->sps_len >= 4) {
+            size_t off = 1;
+            uint8_t hdr = dec->sps[0];
+            bool has_ext = (hdr & 0x04) != 0;
+            bool has_size = (hdr & 0x02) != 0;
+            if (has_ext && off < dec->sps_len) off++;
+            if (has_size) {
+                for (int leb = 0; leb < 8 && off < dec->sps_len; leb++) {
+                    uint8_t b = dec->sps[off++];
+                    if ((b & 0x80) == 0) break;
+                }
+            }
+            if (off + 2 <= dec->sps_len) {
+                const uint8_t *p = dec->sps + off;
+                size_t bit_len = (dec->sps_len - off) * 8;
+                __block size_t bp = 0;
+                __block bool bit_err = false;
+                uint32_t (^read_bits)(int) = ^uint32_t(int n) {
+                    if (bit_err || n < 0 || bp + (size_t)n > bit_len) {
+                        bit_err = true;
+                        return 0u;
+                    }
+                    uint32_t v = 0;
+                    for (int i = 0; i < n; i++, bp++) {
+                        v = (v << 1) | ((p[bp >> 3] >> (7 - (bp & 7))) & 1);
+                    }
+                    return v;
+                };
+                uint32_t (^read_uvlc)(void) = ^uint32_t(void) {
+                    uint32_t leading_zeros = 0;
+                    while (!bit_err) {
+                        if (read_bits(1) != 0) break;
+                        leading_zeros++;
+                        if (leading_zeros >= 32) {
+                            // AV1 spec 4.10.3: if leadingZeros >= 32, read 32 bits and return 0xFFFFFFFF
+                            (void)read_bits(32);
+                            return 0xFFFFFFFFu;
+                        }
+                    }
+                    if (bit_err || leading_zeros == 0) return 0u;
+                    uint32_t val = read_bits((int)leading_zeros);
+                    return val + (1u << leading_zeros) - 1u;
+                };
+                uint8_t parsed_profile = (uint8_t)read_bits(3);
+                (void)read_bits(1); // still_picture
+                uint32_t reduced = read_bits(1);
+                if (!bit_err) {
+                    seq_profile = parsed_profile;
+                    if (reduced) {
+                        uint8_t parsed_lvl = (uint8_t)read_bits(5);
+                        if (!bit_err) {
+                            seq_level_idx_0 = parsed_lvl;
+                            seq_tier_0 = 0;
+                        }
+                    } else {
+                        uint32_t timing_present = read_bits(1);
+                        if (timing_present) {
+                            (void)read_bits(32); // num_units_in_display_tick
+                            (void)read_bits(32); // time_scale
+                            if (read_bits(1)) {  // equal_picture_interval
+                                (void)read_uvlc(); // num_ticks_per_picture_minus_1
+                            }
+                            if (read_bits(1)) {  // decoder_model_info_present_flag
+                                (void)read_bits(5);  // buffer_delay_length_minus_1
+                                (void)read_bits(32); // num_units_in_decoding_tick
+                                (void)read_bits(5);  // buffer_removal_time_length_minus_1
+                                (void)read_bits(5);  // frame_presentation_time_length_minus_1
+                            }
+                        }
+                        (void)read_bits(1);  // initial_display_delay_present_flag
+                        (void)read_bits(5);  // operating_points_cnt_minus_1
+                        (void)read_bits(12); // operating_point_idc[0]
+                        uint8_t parsed_lvl = (uint8_t)read_bits(5);
+                        if (!bit_err) {
+                            seq_level_idx_0 = parsed_lvl;
+                            if (seq_level_idx_0 > 7) {
+                                uint8_t parsed_tier = (uint8_t)read_bits(1);
+                                if (!bit_err) seq_tier_0 = parsed_tier;
+                            } else {
+                                seq_tier_0 = 0;
+                            }
+                        }
+                    }
+                }
+            }
         }
+        uint8_t byte1 = (uint8_t)(((seq_profile & 0x07) << 5) | (seq_level_idx_0 & 0x1F));
+        uint8_t byte2 = (uint8_t)(((seq_tier_0 & 0x01) << 7) | (is_10bit ? 0x40 : 0x00) | (is_444 ? 0x00 : 0x0C));
+        uint8_t av1c_hdr[4] = { 0x81, byte1, byte2, 0x00 };
+        NSMutableData *av1c_data = [NSMutableData dataWithBytes:av1c_hdr length:4];
+        [av1c_data appendBytes:dec->sps length:dec->sps_len];
         NSDictionary *atoms = @{ @"av1C": av1c_data };
         NSDictionary *ext = @{
             (__bridge NSString *)kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: atoms,
@@ -1965,14 +3052,19 @@ static bool pl_vt_ensure_session(PLVtDecoder *dec) {
     NSDictionary *decoder_spec = @{
         (__bridge NSString *)kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: @YES,
     };
+    // VIDEO_FORMAT_H265_MAIN10 = 0x0200, H265_REXT10_444 = 0x0800, AV1_MAIN10 = 0x2000, AV1_HIGH10_444 = 0x8000.
+    bool stream_is_10bit = (dec->video_format & (0x0200 | 0x0800 | 0x2000 | 0x8000)) != 0;
+    OSType preferred_pix_fmt = stream_is_10bit
+        ? kCVPixelFormatType_64RGBAHalf
+        : kCVPixelFormatType_32BGRA;
     NSDictionary *dst_attrs = @{
-        (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
+        (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(preferred_pix_fmt),
         (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{},
     };
 
     VTDecompressionOutputCallbackRecord cb;
     cb.decompressionOutputCallback = pl_vt_output_cb;
-    cb.decompressionOutputRefCon = dec;
+    cb.decompressionOutputRefCon = (void *)dec->token;
 
     VTDecompressionSessionRef sess = NULL;
     st = VTDecompressionSessionCreate(
@@ -1982,6 +3074,19 @@ static bool pl_vt_ensure_session(PLVtDecoder *dec) {
         (__bridge CFDictionaryRef)dst_attrs,
         &cb,
         &sess);
+    if ((st != noErr || !sess) && stream_is_10bit) {
+        NSDictionary *fallback_attrs = @{
+            (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
+            (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{},
+        };
+        st = VTDecompressionSessionCreate(
+            kCFAllocatorDefault,
+            desc,
+            (__bridge CFDictionaryRef)decoder_spec,
+            (__bridge CFDictionaryRef)fallback_attrs,
+            &cb,
+            &sess);
+    }
     if (st != noErr || !sess) {
         fprintf(stderr, "PiuLinkStream: VTDecompressionSessionCreate failed (codec=%d st=%d)\n",
                 dec->codec, (int)st);
@@ -2068,6 +3173,7 @@ int32_t pl_vt_decode_picture(PLVtDecoder *dec, const uint8_t *data, size_t len, 
 
     uint8_t *avcc_buf = NULL;
     size_t avcc_len = 0;
+    bool is_keyframe = false;
 
     if (dec->codec == PL_CODEC_AV1) {
         // Extract OBU_SEQUENCE_HEADER (type=1) from AV1 bitstream for av1C configOBUs if present.
@@ -2090,6 +3196,7 @@ int32_t pl_vt_decode_picture(PLVtDecoder *dec, const uint8_t *data, size_t len, 
             }
             if (obu_size > len - p) break;
             if (obu_type == 1) {
+                is_keyframe = true;
                 size_t total_obu = (p + obu_size) - obu_start;
                 if (pl_replace_buf(&dec->sps, &dec->sps_len, data + obu_start, total_obu)) {
                     pl_vt_reset_session(dec);
@@ -2119,18 +3226,22 @@ int32_t pl_vt_decode_picture(PLVtDecoder *dec, const uint8_t *data, size_t len, 
                 size_t nalu_len = next - pos;
                 if (nalu_len > 0) {
                     const uint8_t *nalu = data + pos;
-                    bool is_ps = false;
+                    bool skip_nalu = false;
                     if (dec->codec == PL_CODEC_H264) {
                         uint8_t ntype = nalu[0] & 0x1F;
-                        if (ntype == 7) { if (pl_replace_buf(&dec->sps, &dec->sps_len, nalu, nalu_len)) pl_vt_reset_session(dec); is_ps = true; }
-                        else if (ntype == 8) { if (pl_replace_buf(&dec->pps, &dec->pps_len, nalu, nalu_len)) pl_vt_reset_session(dec); is_ps = true; }
+                        if (ntype == 7) { if (pl_replace_buf(&dec->sps, &dec->sps_len, nalu, nalu_len)) pl_vt_reset_session(dec); skip_nalu = true; }
+                        else if (ntype == 8) { if (pl_replace_buf(&dec->pps, &dec->pps_len, nalu, nalu_len)) pl_vt_reset_session(dec); skip_nalu = true; }
+                        else if (ntype == 6 || ntype == 9 || ntype == 10 || ntype == 11) { skip_nalu = true; }
+                        else if (ntype == 5) { is_keyframe = true; }
                     } else if (dec->codec == PL_CODEC_HEVC) {
                         uint8_t ntype = (nalu[0] >> 1) & 0x3F;
-                        if (ntype == 32) { if (pl_replace_buf(&dec->vps, &dec->vps_len, nalu, nalu_len)) pl_vt_reset_session(dec); is_ps = true; }
-                        else if (ntype == 33) { if (pl_replace_buf(&dec->sps, &dec->sps_len, nalu, nalu_len)) pl_vt_reset_session(dec); is_ps = true; }
-                        else if (ntype == 34) { if (pl_replace_buf(&dec->pps, &dec->pps_len, nalu, nalu_len)) pl_vt_reset_session(dec); is_ps = true; }
+                        if (ntype == 32) { if (pl_replace_buf(&dec->vps, &dec->vps_len, nalu, nalu_len)) pl_vt_reset_session(dec); skip_nalu = true; }
+                        else if (ntype == 33) { if (pl_replace_buf(&dec->sps, &dec->sps_len, nalu, nalu_len)) pl_vt_reset_session(dec); skip_nalu = true; }
+                        else if (ntype == 34) { if (pl_replace_buf(&dec->pps, &dec->pps_len, nalu, nalu_len)) pl_vt_reset_session(dec); skip_nalu = true; }
+                        else if (ntype == 35 || ntype == 36 || ntype == 37 || ntype == 38 || ntype == 39 || ntype == 40) { skip_nalu = true; }
+                        else if (ntype >= 16 && ntype <= 21) { is_keyframe = true; }
                     }
-                    if (!is_ps) {
+                    if (!skip_nalu) {
                         if (avcc_len + 4 + nalu_len > cap) {
                             cap = (avcc_len + 4 + nalu_len) * 2;
                             uint8_t *grown = (uint8_t *)realloc(avcc_buf, cap);
@@ -2148,6 +3259,12 @@ int32_t pl_vt_decode_picture(PLVtDecoder *dec, const uint8_t *data, size_t len, 
             }
         } else {
             // No start code: treat as single NALU
+            if (dec->codec == PL_CODEC_H264 && (data[0] & 0x1F) == 5) {
+                is_keyframe = true;
+            } else if (dec->codec == PL_CODEC_HEVC) {
+                uint8_t ntype = (data[0] >> 1) & 0x3F;
+                if (ntype >= 16 && ntype <= 21) is_keyframe = true;
+            }
             uint32_t be_len = CFSwapInt32HostToBig((uint32_t)len);
             memcpy(avcc_buf, &be_len, 4);
             memcpy(avcc_buf + 4, data, len);
@@ -2165,10 +3282,17 @@ int32_t pl_vt_decode_picture(PLVtDecoder *dec, const uint8_t *data, size_t len, 
 
     OSStatus prev_async_err = atomic_exchange_explicit(&dec->async_error_status, noErr, memory_order_acq_rel);
     if (prev_async_err != noErr) {
-        free(avcc_buf);
-        fprintf(stderr, "PiuLinkStream: VideoToolbox async decode failed (codec=%d st=%d), requesting IDR\n",
-                dec->codec, (int)prev_async_err);
-        return (int32_t)prev_async_err;
+        if (prev_async_err == kVTInvalidSessionErr || prev_async_err == kVTVideoDecoderMalfunctionErr) {
+            pl_vt_reset_session(dec);
+        }
+        if (!is_keyframe) {
+            free(avcc_buf);
+            fprintf(stderr, "PiuLinkStream: VideoToolbox async decode failed (codec=%d st=%d), requesting IDR\n",
+                    dec->codec, (int)prev_async_err);
+            return (int32_t)prev_async_err;
+        }
+        fprintf(stderr, "PiuLinkStream: VideoToolbox recovering from async err %d on incoming keyframe (codec=%d)\n",
+                (int)prev_async_err, dec->codec);
     }
 
     if (!pl_vt_ensure_session(dec)) {
@@ -2220,15 +3344,27 @@ int32_t pl_vt_decode_picture(PLVtDecoder *dec, const uint8_t *data, size_t len, 
     if (st != noErr) {
         fprintf(stderr, "PiuLinkStream: VTDecompressionSessionDecodeFrame failed (codec=%d st=%d)\n",
                 dec->codec, (int)st);
-        return -1;
+        if (st == kVTInvalidSessionErr || st == kVTVideoDecoderMalfunctionErr) {
+            pl_vt_reset_session(dec);
+        } else {
+            atomic_store_explicit(&dec->async_error_status, noErr, memory_order_release);
+        }
+        return (int32_t)st;
     }
     if (!(flags_out & kVTDecodeInfo_Asynchronous) &&
         !(flags_out & kVTDecodeInfo_FrameDropped) &&
         !atomic_load_explicit(&dec->last_decode_ok, memory_order_acquire)) {
         OSStatus cb_st = atomic_load_explicit(&dec->last_cb_status, memory_order_acquire);
-        fprintf(stderr, "PiuLinkStream: VTDecompressionSessionDecodeFrame callback failed (codec=%d cb_st=%d flags=0x%x)\n",
-                dec->codec, (int)cb_st, (unsigned)flags_out);
-        return cb_st != noErr ? (int32_t)cb_st : -1;
+        if (cb_st != noErr) {
+            fprintf(stderr, "PiuLinkStream: VTDecompressionSessionDecodeFrame callback failed (codec=%d cb_st=%d flags=0x%x)\n",
+                    dec->codec, (int)cb_st, (unsigned)flags_out);
+            if (cb_st == kVTInvalidSessionErr || cb_st == kVTVideoDecoderMalfunctionErr) {
+                pl_vt_reset_session(dec);
+            } else {
+                atomic_store_explicit(&dec->async_error_status, noErr, memory_order_release);
+            }
+            return (int32_t)cb_st;
+        }
     }
 
     if (out_decoded_total) {
@@ -2242,6 +3378,8 @@ void pl_vt_flush(PLVtDecoder *dec) {
     if (dec->session) {
         VTDecompressionSessionWaitForAsynchronousFrames(dec->session);
     }
+    atomic_store_explicit(&dec->async_error_status, noErr, memory_order_release);
+    atomic_store_explicit(&dec->last_cb_status, noErr, memory_order_release);
 }
 
 void pl_vt_destroy(PLVtDecoder *dec) {

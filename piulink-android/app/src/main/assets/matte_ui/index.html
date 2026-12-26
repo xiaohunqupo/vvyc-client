@@ -1596,6 +1596,7 @@ const state = {
   modal: '',
   modalStack: [],
   modalNavDir: 'initial',
+  renderedModal: '',
   actionUuid: '',
   addressInput: '',
   addressError: '',
@@ -1940,9 +1941,13 @@ window.onUpdateAvailable = function(jsonStr) {
 };
 
 function dismissAnnouncement(id) {
-  state.announcements = state.announcements.filter(x => x.id !== id);
+  const ids = new Set((Array.isArray(state.announcements) ? state.announcements : []).map(x => x && x.id).filter(Boolean));
+  if (id) ids.add(id);
+  state.announcements = [];
   renderHome();
-  if (native() && native().dismissAnnouncement) native().dismissAnnouncement(id);
+  if (native() && native().dismissAnnouncement) {
+    for (const itemId of ids) native().dismissAnnouncement(itemId);
+  }
 }
 
 function skipUpdateVersion(ver) {
@@ -1974,7 +1979,7 @@ function noticesBannerHtml() {
         </div>
       </div>`;
   }
-  for (const item of anns.slice(0, 3)) {
+  for (const item of anns.slice(0, 1)) {
     html += `
       <div class="p-announcement-card" role="note">
         <div class="p-notice-copy">
@@ -2378,6 +2383,7 @@ function closeModal() {
     native().cancelPairing();
   }
   state.modal = '';
+  state.renderedModal = '';
   state.modalStack = [];
   state.modalNavDir = 'initial';
   syncModalClasses();
@@ -2637,6 +2643,18 @@ function requestOwnerApproval() {
 function renderModal() {
   const overlay = document.getElementById('p-overlay');
   const modal = document.getElementById('p-modal');
+  const modalKind = state.modal;
+  const previousBody = modal.querySelector('.p-modal-body');
+  const restoreScroll = state.renderedModal === modalKind && previousBody
+    ? previousBody.scrollTop : 0;
+  state.renderedModal = modalKind;
+  if (restoreScroll > 0) {
+    requestAnimationFrame(function() {
+      if (state.modal !== modalKind) return;
+      const body = modal.querySelector('.p-modal-body');
+      if (body) body.scrollTop = restoreScroll;
+    });
+  }
   syncModalClasses();
   if (!state.modal) {
     overlay.classList.remove('p-centered-modal');

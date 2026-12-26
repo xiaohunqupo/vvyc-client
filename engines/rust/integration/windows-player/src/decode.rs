@@ -217,6 +217,7 @@ pub struct Decoder {
     height: u32,
     stride: u32,
     aperture: Aperture,
+    last_surface_size: (u32, u32),
     output: MFT_OUTPUT_STREAM_INFO,
     pixel: PixelFormat,
     gpu: Option<D3dVideo>,
@@ -225,6 +226,18 @@ pub struct Decoder {
     #[cfg(test)]
     hardware_frame: bool,
     _runtime: Runtime,
+}
+
+fn validate_output_stride(width: u32, pixel: PixelFormat, raw_stride: Option<u32>) -> Option<u32> {
+    let row_bytes = width.checked_mul(pixel.bytes_per_sample())?;
+    let stride = raw_stride.unwrap_or(row_bytes);
+    let effective = if pixel.packed444() {
+        stride.max(row_bytes)
+    } else {
+        stride
+    };
+    let max_stride = MAX_DIMENSION * 2 * pixel.bytes_per_sample();
+    (effective >= row_bytes && effective <= max_stride).then_some(effective)
 }
 
 impl Decoder {
@@ -243,6 +256,12 @@ impl Decoder {
 
     pub fn uses_d3d11(&self) -> bool {
         self.gpu.is_some()
+    }
+
+    pub(crate) fn shared_device_epoch_mismatch(&self) -> bool {
+        self.gpu
+            .as_ref()
+            .is_some_and(D3dVideo::shared_device_epoch_mismatch)
     }
 
     pub fn set_zero_copy(&mut self, enabled: bool) {
@@ -314,6 +333,7 @@ impl Decoder {
                 height,
                 stride: width * pixel.bytes_per_sample(),
                 aperture: Aperture::full(width, height),
+                last_surface_size: (0, 0),
                 output: MFT_OUTPUT_STREAM_INFO::default(),
                 pixel,
                 gpu,
@@ -431,23 +451,80 @@ impl Decoder {
         {
             return Err(Error::from(E_INVALIDARG));
         }
-        let row_bytes = self.width * self.pixel.bytes_per_sample();
-        let stride = output.GetUINT32(&MF_MT_DEFAULT_STRIDE).unwrap_or(row_bytes);
+        let raw_stride = output.GetUINT32(&MF_MT_DEFAULT_STRIDE).ok();
         // DXVA returns the physical pitch when the packed texture is mapped.
         // A provisional media type may still contain the corresponding planar pitch.
-        self.stride = if self.pixel.packed444() {
-            stride.max(row_bytes)
-        } else {
-            stride
-        };
-        if self.stride < row_bytes
-            || self.stride > MAX_DIMENSION * 2 * self.pixel.bytes_per_sample()
-        {
-            return Err(Error::from(E_INVALIDARG));
-        }
+        self.stride = validate_output_stride(self.width, self.pixel, raw_stride)
+            .ok_or_else(|| Error::from(E_INVALIDARG))?;
+        let prev_aperture = self.aperture;
         self.aperture = display_aperture(&output, self.width, self.height);
+        if (prev_aperture.width, prev_aperture.height) != (self.aperture.width, self.aperture.height) {
+            crate::playback::trace_playback_event(
+                "decode.resolution_change",
+                &format!(
+                    "{}x{} -> {}x{} (coded={}x{})",
+                    prev_aperture.width,
+                    prev_aperture.height,
+                    self.aperture.width,
+                    self.aperture.height,
+                    self.width,
+                    self.height
+                ),
+            );
+        }
         self.output = self.transform.GetOutputStreamInfo(0)?;
         Ok(())
+    }
+
+    unsafe fn sync_output_geometry_from_current(&mut self) {
+        let Ok(output) = self.transform.GetOutputCurrentType(0) else {
+            return;
+        };
+        let Ok(size) = output.GetUINT64(&MF_MT_FRAME_SIZE) else {
+            return;
+        };
+        let width = (size >> 32) as u32;
+        let height = size as u32;
+        if width == 0
+            || height == 0
+            || width % 2 != 0
+            || height % 2 != 0
+            || width > MAX_DIMENSION
+            || height > MAX_DIMENSION
+        {
+            return;
+        }
+        let raw_stride = output.GetUINT32(&MF_MT_DEFAULT_STRIDE).ok();
+        let Some(next_stride) = validate_output_stride(width, self.pixel, raw_stride) else {
+            return;
+        };
+        let next_aperture = display_aperture(&output, width, height);
+        if width != self.width
+            || height != self.height
+            || next_stride != self.stride
+            || next_aperture != self.aperture
+        {
+            let prev = self.aperture;
+            self.width = width;
+            self.height = height;
+            self.stride = next_stride;
+            self.aperture = next_aperture;
+            if let Ok(info) = self.transform.GetOutputStreamInfo(0) {
+                self.output = info;
+            }
+            crate::playback::trace_playback_event(
+                "decode.resolution_change",
+                &format!(
+                    "current_type {}x{} -> {}x{} (coded={}x{})",
+                    prev.width,
+                    prev.height,
+                    self.aperture.width,
+                    self.aperture.height,
+                    self.width,
+                    self.height
+                ),
+            );
+        }
     }
 
     unsafe fn collect<Pixel>(&mut self, frames: &mut Vec<DecodedFrame<Pixel>>) -> Result<()> {
@@ -469,13 +546,23 @@ impl Decoder {
                 ..Default::default()
             }];
             let result = self.transform.ProcessOutput(0, &mut buffers, &mut 0);
+            let format_changed =
+                (buffers[0].dwStatus & (MFT_OUTPUT_DATA_BUFFER_FORMAT_CHANGE.0 as u32)) != 0;
             // Media Foundation transfers these references to the caller on both success and failure.
             let sample = ManuallyDrop::take(&mut buffers[0].pSample);
             drop(ManuallyDrop::take(&mut buffers[0].pEvents));
             match result {
                 Ok(()) => {
-                    frames.push(self.copy_frame(&sample.ok_or_else(|| Error::from(E_UNEXPECTED))?)?);
-                    produced += 1;
+                    if let Some(sample) = sample {
+                        frames.push(self.copy_frame(&sample)?);
+                        produced += 1;
+                    } else if !format_changed {
+                        return Err(Error::from(E_UNEXPECTED));
+                    }
+                    if format_changed {
+                        stream_changes += 1;
+                        self.configure_output()?;
+                    }
                 }
                 Err(error) if error.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(()),
                 Err(error) if error.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
@@ -489,26 +576,70 @@ impl Decoder {
     }
 
     unsafe fn copy_frame<Pixel>(&mut self, sample: &IMFSample) -> Result<DecodedFrame<Pixel>> {
+        if self.gpu.is_some() {
+            if let Ok(surface) = sample.GetBufferByIndex(0)?.cast::<IMFDXGIBuffer>() {
+                if let Some(surf_size) = D3dVideo::surface_dimensions(&surface) {
+                    if surf_size != self.last_surface_size {
+                        self.last_surface_size = surf_size;
+                        self.sync_output_geometry_from_current();
+                    }
+                }
+            }
+        }
         let area = self.aperture;
         if let Some(gpu) = &mut self.gpu {
             if let Ok(surface) = sample.GetBufferByIndex(0)?.cast::<IMFDXGIBuffer>() {
+                let mut fallback_reason: Option<String> = None;
                 if self.zero_copy && !self.pixel.packed444() {
-                    if let Ok(gpu_frame) = gpu.copy_gpu_frame(&surface, area) {
-                        #[cfg(test)]
-                        {
-                            self.hardware_frame = true;
+                    match gpu.copy_gpu_frame(&surface, area) {
+                        Ok(gpu_frame) => {
+                            #[cfg(test)]
+                            {
+                                self.hardware_frame = true;
+                            }
+                            return Ok(DecodedFrame {
+                                width: area.width,
+                                height: area.height,
+                                timestamp: sample.GetSampleTime().ok(),
+                                bytes: Vec::new(),
+                                gpu_frame: Some(gpu_frame),
+                                _pixel: PhantomData,
+                            });
                         }
-                        return Ok(DecodedFrame {
-                            width: area.width,
-                            height: area.height,
-                            timestamp: sample.GetSampleTime().ok(),
-                            bytes: Vec::new(),
-                            gpu_frame: Some(gpu_frame),
-                            _pixel: PhantomData,
-                        });
+                        Err(err) if crate::d3d_video::is_gpu_pool_busy_error(err.code()) => {
+                            // Pool saturated during a high-refresh burst: fall back to CPU readback
+                            // for this frame instead of reporting hardware decode unsupported.
+                            fallback_reason = Some("gpu_pool_busy".to_string());
+                        }
+                        Err(err) if crate::d3d_video::is_device_lost_error(err.code()) => {
+                            return Err(err);
+                        }
+                        Err(err) => {
+                            fallback_reason = Some(format!("copy_gpu_frame_err hr=0x{:08x}", err.code().0 as u32));
+                        }
+                    }
+                } else if !self.zero_copy {
+                    fallback_reason = Some("zero_copy_disabled".to_string());
+                }
+                let readback_started = std::time::Instant::now();
+                let bytes = gpu.read_frame(&surface, area)?;
+                if let Some(reason) = fallback_reason {
+                    let readback_ms = readback_started.elapsed().as_secs_f32() * 1000.0;
+                    static LAST_LOG_MS: std::sync::atomic::AtomicU64 =
+                        std::sync::atomic::AtomicU64::new(0);
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    let prev = LAST_LOG_MS.load(std::sync::atomic::Ordering::Relaxed);
+                    if now_ms.saturating_sub(prev) >= 1000 {
+                        LAST_LOG_MS.store(now_ms, std::sync::atomic::Ordering::Relaxed);
+                        crate::playback::trace_playback_event(
+                            "decode.zero_copy_fallback",
+                            &format!("{reason} readbackMs={readback_ms:.2}"),
+                        );
                     }
                 }
-                let bytes = gpu.read_frame(&surface, area)?;
                 #[cfg(test)]
                 {
                     self.hardware_frame = true;
@@ -594,6 +725,10 @@ impl P010Decoder {
 
     pub fn uses_d3d11(&self) -> bool {
         self.0.uses_d3d11()
+    }
+
+    pub(crate) fn shared_device_epoch_mismatch(&self) -> bool {
+        self.0.shared_device_epoch_mismatch()
     }
 
     pub fn set_zero_copy(&mut self, enabled: bool) {
@@ -871,5 +1006,29 @@ mod tests {
         assert!(collect_exhausted_result(3).is_ok());
         let err = collect_exhausted_result(0).unwrap_err();
         assert_eq!(err.code(), E_UNEXPECTED);
+    }
+
+    #[test]
+    fn validate_output_stride_rejects_underflow_and_negative_dib_pitch() {
+        assert_eq!(validate_output_stride(1920, PixelFormat::Nv12, None), Some(1920));
+        assert_eq!(
+            validate_output_stride(1920, PixelFormat::Nv12, Some(2048)),
+            Some(2048)
+        );
+        assert_eq!(validate_output_stride(1920, PixelFormat::Nv12, Some(1024)), None);
+        // Negative INT32 stride cast to UINT32 (bottom-up DIB) exceeds max_stride.
+        assert_eq!(
+            validate_output_stride(1920, PixelFormat::Nv12, Some((-1920i32) as u32)),
+            None
+        );
+        // Packed 4:4:4 promotes planar pitch up to row_bytes while still rejecting negative/huge stride.
+        assert_eq!(
+            validate_output_stride(1920, PixelFormat::Ayuv, Some(1920)),
+            Some(1920 * 4)
+        );
+        assert_eq!(
+            validate_output_stride(1920, PixelFormat::Ayuv, Some((-7680i32) as u32)),
+            None
+        );
     }
 }

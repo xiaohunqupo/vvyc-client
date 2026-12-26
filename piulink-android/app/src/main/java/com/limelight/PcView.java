@@ -1164,7 +1164,7 @@ public class PcView extends ThemedActivity implements AdapterFragmentCallbacks {
                             ? e.getMessage()
                             : getResources().getString(R.string.unpair_fail);
                     clearLocalState = true;
-                    e.printStackTrace();
+                    LimeLog.warning("PcView unpair failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
                 }
 
                 final String toastMessage = clearLocalState
@@ -1520,6 +1520,7 @@ public class PcView extends ThemedActivity implements AdapterFragmentCallbacks {
         com.limelight.piulink.DesktopCover.remove(this, details.uuid);
         com.limelight.piulink.DeviceRemarks.remove(this, details.uuid);
         com.limelight.preferences.UnlockCredentialStore.clear(this, details.uuid);
+        com.limelight.preferences.HostStreamPreferences.clearHost(this, details.uuid);
         com.limelight.piulink.access.DeviceAccessFlow.forget(this, details.uuid);
         warmedDisplayRoutes.entrySet().removeIf(entry -> details.uuid.equalsIgnoreCase(entry.getKey()));
 
@@ -2026,6 +2027,7 @@ public class PcView extends ThemedActivity implements AdapterFragmentCallbacks {
                     }
                 });
             } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
             } catch (IOException | RuntimeException error) {
                 runOnUiThread(() -> {
                     if (sessionId != accessSessionId || approvalAuthThread != current || isFinishing() || isDestroyed()) return;
@@ -2083,6 +2085,7 @@ public class PcView extends ThemedActivity implements AdapterFragmentCallbacks {
                     }
                 });
             } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
             } catch (IOException | RuntimeException error) {
                 runOnUiThread(() -> {
                     if (sessionId != accessSessionId || passwordAuthThread != current || isFinishing() || isDestroyed()) return;

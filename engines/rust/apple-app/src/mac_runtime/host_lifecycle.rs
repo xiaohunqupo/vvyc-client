@@ -181,13 +181,15 @@ impl MacRuntime {
             .ready;
         self.stop_host();
 
-        // Clear Gatekeeper quarantine attribute on /Applications/PiuLink.app if present
+        // Clear Gatekeeper quarantine attribute on the active PiuLink.app bundle if present
         // to avoid App Translocation mismatch when the user re-opens or re-authorizes.
         let mut notes: Vec<String> = Vec::new();
-        let std_app = Path::new("/Applications/PiuLink.app");
-        if std_app.exists() {
+        let active_bundle = super::paths::resolved_app_bundle_path_for_launch_agent();
+        let app_bundle = Path::new(&active_bundle);
+        if app_bundle.exists() {
             match Command::new("/usr/bin/xattr")
-                .args(["-dr", "com.apple.quarantine", "/Applications/PiuLink.app"])
+                .args(["-dr", "com.apple.quarantine"])
+                .arg(app_bundle)
                 .output()
             {
                 Ok(out) if !out.status.success() => {
@@ -304,10 +306,44 @@ impl MacRuntime {
         file
     }
 
+    pub fn probe_readonly_snapshot(&mut self, state: &mut AppleAppState) {
+        let name = local_machine_name();
+        state.machine_name = name.clone();
+        state.host_summary.machine_name = name;
+        state.host_settings.installed = self.paths.host_bin.exists();
+        state.host_summary.available = self.paths.host_bin.exists();
+        state.host_summary.can_start = self.paths.host_bin.exists() && self.paths.capture_bin.exists();
+        state.host_settings.inbox_path = file_inbox_dir().display().to_string();
+
+        let port = read_host_port(&host_profile_dir());
+        state.host_settings.port = port;
+        state.host_settings.custom_port_enabled = port != 58989;
+        state.host_settings.custom_port = (port != 58989).then_some(port);
+        state.host_settings.audio_sink = read_host_audio_sink(&host_profile_dir());
+        state.host_settings.super_screen_isolate =
+            read_host_super_screen_isolate(&host_profile_dir());
+        state.host_settings.awdl_suppress_enabled = awdl_flag_path().exists();
+        state.host_settings.auto_start = self.has_auto_start();
+
+        self.probe_helpers(state);
+        load_hosts_json(state);
+        state.rendezvous_servers = load_rendezvous_servers();
+        state.custom_port = load_custom_port();
+    }
+
+    pub fn export_skill_zip(&self) -> Result<PathBuf, String> {
+        let out_dir = home_dir().join("Downloads");
+        fs::create_dir_all(&out_dir).map_err(|e| format!("创建 Skill 导出目录失败：{e}"))?;
+        let out_path = out_dir.join("piulink-diagnose-skill.zip");
+        fs::write(&out_path, crate::cli::build_portable_skill_zip())
+            .map_err(|e| format!("导出 AI 诊断 Skill 包失败：{e}"))?;
+        Ok(out_path)
+    }
+
     pub fn export_diagnostics_report(&self, state: &AppleAppState) -> Result<PathBuf, String> {
         let out_dir = home_dir().join("Downloads");
         fs::create_dir_all(&out_dir).map_err(|e| format!("创建诊断报告目录失败：{e}"))?;
-        let out_path = out_dir.join("PiuLink-Diagnostics-Skill.md");
+        let out_path = out_dir.join("PiuLink-Diagnostics-Report.md");
         let logs = self.read_recent_logs();
         let report = format!(
             "# PiuLink macOS 脱敏诊断摘要\n\n             - 机器名称：{}\n             - 安装路径：{}\n             - 路径异常 / App Translocation：{}\n             - 主机状态：{}\n             - 监听端口：{}\n             - 录屏权限：{}\n             - 辅助功能：{}\n             - 最近错误：{}\n\n             ## 最近日志\n\n```text\n{}\n```\n",
@@ -353,7 +389,9 @@ impl MacRuntime {
             };
         }
         if let Ok(out) = run_bounded_cmd(&self.paths.microphone_bin, &["--list"], Duration::from_secs(3)) {
-            state.live_stream.mic_available = true;
+            // macOS client microphone uplink is not implemented yet; keep live_stream.mic_available
+            // aligned with MacStreamBar.mm so MatteWorkspace does not enable an unsupported toggle.
+            state.live_stream.mic_available = false;
             state.host_settings.microphone_status = if out.trim().starts_with('[') {
                 "就绪".into()
             } else {
@@ -636,18 +674,42 @@ impl MacRuntime {
                 let _ = Command::new("/bin/launchctl")
                     .args(["bootout", dom, &plist_path.to_string_lossy()])
                     .output();
-                let _ = Command::new("/bin/launchctl")
+                let out = Command::new("/bin/launchctl")
                     .args(["bootstrap", dom, &plist_path.to_string_lossy()])
-                    .output();
+                    .output()
+                    .map_err(|e| format!("调用 launchctl 注册自启服务失败：{e}"))?;
+                if !out.status.success() {
+                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+                    let code = out.status.code().unwrap_or(-1);
+                    if code == 5 || stderr.contains("Input/output error") || stderr.contains("disabled") {
+                        return Err(format!(
+                            "系统拒绝启用开机自启（launchctl 退出码 {code}）。请在「系统设置 → 通用 → 登录项与扩展」中允许 PiuLink 后台运行后重试。"
+                        ));
+                    }
+                    return Err(if stderr.is_empty() {
+                        format!("启用开机自启失败（launchctl 退出码 {code}）。")
+                    } else {
+                        format!("启用开机自启失败：{stderr}")
+                    });
+                }
             }
         } else {
             if let Some(ref dom) = domain {
-                let _ = Command::new("/bin/launchctl")
+                let out = Command::new("/bin/launchctl")
                     .args(["bootout", dom, &plist_path.to_string_lossy()])
                     .output();
+                if let Ok(ref o) = out {
+                    if !o.status.success() {
+                        let stderr = String::from_utf8_lossy(&o.stderr).trim().to_owned();
+                        if !stderr.is_empty() && !stderr.contains("No such process") && !stderr.contains("Could not find service") {
+                            eprintln!("[piulink-mac] launchctl bootout warning: {stderr}");
+                        }
+                    }
+                }
             }
             if plist_path.exists() {
-                let _ = fs::remove_file(&plist_path);
+                fs::remove_file(&plist_path)
+                    .map_err(|e| format!("移除开机自启配置失败：{e}"))?;
             }
         }
         Ok(())

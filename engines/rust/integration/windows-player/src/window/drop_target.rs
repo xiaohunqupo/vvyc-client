@@ -20,8 +20,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc};
 use windows::Win32::Foundation::{E_FAIL, HWND, POINT, POINTL, S_OK};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Com::Marshal::{
@@ -77,6 +77,12 @@ pub(super) enum DropSignal {
         paths: Vec<String>,
         screen_x: i32,
         screen_y: i32,
+        /// Optional normalized drop point frozen at Drop time (before async virtual extraction).
+        frozen_norm: Option<(f32, f32)>,
+        /// Number of virtual items that failed to stage (0 for full success or CF_HDROP).
+        failed_items: usize,
+        /// Total virtual items attempted (0 for CF_HDROP).
+        total_items: usize,
     },
 }
 
@@ -150,6 +156,23 @@ pub(super) fn normalize_drop_point(
     let nx = ((pt_client.0 - video_rect.left) as f32 / width).clamp(0.0, 1.0);
     let ny = ((pt_client.1 - video_rect.top) as f32 / height).clamp(0.0, 1.0);
     (nx, ny)
+}
+
+/// Normalizes a client-area drop coordinate against `zoomed_rect` after clamping
+/// to the visible video bounds (`visible_rect`), so file drops land at the exact
+/// remote pixel even when viewport zoom crops the video.
+pub(super) fn normalize_drop_point_in_zoomed(
+    pt_client: (i32, i32),
+    visible_rect: windows_sys::Win32::Foundation::RECT,
+    zoomed_rect: windows_sys::Win32::Foundation::RECT,
+) -> (f32, f32) {
+    let max_x = visible_rect.right.max(visible_rect.left);
+    let max_y = visible_rect.bottom.max(visible_rect.top);
+    let clamped = (
+        pt_client.0.clamp(visible_rect.left, max_x),
+        pt_client.1.clamp(visible_rect.top, max_y),
+    );
+    normalize_drop_point(clamped, zoomed_rect)
 }
 
 /// Converts a screen-space coordinate into client-area coordinates for `hwnd`.
@@ -490,11 +513,51 @@ fn create_unique_staging_root() -> Option<PathBuf> {
     None
 }
 
-fn copy_istream_to_file(stream: &IStream, dest: &Path) -> std::io::Result<PathBuf> {
+fn copy_reader_chunks_to_file(
+    dest: &Path,
+    mut read_chunk: impl FnMut(&mut [u8]) -> Result<u32, windows_core::HRESULT>,
+) -> std::io::Result<PathBuf> {
     let (mut file, actual_path) = open_unique_new_file(dest)?;
     let mut buf = [0u8; 64 * 1024];
     let mut total: u64 = 0;
     loop {
+        let read = match read_chunk(&mut buf) {
+            Ok(read) => read,
+            Err(hr) => {
+                drop(file);
+                let _ = fs::remove_file(&actual_path);
+                return Err(std::io::Error::other(format!(
+                    "virtual file IStream::Read failed (hr=0x{:08x})",
+                    hr.0 as u32
+                )));
+            }
+        };
+        if read == 0 {
+            break;
+        }
+        let chunk_len = (read as usize).min(buf.len());
+        total = total.saturating_add(chunk_len as u64);
+        if total > MAX_VIRTUAL_FILE_BYTES {
+            drop(file);
+            let _ = fs::remove_file(&actual_path);
+            return Err(std::io::Error::other("virtual file exceeds 2 GiB limit"));
+        }
+        if let Err(err) = file.write_all(&buf[..chunk_len]) {
+            drop(file);
+            let _ = fs::remove_file(&actual_path);
+            return Err(err);
+        }
+    }
+    if let Err(err) = file.flush() {
+        drop(file);
+        let _ = fs::remove_file(&actual_path);
+        return Err(err);
+    }
+    Ok(actual_path)
+}
+
+fn copy_istream_to_file(stream: &IStream, dest: &Path) -> std::io::Result<PathBuf> {
+    copy_reader_chunks_to_file(dest, |buf| {
         let mut read = 0u32;
         let hr = unsafe {
             stream.Read(
@@ -503,23 +566,12 @@ fn copy_istream_to_file(stream: &IStream, dest: &Path) -> std::io::Result<PathBu
                 Some(&mut read),
             )
         };
-        if hr.is_err() || read == 0 {
-            break;
+        if hr.is_err() {
+            Err(hr)
+        } else {
+            Ok(read)
         }
-        total = total.saturating_add(read as u64);
-        if total > MAX_VIRTUAL_FILE_BYTES {
-            drop(file);
-            let _ = fs::remove_file(&actual_path);
-            return Err(std::io::Error::other("virtual file exceeds 2 GiB limit"));
-        }
-        if let Err(err) = file.write_all(&buf[..read as usize]) {
-            drop(file);
-            let _ = fs::remove_file(&actual_path);
-            return Err(err);
-        }
-    }
-    file.flush()?;
-    Ok(actual_path)
+    })
 }
 
 /// Deduplicates staged paths so if both a folder and its children were extracted into
@@ -540,32 +592,72 @@ fn collect_top_level_staged_paths(staging_root: &Path, staged_rel_paths: &[PathB
     out
 }
 
-fn extract_virtual_files_to_staging(data_obj: &IDataObject) -> Vec<String> {
+struct VirtualStagingResult {
+    staging_root: Option<PathBuf>,
+    paths: Vec<String>,
+    total_items: usize,
+    failed_items: usize,
+}
+
+impl VirtualStagingResult {
+    fn empty() -> Self {
+        Self {
+            staging_root: None,
+            paths: Vec::new(),
+            total_items: 0,
+            failed_items: 0,
+        }
+    }
+
+    fn cleanup(&self) {
+        if let Some(root) = &self.staging_root {
+            let _ = fs::remove_dir_all(root);
+        }
+    }
+}
+
+fn extract_virtual_files_to_staging(data_obj: &IDataObject) -> VirtualStagingResult {
     let Some(descriptors) = read_file_group_descriptors(data_obj) else {
-        return Vec::new();
+        return VirtualStagingResult::empty();
     };
+    let total_items = descriptors.len();
     let contents_cf = file_contents_format();
     if contents_cf == 0 {
-        return Vec::new();
+        return VirtualStagingResult {
+            staging_root: None,
+            paths: Vec::new(),
+            total_items,
+            failed_items: total_items,
+        };
     }
     let Some(staging_root) = create_unique_staging_root() else {
-        return Vec::new();
+        return VirtualStagingResult {
+            staging_root: None,
+            paths: Vec::new(),
+            total_items,
+            failed_items: total_items,
+        };
     };
 
     let mut staged_rel = Vec::new();
+    let mut failed_items = 0usize;
     for (index, desc) in descriptors.iter().enumerate() {
         let Some(rel_path) = sanitize_virtual_drop_relative_path(&desc.relative_path) else {
+            failed_items += 1;
             continue;
         };
         let dest = staging_root.join(&rel_path);
         if desc.is_directory {
             if fs::create_dir_all(&dest).is_ok() {
                 staged_rel.push(rel_path);
+            } else {
+                failed_items += 1;
             }
             continue;
         }
         if let Some(parent) = dest.parent() {
             if fs::create_dir_all(parent).is_err() {
+                failed_items += 1;
                 continue;
             }
         }
@@ -577,6 +669,7 @@ fn extract_virtual_files_to_staging(data_obj: &IDataObject) -> Vec<String> {
             tymed: (TYMED_ISTREAM.0 | TYMED_HGLOBAL.0) as u32,
         };
         let Ok(mut medium) = (unsafe { data_obj.GetData(&fmt) }) else {
+            failed_items += 1;
             continue;
         };
         let written_path = unsafe {
@@ -618,24 +711,71 @@ fn extract_virtual_files_to_staging(data_obj: &IDataObject) -> Vec<String> {
                 .map(Path::to_path_buf)
                 .unwrap_or(rel_path);
             staged_rel.push(actual_rel);
+        } else {
+            failed_items += 1;
         }
     }
 
     let paths = collect_top_level_staged_paths(&staging_root, &staged_rel);
     if paths.is_empty() {
         let _ = fs::remove_dir_all(&staging_root);
+        return VirtualStagingResult {
+            staging_root: None,
+            paths,
+            total_items,
+            failed_items: failed_items.max(total_items),
+        };
     }
-    paths
+    VirtualStagingResult {
+        staging_root: Some(staging_root),
+        paths,
+        total_items,
+        failed_items,
+    }
+}
+
+fn snapshot_normalized_drop_point(hwnd: HWND, screen_x: i32, screen_y: i32) -> Option<(f32, f32)> {
+    let raw_hwnd = hwnd.0 as windows_sys::Win32::Foundation::HWND;
+    let client_pt = screen_to_client(raw_hwnd, screen_x, screen_y);
+    let bounds = unsafe {
+        let ptr = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(
+            raw_hwnd,
+            windows_sys::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
+        ) as *const super::state::State;
+        if let Some(state) = ptr.as_ref() {
+            Some(state.video_bounds_pair(raw_hwnd).unwrap_or_else(|| {
+                let vp = state.viewport(raw_hwnd);
+                (vp, vp)
+            }))
+        } else {
+            let mut client_rect = windows_sys::Win32::Foundation::RECT::default();
+            if windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect(
+                raw_hwnd,
+                &mut client_rect,
+            ) == 0
+            {
+                None
+            } else {
+                Some((client_rect, client_rect))
+            }
+        }
+    }?;
+    Some(normalize_drop_point_in_zoomed(client_pt, bounds.0, bounds.1))
 }
 
 fn spawn_async_virtual_extraction(
     data_obj: &IDataObject,
     hwnd: HWND,
+    alive: Arc<AtomicBool>,
     notify_msg: u32,
     tx: mpsc::Sender<DropSignal>,
     screen_x: i32,
     screen_y: i32,
+    frozen_norm: Option<(f32, f32)>,
 ) -> bool {
+    if !alive.load(Ordering::Acquire) {
+        return false;
+    }
     let Ok(async_cap) = data_obj.cast::<IDataObjectAsyncCapability>() else {
         return false;
     };
@@ -665,28 +805,61 @@ fn spawn_async_virtual_extraction(
             let unmarshaled: WinResult<IDataObject> = unsafe { CoUnmarshalInterface(&stream) };
             drop(stream);
             if let Ok(obj) = unmarshaled {
-                let paths = extract_virtual_files_to_staging(&obj);
-                let (hr, effect) = if !paths.is_empty() {
-                    let _ = tx.send(DropSignal::Dropped {
-                        paths,
-                        screen_x,
-                        screen_y,
-                    });
-                    (S_OK, DROPEFFECT_COPY.0)
+                let staged = extract_virtual_files_to_staging(&obj);
+                if !alive.load(Ordering::Acquire) {
+                    staged.cleanup();
+                    if let Ok(cap) = obj.cast::<IDataObjectAsyncCapability>() {
+                        let _ = unsafe { cap.EndOperation(E_FAIL, None, DROPEFFECT_NONE.0) };
+                    }
+                    if com_ok {
+                        unsafe { CoUninitialize() };
+                    }
+                    return;
+                }
+                let (hr, effect) = if !staged.paths.is_empty() {
+                    let full_ok = staged.failed_items == 0;
+                    if tx
+                        .send(DropSignal::Dropped {
+                            paths: staged.paths.clone(),
+                            screen_x,
+                            screen_y,
+                            frozen_norm,
+                            failed_items: staged.failed_items,
+                            total_items: staged.total_items,
+                        })
+                        .is_err()
+                    {
+                        staged.cleanup();
+                        (E_FAIL, DROPEFFECT_NONE.0)
+                    } else if full_ok {
+                        (S_OK, DROPEFFECT_COPY.0)
+                    } else {
+                        // Partial staging failure: still deliver staged items to UI with warning,
+                        // but do not report unqualified success when source items failed.
+                        (S_OK, DROPEFFECT_COPY.0)
+                    }
                 } else {
+                    staged.cleanup();
                     let _ = tx.send(DropSignal::Leave);
                     (E_FAIL, DROPEFFECT_NONE.0)
                 };
                 if let Ok(cap) = obj.cast::<IDataObjectAsyncCapability>() {
                     let _ = unsafe { cap.EndOperation(hr, None, effect) };
                 }
-                unsafe {
-                    let _ = PostMessageW(
-                        Some(HWND(raw_hwnd as *mut std::ffi::c_void)),
-                        notify_msg,
-                        Default::default(),
-                        Default::default(),
-                    );
+                if alive.load(Ordering::Acquire) {
+                    let target_hwnd = raw_hwnd as *mut std::ffi::c_void;
+                    if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(target_hwnd) }
+                        != 0
+                    {
+                        unsafe {
+                            let _ = PostMessageW(
+                                Some(HWND(target_hwnd)),
+                                notify_msg,
+                                Default::default(),
+                                Default::default(),
+                            );
+                        }
+                    }
                 }
             }
             if com_ok {
@@ -706,10 +879,18 @@ fn spawn_async_virtual_extraction(
 #[implement(IDropTarget)]
 struct StreamWindowDropTarget {
     hwnd: HWND,
+    alive: Arc<AtomicBool>,
     notify_msg: u32,
     allow_virtual: bool,
+    accepted: Cell<bool>,
     hover_file_count: Cell<usize>,
     tx: mpsc::Sender<DropSignal>,
+}
+
+impl Drop for StreamWindowDropTarget {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::Release);
+    }
 }
 
 impl IDropTarget_Impl for StreamWindowDropTarget_Impl {
@@ -723,6 +904,7 @@ impl IDropTarget_Impl for StreamWindowDropTarget_Impl {
         let supported = pdataobj
             .as_ref()
             .is_some_and(|obj| has_hdrop_or_virtual_files(obj, self.allow_virtual));
+        self.accepted.set(supported);
         if !pdweffect.is_null() {
             unsafe {
                 *pdweffect = if supported {
@@ -763,6 +945,14 @@ impl IDropTarget_Impl for StreamWindowDropTarget_Impl {
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> WinResult<()> {
+        if !self.accepted.get() {
+            if !pdweffect.is_null() {
+                unsafe {
+                    *pdweffect = DROPEFFECT_NONE;
+                }
+            }
+            return Ok(());
+        }
         if !pdweffect.is_null() {
             unsafe {
                 *pdweffect = DROPEFFECT_COPY;
@@ -785,6 +975,7 @@ impl IDropTarget_Impl for StreamWindowDropTarget_Impl {
     }
 
     fn DragLeave(&self) -> WinResult<()> {
+        self.accepted.set(false);
         self.hover_file_count.set(0);
         let _ = self.tx.send(DropSignal::Leave);
         unsafe {
@@ -805,6 +996,7 @@ impl IDropTarget_Impl for StreamWindowDropTarget_Impl {
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> WinResult<()> {
+        self.accepted.set(false);
         self.hover_file_count.set(0);
         if let Some(obj) = pdataobj.as_ref() {
             let paths = extract_hdrop_paths(obj);
@@ -818,6 +1010,9 @@ impl IDropTarget_Impl for StreamWindowDropTarget_Impl {
                     paths,
                     screen_x: pt.x,
                     screen_y: pt.y,
+                    frozen_norm: None,
+                    failed_items: 0,
+                    total_items: 0,
                 });
                 unsafe {
                     let _ = PostMessageW(
@@ -831,6 +1026,7 @@ impl IDropTarget_Impl for StreamWindowDropTarget_Impl {
             }
 
             if self.allow_virtual && has_virtual_file_descriptor(obj) {
+                let frozen_norm = snapshot_normalized_drop_point(self.hwnd, pt.x, pt.y);
                 // Clear hover HUD immediately while extraction runs in background or sync.
                 let _ = self.tx.send(DropSignal::Leave);
                 unsafe {
@@ -844,10 +1040,12 @@ impl IDropTarget_Impl for StreamWindowDropTarget_Impl {
                 if spawn_async_virtual_extraction(
                     obj,
                     self.hwnd,
+                    Arc::clone(&self.alive),
                     self.notify_msg,
                     self.tx.clone(),
                     pt.x,
                     pt.y,
+                    frozen_norm,
                 ) {
                     if !pdweffect.is_null() {
                         unsafe {
@@ -859,17 +1057,26 @@ impl IDropTarget_Impl for StreamWindowDropTarget_Impl {
 
                 // Fallback when source does not implement IDataObjectAsyncCapability.
                 let staged = extract_virtual_files_to_staging(obj);
-                if !staged.is_empty() {
+                if !staged.paths.is_empty() {
                     if !pdweffect.is_null() {
                         unsafe {
                             *pdweffect = DROPEFFECT_COPY;
                         }
                     }
-                    let _ = self.tx.send(DropSignal::Dropped {
-                        paths: staged,
-                        screen_x: pt.x,
-                        screen_y: pt.y,
-                    });
+                    if self
+                        .tx
+                        .send(DropSignal::Dropped {
+                            paths: staged.paths.clone(),
+                            screen_x: pt.x,
+                            screen_y: pt.y,
+                            frozen_norm,
+                            failed_items: staged.failed_items,
+                            total_items: staged.total_items,
+                        })
+                        .is_err()
+                    {
+                        staged.cleanup();
+                    }
                     unsafe {
                         let _ = PostMessageW(
                             Some(self.hwnd),
@@ -879,6 +1086,8 @@ impl IDropTarget_Impl for StreamWindowDropTarget_Impl {
                         );
                     }
                     return Ok(());
+                } else {
+                    staged.cleanup();
                 }
             }
         }
@@ -910,8 +1119,10 @@ pub(super) fn register_drop_target(
     let (tx, rx) = mpsc::channel();
     let target: IDropTarget = StreamWindowDropTarget {
         hwnd: HWND(hwnd),
+        alive: Arc::new(AtomicBool::new(true)),
         notify_msg,
         allow_virtual,
+        accepted: Cell::new(false),
         hover_file_count: Cell::new(0),
         tx,
     }
@@ -966,6 +1177,53 @@ mod tests {
         let (nx, ny) = normalize_drop_point((600, 270), video_rect);
         assert!((nx - 0.25).abs() < 1e-4);
         assert!((ny - 0.25).abs() < 1e-4);
+    }
+
+    #[test]
+    fn normalize_drop_point_in_zoomed_maps_exact_remote_pixel_and_clamps_to_visible() {
+        let viewport = RECT {
+            left: 0,
+            top: 40,
+            right: 1920,
+            bottom: 1120,
+        };
+        // At 200% zoom, 1920x1080 video expands to 3840x2160 centered in viewport.
+        let zoomed = super::super::layout::zoomed_video_rect(viewport, 1920, 1080, 200);
+        let visible = super::super::layout::visible_video_rect(viewport, zoomed);
+        assert_eq!(visible.left, 0);
+        assert_eq!(visible.top, 40);
+        assert_eq!(visible.right, 1920);
+        assert_eq!(visible.bottom, 1120);
+        assert_eq!(zoomed.right - zoomed.left, 3840);
+        assert_eq!(zoomed.bottom - zoomed.top, 2160);
+
+        // Center of visible viewport still maps to remote center (0.5, 0.5).
+        let (cx, cy) = normalize_drop_point_in_zoomed((960, 580), visible, zoomed);
+        assert!((cx - 0.5).abs() < 1e-4);
+        assert!((cy - 0.5).abs() < 1e-4);
+
+        // Top-left of visible viewport at 200% zoom maps to (0.25, 0.25), NOT (0.0, 0.0).
+        let (tlx, tly) = normalize_drop_point_in_zoomed((0, 40), visible, zoomed);
+        assert!((tlx - 0.25).abs() < 1e-4);
+        assert!((tly - 0.25).abs() < 1e-4);
+
+        // Bottom-right of visible viewport at 200% zoom maps to (0.75, 0.75).
+        let (brx, bry) = normalize_drop_point_in_zoomed((1920, 1120), visible, zoomed);
+        assert!((brx - 0.75).abs() < 1e-4);
+        assert!((bry - 0.75).abs() < 1e-4);
+
+        // Dropping above the visible video (e.g. on the title bar at y = 10) clamps to
+        // the visible top edge (0.25) rather than into the cropped off-screen region.
+        let (clx, cly) = normalize_drop_point_in_zoomed((960, 10), visible, zoomed);
+        assert!((clx - 0.5).abs() < 1e-4);
+        assert!((cly - 0.25).abs() < 1e-4);
+
+        // At 150% zoom, top-left of visible viewport maps to (1/6, 1/6).
+        let zoomed_150 = super::super::layout::zoomed_video_rect(viewport, 1920, 1080, 150);
+        let visible_150 = super::super::layout::visible_video_rect(viewport, zoomed_150);
+        let (z150_x, z150_y) = normalize_drop_point_in_zoomed((0, 40), visible_150, zoomed_150);
+        assert!((z150_x - (1.0 / 6.0)).abs() < 1e-3);
+        assert!((z150_y - (1.0 / 6.0)).abs() < 1e-3);
     }
 
     #[test]
@@ -1034,5 +1292,46 @@ mod tests {
                 "C:\\Temp\\stage-1\\solo.png".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn virtual_stream_read_error_aborts_and_removes_partial_staging_file() {
+        let stage = create_unique_staging_root().expect("staging root");
+        let dest = stage.join("broken.bin");
+        let mut step = 0usize;
+        let err = copy_reader_chunks_to_file(&dest, |buf| {
+            step += 1;
+            if step == 1 {
+                buf[..1024].fill(0xAB);
+                Ok(1024)
+            } else {
+                Err(E_FAIL)
+            }
+        })
+        .expect_err("mid-stream E_FAIL must abort");
+        assert!(err.to_string().contains("IStream::Read failed"));
+        assert!(!dest.exists(), "partial file must be cleaned up on read error");
+        assert_eq!(fs::read_dir(&stage).unwrap().count(), 0);
+
+        // Verify healthy multi-chunk read writes complete payload.
+        let ok_dest = stage.join("healthy.bin");
+        let mut ok_step = 0usize;
+        let written = copy_reader_chunks_to_file(&ok_dest, |buf| {
+            ok_step += 1;
+            match ok_step {
+                1 => {
+                    buf[..4].copy_from_slice(b"PiuL");
+                    Ok(4)
+                }
+                2 => {
+                    buf[..3].copy_from_slice(b"ink");
+                    Ok(3)
+                }
+                _ => Ok(0),
+            }
+        })
+        .expect("healthy stream");
+        assert_eq!(fs::read(&written).unwrap(), b"PiuLink");
+        let _ = fs::remove_dir_all(&stage);
     }
 }

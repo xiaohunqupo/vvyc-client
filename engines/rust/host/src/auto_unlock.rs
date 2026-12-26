@@ -116,7 +116,7 @@ fn resolve_auto_unlock_enabled(env_value: Option<&str>, prefs_json: Option<&str>
     if let Some(enabled) = prefs_json.and_then(parse_prefs_auto_unlock_enabled) {
         return enabled;
     }
-    true
+    false
 }
 
 fn host_prefs_path() -> Option<PathBuf> {
@@ -184,7 +184,44 @@ pub(crate) fn trigger(credential: Zeroizing<String>) -> Outcome {
     Outcome::Started
 }
 
+fn send_with_transient_retry(
+    mut op: impl FnMut() -> Result<(), anyhow::Error>,
+    label: &str,
+) -> bool {
+    const BACKOFF_MS: [u64; 3] = [30, 80, 180];
+    for (idx, delay) in BACKOFF_MS.iter().enumerate() {
+        match op() {
+            Ok(()) => return true,
+            Err(err) => {
+                if idx + 1 == BACKOFF_MS.len() {
+                    eprintln!("Auto-unlock transient {label} failed after retries: {err}");
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(*delay));
+            }
+        }
+    }
+    false
+}
+
+fn clear_caps_lock_if_needed(
+    caps_cleared: &mut bool,
+    is_caps_on: impl FnOnce() -> bool,
+    mut toggle_caps: impl FnMut() -> bool,
+) -> bool {
+    if *caps_cleared || !is_caps_on() {
+        return true;
+    }
+    if toggle_caps() {
+        *caps_cleared = true;
+        true
+    } else {
+        false
+    }
+}
+
 fn run_sequence(credential: Zeroizing<String>) {
+    let mut caps_cleared = false;
     for attempt in 0..2 {
         if !can_auto_unlock() {
             return;
@@ -197,9 +234,11 @@ fn run_sequence(credential: Zeroizing<String>) {
         if !can_auto_unlock() {
             return;
         }
-        if let Err(err) = crate::input::send_desktop_vk(0x20) {
-            eprintln!("Auto-unlock curtain dismiss could not be delivered: {err}");
-            return;
+        if !send_with_transient_retry(
+            || crate::input::send_desktop_vk(0x20),
+            "curtain dismiss",
+        ) {
+            continue;
         }
         thread::sleep(Duration::from_millis(750));
         if !can_auto_unlock() {
@@ -209,27 +248,50 @@ fn run_sequence(credential: Zeroizing<String>) {
         // followed by brief Backspace taps in case the prompt ignored Ctrl+A.
         let _ = crate::input::send_secure_ctrl_a();
         thread::sleep(Duration::from_millis(30));
+        let mut bs_ok = true;
         for _ in 0..8 {
-            if crate::input::send_secure_vk(0x08).is_err() {
-                return;
+            if !send_with_transient_retry(|| crate::input::send_secure_vk(0x08), "backspace") {
+                bs_ok = false;
+                break;
             }
             thread::sleep(Duration::from_millis(15));
+        }
+        if !bs_ok {
+            continue;
         }
         thread::sleep(Duration::from_millis(100));
         if !can_auto_unlock() {
             return;
         }
-        if let Err(err) = crate::input::send_secure_text(&credential) {
-            eprintln!("Auto-unlock credential input rejected: {err}");
-            return;
+        if !clear_caps_lock_if_needed(
+            &mut caps_cleared,
+            crate::input::is_caps_lock_on,
+            || {
+                let ok = send_with_transient_retry(
+                    || crate::input::send_secure_vk(crate::input::VK_CAPITAL_CODE),
+                    "disable caps lock",
+                );
+                if ok {
+                    thread::sleep(Duration::from_millis(30));
+                }
+                ok
+            },
+        ) {
+            continue;
+        }
+        if !send_with_transient_retry(
+            || crate::input::send_secure_text(&credential),
+            "credential input",
+        ) {
+            continue;
         }
         thread::sleep(Duration::from_millis(180));
         if !can_auto_unlock() {
             eprintln!("Auto-unlock: session unlocked after credential entry");
             return;
         }
-        if crate::input::send_secure_vk(0x0D).is_err() {
-            return;
+        if !send_with_transient_retry(|| crate::input::send_secure_vk(0x0D), "submit enter") {
+            continue;
         }
         for _ in 0..12 {
             thread::sleep(Duration::from_millis(200));
@@ -291,9 +353,10 @@ mod tests {
         assert_eq!(parse_prefs_auto_unlock_enabled(r#"{"sessionGuardian":false}"#), None);
         assert_eq!(parse_prefs_auto_unlock_enabled("not json"), None);
 
-        // Default is enabled when neither env nor preference key is present.
-        assert!(resolve_auto_unlock_enabled(None, None));
-        assert!(resolve_auto_unlock_enabled(None, Some(r#"{"sessionGuardian":false}"#)));
+        // Safe default is disabled when neither env nor preference key is present.
+        assert!(!resolve_auto_unlock_enabled(None, None));
+        assert!(!resolve_auto_unlock_enabled(None, Some(r#"{"sessionGuardian":false}"#)));
+        assert!(resolve_auto_unlock_enabled(None, Some(r#"{"autoUnlockEnabled":true}"#)));
         // Preferences disable when env is unset or unrecognized.
         assert!(!resolve_auto_unlock_enabled(None, Some(r#"{"autoUnlockEnabled":false}"#)));
         assert!(!resolve_auto_unlock_enabled(None, Some(r#"{"autoUnlockAgent":false}"#)));
@@ -315,5 +378,42 @@ mod tests {
         }
         assert!(!can);
         assert_eq!(outcome, Outcome::Unavailable);
+    }
+
+    #[test]
+    fn clear_caps_lock_if_needed_toggles_once_when_active() {
+        let mut cleared = false;
+        let mut toggles = 0usize;
+
+        // Caps Lock OFF: no toggle.
+        assert!(clear_caps_lock_if_needed(&mut cleared, || false, || {
+            toggles += 1;
+            true
+        }));
+        assert!(!cleared);
+        assert_eq!(toggles, 0);
+
+        // Caps Lock ON, toggle fails: remains uncleared so retry can try again.
+        assert!(!clear_caps_lock_if_needed(&mut cleared, || true, || {
+            toggles += 1;
+            false
+        }));
+        assert!(!cleared);
+        assert_eq!(toggles, 1);
+
+        // Caps Lock ON, toggle succeeds: marks cleared.
+        assert!(clear_caps_lock_if_needed(&mut cleared, || true, || {
+            toggles += 1;
+            true
+        }));
+        assert!(cleared);
+        assert_eq!(toggles, 2);
+
+        // Subsequent retry does not double-toggle even if GetKeyState lags.
+        assert!(clear_caps_lock_if_needed(&mut cleared, || true, || {
+            toggles += 1;
+            true
+        }));
+        assert_eq!(toggles, 2);
     }
 }

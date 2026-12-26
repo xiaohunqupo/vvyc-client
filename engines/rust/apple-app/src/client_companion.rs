@@ -47,10 +47,26 @@ impl LiveStreamIpc {
         on_telemetry: impl Fn(String) + Send + 'static,
     ) -> Option<Self> {
         let dir = std::env::temp_dir().join(format!("pl-ipc-{}", &Uuid::new_v4().simple().to_string()[..12]));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&dir)
+                .ok()?;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+        #[cfg(not(unix))]
         std::fs::create_dir_all(&dir).ok()?;
         let sock_path = dir.join("s.sock");
         let _ = std::fs::remove_file(&sock_path);
         let listener = UnixListener::bind(&sock_path).ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600));
+        }
         let _ = listener.set_nonblocking(true);
 
         let stop = Arc::new(AtomicBool::new(false));
@@ -116,6 +132,44 @@ impl LiveStreamIpc {
         &self.socket_path
     }
 
+    pub fn command_sender(&self) -> LiveStreamIpcSender {
+        LiveStreamIpcSender {
+            stop: Arc::clone(&self.stop),
+            writer: Arc::clone(&self.writer),
+        }
+    }
+
+    pub fn send_command(&self, payload: &Value) -> Result<(), String> {
+        self.command_sender().send_command(payload)
+    }
+
+    pub fn stop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Ok(mut w) = self.writer.lock() {
+            *w = None;
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct LiveStreamIpcSender {
+    stop: Arc<AtomicBool>,
+    writer: Arc<Mutex<Option<UnixStream>>>,
+}
+
+impl LiveStreamIpcSender {
+    pub fn is_connected(&self) -> bool {
+        !self.stop.load(Ordering::Relaxed)
+            && self.writer.lock().map(|g| g.is_some()).unwrap_or(false)
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
     pub fn send_command(&self, payload: &Value) -> Result<(), String> {
         let mut guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         let Some(ref mut stream) = *guard else {
@@ -128,16 +182,6 @@ impl LiveStreamIpc {
             .write_all(&bytes)
             .and_then(|_| stream.flush())
             .map_err(|e| format!("发送 IPC 指令失败：{e}"))
-    }
-
-    pub fn stop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Ok(mut w) = self.writer.lock() {
-            *w = None;
-        }
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
     }
 }
 
@@ -227,10 +271,60 @@ pub fn read_companion_fingerprint_tcp(host: &str, port: u16) -> Result<String, S
     }
 }
 
+pub fn build_stream_list_args_and_env(
+    target: &str,
+    host_pin: Option<&str>,
+    host_id: Option<&str>,
+) -> (Vec<String>, Vec<(&'static str, String)>) {
+    let mut args = vec!["list".to_owned(), target.to_owned()];
+    let mut envs = vec![("PIULINK_QT_HEADLESS", "1".to_owned())];
+    if let Some(pin) = host_pin
+        .map(str::trim)
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        let upper = pin.to_ascii_uppercase();
+        args.push("--host-pin".to_owned());
+        args.push(upper.clone());
+        envs.push(("PIULINK_HOST_PIN", upper));
+    }
+    if let Some(id) = host_id.map(str::trim).filter(|s| !s.is_empty()) {
+        envs.push(("PIULINK_HOST_ID", id.to_owned()));
+    }
+    (args, envs)
+}
+
 pub fn fetch_applist_via_stream(stream_bin: &Path, target: &str) -> Result<Vec<String>, String> {
-    let out = Command::new(stream_bin)
-        .args(["list", target])
-        .env("PIULINK_QT_HEADLESS", "1")
+    fetch_applist_via_stream_pinned(stream_bin, target, None, None)
+}
+
+pub fn fetch_applist_via_stream_pinned(
+    stream_bin: &Path,
+    target: &str,
+    host_pin: Option<&str>,
+    host_id: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let active = if host_pin.is_none() || host_id.is_none() {
+        active_p2p_host_pin(target)
+    } else {
+        None
+    };
+    let effective_pin = host_pin
+        .map(ToOwned::to_owned)
+        .or_else(|| active.as_ref().map(|(pin, _)| pin.clone()));
+    let effective_id = host_id
+        .map(ToOwned::to_owned)
+        .or_else(|| active.as_ref().map(|(_, id)| id.clone()));
+    let (args, envs) = build_stream_list_args_and_env(
+        target,
+        effective_pin.as_deref(),
+        effective_id.as_deref(),
+    );
+    let mut cmd = Command::new(stream_bin);
+    cmd.args(&args);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let out = cmd
         .output()
         .map_err(|e| format!("读取应用列表失败：{e}"))?;
     if !out.status.success() {
@@ -1017,6 +1111,8 @@ pub fn spawn_p2p_client_tunnel(
 
 struct ActiveClientTunnel {
     invite_key: String,
+    host_id: String,
+    host_pin: String,
     listen_host: String,
     target_endpoint: String,
     child: Child,
@@ -1058,6 +1154,24 @@ struct ClientInviteState {
 fn client_invite_state() -> &'static Mutex<ClientInviteState> {
     static STATE: OnceLock<Mutex<ClientInviteState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new(ClientInviteState::default()))
+}
+
+pub fn active_p2p_host_pin(target_or_host: &str) -> Option<(String, String)> {
+    let candidate = target_or_host.trim();
+    let candidate_host = candidate
+        .split_once(':')
+        .map(|(h, _)| h)
+        .unwrap_or(candidate)
+        .trim_matches(['[', ']']);
+    let mut guard = client_invite_state().lock().ok()?;
+    let active = guard.active_tunnel.as_mut()?;
+    if (active.target_endpoint.eq_ignore_ascii_case(candidate)
+        || active.listen_host.eq_ignore_ascii_case(candidate_host))
+        && !active.host_pin.is_empty()
+    {
+        return Some((active.host_pin.clone(), active.host_id.clone()));
+    }
+    None
 }
 
 pub fn stop_active_p2p_client_tunnel() {
@@ -1219,13 +1333,38 @@ fn ensure_client_rsa_identity(stream_bin: Option<&Path>) -> Result<(String, Path
         }
     }
     if !cert_path.is_file() || !key_path.is_file() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&dir)
+                .map_err(|e| format!("创建客户端身份目录失败：{e}"))?;
+            let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+        }
+        #[cfg(not(unix))]
         fs::create_dir_all(&dir)
             .map_err(|e| format!("创建客户端身份目录失败：{e}"))?;
         let generated = piulink_client_core::generate_client_identity(None, None)?;
         fs::write(&cert_path, &generated.cert_pem)
             .map_err(|e| format!("写入客户端证书失败：{e}"))?;
-        fs::write(&key_path, generated.pkcs8_pem.as_slice())
+        let mut key_opts = fs::OpenOptions::new();
+        key_opts.create(true).write(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            key_opts.mode(0o600);
+        }
+        let mut key_file = key_opts
+            .open(&key_path)
+            .map_err(|e| format!("创建客户端私钥文件失败：{e}"))?;
+        key_file
+            .write_all(generated.pkcs8_pem.as_slice())
             .map_err(|e| format!("写入客户端私钥失败：{e}"))?;
+        key_file
+            .sync_all()
+            .map_err(|e| format!("落盘客户端私钥失败：{e}"))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1259,7 +1398,7 @@ fn validate_host_cert_and_extract_pubkey(
     temp_dir: &Path,
     cert_b64: &str,
     expected_host_key: Option<&str>,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, String), String> {
     let cert_der = b64_decode_bytes(cert_b64.trim())
         .filter(|d| !d.is_empty() && d.len() <= 8192)
         .ok_or_else(|| "邀请服务返回的主机证书无效。".to_owned())?;
@@ -1284,21 +1423,22 @@ fn validate_host_cert_and_extract_pubkey(
         return Err("邀请服务返回的主机证书无法解析。".into());
     }
 
+    let spki_der = Command::new("/usr/bin/openssl")
+        .args(["pkey", "-pubin", "-in"])
+        .arg(&pub_pem_path)
+        .args(["-outform", "DER"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| o.stdout)
+        .ok_or_else(|| "提取主机公钥信息失败。".to_owned())?;
+    let spki_fp = openssl_sha256_upper(&spki_der)
+        .ok_or_else(|| "计算主机公钥指纹失败。".to_owned())?;
+
     if let Some(expected) = expected_host_key.filter(|s| !s.is_empty()) {
         let expected_upper = expected.to_ascii_uppercase();
-        let spki_der = Command::new("/usr/bin/openssl")
-            .args(["pkey", "-pubin", "-in"])
-            .arg(&pub_pem_path)
-            .args(["-outform", "DER"])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| o.stdout)
-            .ok_or_else(|| "提取主机公钥信息失败。".to_owned())?;
-        let spki_fp = openssl_sha256_upper(&spki_der)
-            .ok_or_else(|| "计算主机公钥指纹失败。".to_owned())?;
         let cert_fp = openssl_sha256_upper(&cert_der).unwrap_or_default();
         if !constant_time_eq_ascii(&spki_fp, &expected_upper)
             && !constant_time_eq_ascii(&cert_fp, &expected_upper)
@@ -1306,7 +1446,7 @@ fn validate_host_cert_and_extract_pubkey(
             return Err("邀请服务返回的主机证书与邀请链接中的主机标识不符。".into());
         }
     }
-    Ok(pub_pem_path)
+    Ok((pub_pem_path, spki_fp))
 }
 
 fn rsa_oaep_wrap_secret(pub_pem_path: &Path, secret: &[u8; 32]) -> Result<String, String> {
@@ -1579,7 +1719,7 @@ pub fn redeem_invite_endpoint(
     }
     let _tmp_guard = TempDirGuard(tmp_dir.clone());
 
-    let host_pub_pem = validate_host_cert_and_extract_pubkey(
+    let (host_pub_pem, tunnel_host_pin) = validate_host_cert_and_extract_pubkey(
         &tmp_dir,
         &identity_winner.cert_b64,
         invite.host_key.as_deref(),
@@ -1725,6 +1865,8 @@ pub fn redeem_invite_endpoint(
     guard.recent_failure = None;
     guard.active_tunnel = Some(ActiveClientTunnel {
         invite_key,
+        host_id: invite.host_id,
+        host_pin: tunnel_host_pin,
         listen_host: spawned.listen_host,
         target_endpoint: target_endpoint.clone(),
         child: spawned.child,
@@ -1950,6 +2092,378 @@ pub fn call_companion_session_display(
         Some(&action_payload),
         6,
     )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionDisplayTabItem {
+    pub index: u32,
+    pub id: String,
+    pub title: String,
+    pub is_primary: bool,
+    pub current: bool,
+}
+
+fn is_generic_companion_display_name(s: &str, one_based: usize) -> bool {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with(r"\\.\display")
+        || (lower.starts_with("display")
+            && lower[7..].trim().chars().all(|c| c.is_ascii_digit()))
+    {
+        return true;
+    }
+    matches!(
+        lower.as_str(),
+        "display"
+            | "monitor"
+            | "screen"
+            | "default"
+            | "generic pnp monitor"
+            | "通用即插即用监视器"
+            | "显示器"
+            | "屏幕"
+    ) || lower == format!("screen {one_based}")
+        || lower == format!("monitor {one_based}")
+        || lower == format!("display {one_based}")
+        || trimmed == format!("屏幕 {one_based}")
+        || trimmed == format!("显示器 {one_based}")
+}
+
+pub fn format_companion_display_tab_title(
+    index: usize,
+    raw_name: &str,
+    width: u32,
+    height: u32,
+    is_virtual: bool,
+) -> String {
+    let num = index + 1;
+    let cleaned = raw_name
+        .trim()
+        .trim_start_matches(r"\\.\")
+        .split(" · ")
+        .next()
+        .unwrap_or("")
+        .trim();
+    if is_virtual {
+        return format!("屏幕 {num} · 虚拟");
+    }
+    if !is_generic_companion_display_name(cleaned, num) {
+        let mut short: String = cleaned.chars().take(18).collect();
+        if cleaned.chars().count() > 18 {
+            short.push('…');
+        }
+        let prefix_num = format!("{num} · ");
+        if short.starts_with(&prefix_num) {
+            return short;
+        }
+        return format!("{num} · {short}");
+    }
+    if width > 0 && height > 0 {
+        format!("屏幕 {num} · {width}×{height}")
+    } else {
+        format!("屏幕 {num}")
+    }
+}
+
+pub fn build_companion_display_tabs_from_json(
+    inventory: &Value,
+    session_resp: Option<&Value>,
+    override_active_id: Option<&str>,
+    fallback_preferred_id: Option<&str>,
+) -> Vec<CompanionDisplayTabItem> {
+    struct RawTabEntry {
+        orig_pos: usize,
+        capture_index: Option<u32>,
+        device_id: String,
+        session_key: String,
+        name: String,
+        width: u32,
+        height: u32,
+        is_primary: bool,
+        is_virtual: bool,
+        is_selected: bool,
+    }
+
+    let inv_root = inventory.get("inventory").unwrap_or(inventory);
+    let inv_items = inv_root
+        .get("displays")
+        .or_else(|| inv_root.get("outputs"))
+        .and_then(Value::as_array)
+        .or_else(|| inv_root.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let bool_any = |item: &Value, keys: &[&str], default_val: bool| -> bool {
+        for k in keys {
+            if let Some(b) = item.get(*k).and_then(Value::as_bool) {
+                return b;
+            }
+        }
+        default_val
+    };
+    let str_any = |item: &Value, keys: &[&str]| -> String {
+        for k in keys {
+            if let Some(v) = item.get(*k) {
+                if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    return s.to_owned();
+                }
+                if let Some(n) = v.as_u64() {
+                    return n.to_string();
+                }
+            }
+        }
+        String::new()
+    };
+
+    let mut entries: Vec<RawTabEntry> = Vec::new();
+    for (pos, item) in inv_items.iter().enumerate() {
+        let active = bool_any(item, &["active"], true) && bool_any(item, &["captureAllowed"], true);
+        if !active {
+            continue;
+        }
+        let device_id = str_any(item, &["deviceId", "id", "key"]);
+        let session_key = str_any(item, &["sessionOutputKey", "key"]);
+        if device_id.is_empty() && session_key.is_empty() {
+            continue;
+        }
+        let capture_index = item
+            .get("captureIndex")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok());
+        let name = str_any(item, &["name", "friendlyName", "windowsName"]);
+        let width = item.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let height = item.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
+        entries.push(RawTabEntry {
+            orig_pos: pos,
+            capture_index,
+            device_id,
+            session_key,
+            name,
+            width,
+            height,
+            is_primary: bool_any(item, &["isPrimary", "primary", "main"], false),
+            is_virtual: bool_any(item, &["isVirtual", "virtual"], false),
+            is_selected: bool_any(item, &["isSelected", "selected", "capture"], false),
+        });
+    }
+
+    if let Some(sess_outputs) = session_resp
+        .and_then(|v| v.get("outputs"))
+        .and_then(Value::as_array)
+    {
+        let any_sess_captured = sess_outputs
+            .iter()
+            .any(|o| bool_any(o, &["capture"], false) && bool_any(o, &["active"], true));
+        if any_sess_captured {
+            for e in &mut entries {
+                e.is_selected = false;
+            }
+        }
+        for (pos, out) in sess_outputs.iter().enumerate() {
+            let active =
+                bool_any(out, &["active"], true) && bool_any(out, &["captureAllowed"], true);
+            if !active {
+                continue;
+            }
+            let out_key = str_any(out, &["key", "id", "deviceId"]);
+            if out_key.is_empty() {
+                continue;
+            }
+            let out_capture = bool_any(out, &["capture"], false);
+            if let Some(existing) = entries.iter_mut().find(|e| {
+                (!e.session_key.is_empty() && e.session_key.eq_ignore_ascii_case(&out_key))
+                    || (!e.device_id.is_empty() && e.device_id.eq_ignore_ascii_case(&out_key))
+            }) {
+                if existing.session_key.is_empty() {
+                    existing.session_key = out_key;
+                }
+                if out_capture {
+                    existing.is_selected = true;
+                }
+                if existing.name.is_empty() {
+                    existing.name = str_any(out, &["name"]);
+                }
+            } else {
+                let next_pos = entries.len() + pos;
+                entries.push(RawTabEntry {
+                    orig_pos: next_pos,
+                    capture_index: None,
+                    device_id: out_key.clone(),
+                    session_key: out_key,
+                    name: str_any(out, &["name"]),
+                    width: 0,
+                    height: 0,
+                    is_primary: bool_any(out, &["isPrimary", "primary", "main"], false),
+                    is_virtual: bool_any(out, &["isVirtual", "virtual"], false),
+                    is_selected: out_capture,
+                });
+            }
+        }
+    }
+
+    entries.sort_by_key(|e| (e.capture_index.unwrap_or(u32::MAX), e.orig_pos));
+    if entries.is_empty() {
+        return Vec::new();
+    }
+
+    let matches_id = |e: &RawTabEntry, target: &str| -> bool {
+        let t = target.trim();
+        !t.is_empty()
+            && ((!e.device_id.is_empty() && e.device_id.eq_ignore_ascii_case(t))
+                || (!e.session_key.is_empty() && e.session_key.eq_ignore_ascii_case(t)))
+    };
+
+    let active_idx = override_active_id
+        .and_then(|id| entries.iter().position(|e| matches_id(e, id)))
+        .or_else(|| entries.iter().position(|e| e.is_selected))
+        .or_else(|| {
+            fallback_preferred_id.and_then(|id| entries.iter().position(|e| matches_id(e, id)))
+        })
+        .or_else(|| entries.iter().position(|e| e.is_primary && !e.is_virtual))
+        .or_else(|| entries.iter().position(|e| !e.is_virtual))
+        .unwrap_or(0);
+
+    entries
+        .into_iter()
+        .enumerate()
+        .map(|(idx, e)| {
+            let id = if !e.device_id.is_empty() {
+                e.device_id
+            } else {
+                e.session_key
+            };
+            let title = format_companion_display_tab_title(
+                idx,
+                &e.name,
+                e.width,
+                e.height,
+                e.is_virtual,
+            );
+            CompanionDisplayTabItem {
+                index: idx as u32,
+                id,
+                title,
+                is_primary: e.is_primary,
+                current: idx == active_idx,
+            }
+        })
+        .collect()
+}
+
+pub fn query_companion_display_tabs(
+    host: &str,
+    companion_port: u16,
+    session_id: Option<&str>,
+    preferred_display_id: Option<&str>,
+) -> Result<Vec<CompanionDisplayTabItem>, String> {
+    let inv = companion_mtls_json("GET", host, companion_port, "/v1/displays", None, 4)?;
+    let sess = session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|sid| {
+            call_companion_session_display(
+                host,
+                companion_port,
+                sid,
+                json!({ "action": "list" }),
+            )
+            .ok()
+        });
+    Ok(build_companion_display_tabs_from_json(
+        &inv,
+        sess.as_ref(),
+        None,
+        preferred_display_id,
+    ))
+}
+
+pub fn sync_companion_display_tabs_with_session(
+    host: &str,
+    companion_port: u16,
+    session_resp: &Value,
+) -> Vec<CompanionDisplayTabItem> {
+    let inv = companion_mtls_json("GET", host, companion_port, "/v1/displays", None, 4)
+        .unwrap_or(Value::Null);
+    build_companion_display_tabs_from_json(&inv, Some(session_resp), None, None)
+}
+
+pub fn switch_companion_display_and_build_tabs(
+    host: &str,
+    companion_port: u16,
+    session_id: Option<&str>,
+    display_index: u32,
+    display_id: &str,
+) -> Result<Vec<CompanionDisplayTabItem>, String> {
+    let mut target_id = display_id.trim().to_owned();
+    if target_id.is_empty() {
+        let current_tabs = query_companion_display_tabs(host, companion_port, session_id, None)?;
+        if let Some(found) = current_tabs.get(display_index as usize) {
+            target_id = found.id.clone();
+        }
+    }
+    if target_id.is_empty() {
+        return Err("未找到目标显示器标识。".into());
+    }
+
+    let mut session_capture_resp: Option<Value> = None;
+    let mut switched = false;
+    if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        match call_companion_session_display(
+            host,
+            companion_port,
+            sid,
+            json!({
+                "action": "capture",
+                "key": target_id,
+            }),
+        ) {
+            Ok(resp) => {
+                switched = true;
+                session_capture_resp = Some(resp);
+            }
+            Err(err) => {
+                let is_unsupported = err.contains("unsupported_session_action")
+                    || err.contains("HTTP 404")
+                    || err.contains("not_found");
+                if !is_unsupported {
+                    return Err(err);
+                }
+            }
+        }
+    }
+
+    if !switched {
+        let req_id = session_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let payload = build_companion_lease_payload(&req_id, Some(&target_id), 0, false, None);
+        companion_mtls_json(
+            "POST",
+            host,
+            companion_port,
+            "/v1/displays/select",
+            Some(&payload),
+            5,
+        )?;
+    }
+
+    let inv = companion_mtls_json("GET", host, companion_port, "/v1/displays", None, 4)
+        .unwrap_or(Value::Null);
+    Ok(build_companion_display_tabs_from_json(
+        &inv,
+        session_capture_resp.as_ref(),
+        Some(&target_id),
+        None,
+    ))
 }
 
 pub fn companion_transfer_roots(host: &str, companion_port: u16) -> Result<Value, String> {
@@ -2261,7 +2775,7 @@ mod tests {
             uuid::Uuid::new_v4().simple()
         ));
         fs::create_dir_all(&dir).unwrap();
-        let pub_path = validate_host_cert_and_extract_pubkey(&dir, &cert_b64, None).unwrap();
+        let (pub_path, _) = validate_host_cert_and_extract_pubkey(&dir, &cert_b64, None).unwrap();
         assert!(pub_path.is_file());
         assert!(fs::read(&pub_path)
             .unwrap()
@@ -2356,5 +2870,153 @@ mod tests {
             Some("phys-1")
         );
         assert_eq!(pick_companion_display_id(&[], Some("phys-2")).as_deref(), Some("phys-2"));
+    }
+
+    #[test]
+    fn stream_list_command_propagates_host_pin_and_host_id() {
+        let pin = "ab".repeat(32);
+        let (args, envs) =
+            build_stream_list_args_and_env("127.0.0.1:48989", Some(&pin), Some("host-uuid-1"));
+        assert_eq!(
+            args,
+            vec!["list", "127.0.0.1:48989", "--host-pin", &"AB".repeat(32)]
+        );
+        assert!(envs
+            .iter()
+            .any(|(k, v)| *k == "PIULINK_HOST_PIN" && v == &"AB".repeat(32)));
+        assert!(envs
+            .iter()
+            .any(|(k, v)| *k == "PIULINK_HOST_ID" && v == "host-uuid-1"));
+    }
+
+    #[test]
+    fn companion_display_tabs_preserve_stable_order_and_live_capture_state() {
+        let inv = json!({
+            "displays": [
+                {
+                    "captureIndex": 1,
+                    "deviceId": r"\\.\DISPLAY2",
+                    "name": "LG 27GP850",
+                    "width": 2560,
+                    "height": 1440,
+                    "isPrimary": false,
+                    "isVirtual": false,
+                    "isSelected": true,
+                    "sessionOutputKey": "22".repeat(32)
+                },
+                {
+                    "captureIndex": 0,
+                    "deviceId": r"\\.\DISPLAY1",
+                    "name": "DELL U2723QE",
+                    "width": 3840,
+                    "height": 2160,
+                    "isPrimary": true,
+                    "isVirtual": false,
+                    "isSelected": false,
+                    "sessionOutputKey": "11".repeat(32)
+                }
+            ]
+        });
+        let sess = json!({
+            "outputs": [
+                {
+                    "key": "11".repeat(32),
+                    "name": "DELL U2723QE",
+                    "active": true,
+                    "captureAllowed": true,
+                    "capture": true
+                },
+                {
+                    "key": "22".repeat(32),
+                    "name": "LG 27GP850",
+                    "active": true,
+                    "captureAllowed": true,
+                    "capture": false
+                },
+                {
+                    "key": "33".repeat(32),
+                    "name": "Inactive Virtual",
+                    "active": false,
+                    "captureAllowed": false,
+                    "capture": false
+                }
+            ]
+        });
+
+        let tabs = build_companion_display_tabs_from_json(&inv, Some(&sess), None, None);
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(tabs[0].index, 0);
+        assert_eq!(tabs[0].id, r"\\.\DISPLAY1");
+        assert_eq!(tabs[0].title, "1 · DELL U2723QE");
+        assert!(tabs[0].is_primary);
+        assert!(tabs[0].current);
+
+        assert_eq!(tabs[1].index, 1);
+        assert_eq!(tabs[1].id, r"\\.\DISPLAY2");
+        assert_eq!(tabs[1].title, "2 · LG 27GP850");
+        assert!(!tabs[1].is_primary);
+        assert!(!tabs[1].current);
+
+        let after_switch =
+            build_companion_display_tabs_from_json(&inv, None, Some(r"\\.\DISPLAY2"), None);
+        assert_eq!(after_switch[0].id, r"\\.\DISPLAY1");
+        assert!(!after_switch[0].current);
+        assert_eq!(after_switch[1].id, r"\\.\DISPLAY2");
+        assert!(after_switch[1].current);
+    }
+
+    #[test]
+    fn live_stream_ipc_roundtrips_select_display_and_set_displays() {
+        let (tx, rx) = mpsc::channel::<String>();
+        let mut server = LiveStreamIpc::start(move |line| {
+            let _ = tx.send(line);
+        })
+        .expect("start LiveStreamIpc");
+        let sender = server.command_sender();
+
+        let mut client = UnixStream::connect(server.socket_path()).expect("connect client");
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !sender.is_connected() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(sender.is_connected());
+
+        client
+            .write_all(
+                b"{\"protocolVersion\":1,\"selectDisplay\":{\"displayIndex\":1,\"displayId\":\"disp-2\"}}\n",
+            )
+            .unwrap();
+        client.flush().unwrap();
+
+        let uplink = rx.recv_timeout(Duration::from_secs(2)).expect("receive selectDisplay");
+        let parsed_up: Value = serde_json::from_str(&uplink).unwrap();
+        assert_eq!(parsed_up["selectDisplay"]["displayIndex"], 1);
+        assert_eq!(parsed_up["selectDisplay"]["displayId"], "disp-2");
+
+        sender
+            .send_command(&json!({
+                "protocolVersion": 1,
+                "command": "setDisplays",
+                "switched": true,
+                "displays": [
+                    { "index": 0, "id": "disp-1", "title": "屏幕 1", "isPrimary": true, "current": false },
+                    { "index": 1, "id": "disp-2", "title": "屏幕 2", "isPrimary": false, "current": true }
+                ]
+            }))
+            .expect("send setDisplays");
+
+        let mut reader = BufReader::new(client);
+        let mut downlink = String::new();
+        reader.read_line(&mut downlink).expect("read setDisplays");
+        let parsed_down: Value = serde_json::from_str(downlink.trim()).unwrap();
+        assert_eq!(parsed_down["command"], "setDisplays");
+        assert_eq!(parsed_down["switched"], true);
+        assert_eq!(parsed_down["displays"].as_array().unwrap().len(), 2);
+
+        server.stop();
     }
 }

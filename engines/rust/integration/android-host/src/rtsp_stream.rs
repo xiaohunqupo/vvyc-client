@@ -18,11 +18,34 @@ use rusty_enet::{
 use std::collections::BTreeSet;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
+
+const MAX_RTSP_WORKERS: usize = 16;
+
+struct WorkerSlot(Arc<AtomicUsize>);
+
+impl Drop for WorkerSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn try_acquire_worker(counter: &Arc<AtomicUsize>, limit: usize) -> Option<WorkerSlot> {
+    let mut cur = counter.load(Ordering::Acquire);
+    loop {
+        if cur >= limit {
+            return None;
+        }
+        match counter.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return Some(WorkerSlot(Arc::clone(counter))),
+            Err(next) => cur = next,
+        }
+    }
+}
 
 const RECORD_HEADER: usize = 28;
 const RECORD_MAX: usize = 65539;
@@ -38,6 +61,36 @@ const AUDIO_REPAIR_BYTES: usize = 24;
 const AUDIO_CIPHER_BYTES: usize = (AUDIO_DATAGRAM_BYTES - AUDIO_REPAIR_BYTES) / 16 * 16;
 
 const UTF8_TEXT_MAGIC: u32 = 0x17;
+
+/// Computes exact Opus packet duration in milliseconds from RFC 6716 TOC byte,
+/// falling back to `fallback_ms` when non-standard.
+fn opus_packet_duration_ms(opus: &[u8], fallback_ms: u32) -> u32 {
+    let Some(&toc) = opus.first() else {
+        return fallback_ms;
+    };
+    let config = (toc >> 3) & 0x1f;
+    let frame_us: u32 = match config {
+        16 | 20 | 24 | 28 => 2_500,
+        17 | 21 | 25 | 29 => 5_000,
+        0 | 4 | 8 | 12 | 14 | 18 | 22 | 26 | 30 => 10_000,
+        1 | 5 | 9 | 13 | 15 | 19 | 23 | 27 | 31 => 20_000,
+        2 | 6 | 10 => 40_000,
+        3 | 7 | 11 => 60_000,
+        _ => return fallback_ms,
+    };
+    let frame_count: u32 = match toc & 0x03 {
+        0 => 1,
+        1 | 2 => 2,
+        3 => opus.get(1).map(|&b| u32::from(b & 0x3f)).unwrap_or(1).max(1),
+        _ => 1,
+    };
+    let total_ms = (frame_us * frame_count) / 1_000;
+    if matches!(total_ms, 5 | 10 | 20 | 40 | 60) {
+        total_ms
+    } else {
+        fallback_ms
+    }
+}
 
 /// Variable-length Opus packetizer with AES-128-CBC + 4+2 Reed-Solomon FEC.
 pub(crate) struct AudioPacketizer {
@@ -100,12 +153,13 @@ impl AudioPacketizer {
         let length = length as usize;
         self.group_max_len = self.group_max_len.max(length);
 
+        let pkt_ms = opus_packet_duration_ms(opus, self.milliseconds);
         let mut header = [0u8; AUDIO_RTP_BYTES];
         let repair = audio_sender::pl_audio_data(
             &mut header,
             &mut self.sequence,
             &mut self.timestamp,
-            self.milliseconds,
+            pkt_ms,
         );
         let mut data = Vec::with_capacity(AUDIO_RTP_BYTES + length);
         data.extend_from_slice(&header);
@@ -125,7 +179,7 @@ impl AudioPacketizer {
                     &mut parity_hdr,
                     sequence,
                     timestamp,
-                    self.milliseconds,
+                    pkt_ms,
                     index,
                 );
                 let mut packet = Vec::with_capacity(AUDIO_REPAIR_BYTES + fec_len);
@@ -222,6 +276,7 @@ pub struct RtspStreamManager {
     rtsp_port: u16,
     session: Mutex<Option<ActiveSession>>,
     control_reset: AtomicBool,
+    active_bitrate_kbps: AtomicU32,
 }
 
 pub struct BoundRtspSockets {
@@ -256,6 +311,7 @@ impl RtspStreamManager {
             rtsp_port,
             session: Mutex::new(None),
             control_reset: AtomicBool::new(false),
+            active_bitrate_kbps: AtomicU32::new(8_000),
         });
 
         Ok((
@@ -284,6 +340,7 @@ impl RtspStreamManager {
         {
             let mgr = Arc::clone(&manager);
             let st = Arc::clone(&state);
+            let active_workers = Arc::new(AtomicUsize::new(0));
             workers.push(
                 thread::Builder::new()
                     .name("piulink-android-rtsp".into())
@@ -291,11 +348,20 @@ impl RtspStreamManager {
                         while !st.stop.load(Ordering::Acquire) {
                             match rtsp_listener.accept() {
                                 Ok((stream, _peer)) => {
+                                    let Some(slot) =
+                                        try_acquire_worker(&active_workers, MAX_RTSP_WORKERS)
+                                    else {
+                                        drop(stream);
+                                        continue;
+                                    };
                                     let m = Arc::clone(&mgr);
                                     let s = Arc::clone(&st);
-                                    thread::spawn(move || {
-                                        let _ = m.handle_rtsp_connection(stream, &s);
-                                    });
+                                    let _ = thread::Builder::new()
+                                        .name("piulink-android-rtsp-conn".into())
+                                        .spawn(move || {
+                                            let _slot = slot;
+                                            let _ = m.handle_rtsp_connection(stream, &s);
+                                        });
                                 }
                                 Err(err) if err.kind() == ErrorKind::WouldBlock => {
                                     thread::sleep(Duration::from_millis(10));
@@ -326,7 +392,9 @@ impl RtspStreamManager {
                                 Ok((len, from)) if len >= 16 => {
                                     let mut guard = mgr.session.lock().unwrap();
                                     if let Some(sess) = guard.as_mut() {
-                                        if &buf[..16] == sess.ping_cookie.as_slice() {
+                                        if from.ip() == sess.peer_ip
+                                            && &buf[..16] == sess.ping_cookie.as_slice()
+                                        {
                                             let is_first = sess.video_peer != Some(from);
                                             sess.video_peer = Some(from);
                                             if is_first {
@@ -373,7 +441,9 @@ impl RtspStreamManager {
                                 Ok((len, from)) if len >= 16 => {
                                     let mut guard = mgr.session.lock().unwrap();
                                     if let Some(sess) = guard.as_mut() {
-                                        if &buf[..16] == sess.ping_cookie.as_slice() {
+                                        if from.ip() == sess.peer_ip
+                                            && &buf[..16] == sess.ping_cookie.as_slice()
+                                        {
                                             sess.audio_peer = Some(from);
                                         }
                                     }
@@ -456,43 +526,47 @@ impl RtspStreamManager {
         pts_us: u64,
         state: &HostState,
     ) -> bool {
-        let mut guard = self.session.lock().unwrap();
-        let Some(sess) = guard.as_mut() else {
-            *state.last_error.lock().unwrap() = Some("push_video: no_session".into());
-            return false;
-        };
-        let Some(peer) = sess.video_peer else {
-            *state.last_error.lock().unwrap() = Some("push_video: no_video_peer".into());
-            return false;
-        };
-        if !sess.sent_first_keyframe && !is_keyframe {
-            let should_req = sess
-                .last_idr_request
-                .is_none_or(|t| t.elapsed() >= Duration::from_millis(200));
-            if should_req {
-                sess.last_idr_request = Some(Instant::now());
-                state.push_event(HostEvent::RequestIdr);
-            }
-            return false;
-        }
-        let Some(packetizer) = sess.video_packetizer.as_mut() else {
-            *state.last_error.lock().unwrap() = Some("push_video: no_packetizer".into());
-            return false;
-        };
-
-        let raw_ticks = ((u128::from(pts_us) * 90_000) / 1_000_000) as u64;
-        let ticks = match sess.last_video_rtp_ticks {
-            Some(prev) => raw_ticks.max(prev + 1),
-            None => raw_ticks,
-        };
-        sess.last_video_rtp_ticks = Some(ticks);
-
-        let packets = match packetizer.packetize(annexb, ticks as u32) {
-            Ok(p) => p,
-            Err(e) => {
-                *state.last_error.lock().unwrap() = Some(format!("push_video: packetize_err: {e}"));
+        let (peer, packets) = {
+            let mut guard = self.session.lock().unwrap();
+            let Some(sess) = guard.as_mut() else {
+                *state.last_error.lock().unwrap() = Some("push_video: no_session".into());
+                return false;
+            };
+            let Some(peer) = sess.video_peer else {
+                *state.last_error.lock().unwrap() = Some("push_video: no_video_peer".into());
+                return false;
+            };
+            if !sess.sent_first_keyframe && !is_keyframe {
+                let should_req = sess
+                    .last_idr_request
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(200));
+                if should_req {
+                    sess.last_idr_request = Some(Instant::now());
+                    state.push_event(HostEvent::RequestIdr);
+                }
                 return false;
             }
+            let Some(packetizer) = sess.video_packetizer.as_mut() else {
+                *state.last_error.lock().unwrap() = Some("push_video: no_packetizer".into());
+                return false;
+            };
+
+            let raw_ticks = ((u128::from(pts_us) * 90_000) / 1_000_000) as u64;
+            let ticks = match sess.last_video_rtp_ticks {
+                Some(prev) => raw_ticks.max(prev + 1),
+                None => raw_ticks,
+            };
+            sess.last_video_rtp_ticks = Some(ticks);
+
+            let packets = match packetizer.packetize(annexb, ticks as u32) {
+                Ok(p) => p,
+                Err(e) => {
+                    *state.last_error.lock().unwrap() =
+                        Some(format!("push_video: packetize_err: {e}"));
+                    return false;
+                }
+            };
+            (peer, packets)
         };
         for packet in &packets {
             if let Err(e) = self.video_udp.send_to(packet, peer) {
@@ -500,8 +574,10 @@ impl RtspStreamManager {
                 return false;
             }
         }
-        if is_keyframe {
-            sess.sent_first_keyframe = true;
+        if is_keyframe && !packets.is_empty() {
+            if let Some(sess) = self.session.lock().unwrap().as_mut() {
+                sess.sent_first_keyframe = true;
+            }
         }
         state.video_frames_sent.fetch_add(1, Ordering::Relaxed);
         true
@@ -509,18 +585,21 @@ impl RtspStreamManager {
 
     /// Packetizes and sends one Opus audio frame to the connected UDP audio peer.
     pub fn push_audio_opus(&self, opus: &[u8], state: &HostState) -> bool {
-        let mut guard = self.session.lock().unwrap();
-        let Some(sess) = guard.as_mut() else {
-            return false;
-        };
-        let Some(peer) = sess.audio_peer else {
-            return false;
-        };
-        let Some(packetizer) = sess.audio_packetizer.as_mut() else {
-            return false;
-        };
-        let Ok(packets) = packetizer.packetize(opus) else {
-            return false;
+        let (peer, packets) = {
+            let mut guard = self.session.lock().unwrap();
+            let Some(sess) = guard.as_mut() else {
+                return false;
+            };
+            let Some(peer) = sess.audio_peer else {
+                return false;
+            };
+            let Some(packetizer) = sess.audio_packetizer.as_mut() else {
+                return false;
+            };
+            let Ok(packets) = packetizer.packetize(opus) else {
+                return false;
+            };
+            (peer, packets)
         };
         for packet in &packets {
             if self.audio_udp.send_to(packet, peer).is_err() {
@@ -542,43 +621,39 @@ impl RtspStreamManager {
             guard.as_ref().context("no active RTSP session")?.key
         };
 
-        // Peek the first 4 bytes to detect encrypted RTSP (`rtspenc://`) vs plaintext RTSP (`rtsp://`).
+        // Require encrypted RTSP (`rtspenc://`) whenever a session key is active.
         let mut peek = [0u8; 4];
         match stream.peek(&mut peek) {
             Ok(n) if n >= 4 => {}
             _ => return Ok(()),
         }
-        let encrypted = rtsp_record::encrypted_payload_length(peek).is_some();
+        if rtsp_record::encrypted_payload_length(peek).is_none() {
+            let _ = stream.shutdown(Shutdown::Both);
+            return Ok(());
+        }
 
         loop {
             if state.stop.load(Ordering::Acquire) {
                 break;
             }
-            let (seq_opt, request_text) = if encrypted {
-                let mut hdr = [0u8; rtsp_record::HEADER];
-                match stream.read_exact(&mut hdr) {
-                    Ok(()) => {}
-                    Err(err)
-                        if matches!(
-                            err.kind(),
-                            ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset
-                        ) =>
-                    {
-                        return Ok(());
-                    }
-                    Err(err) => return Err(err.into()),
+            let mut hdr = [0u8; rtsp_record::HEADER];
+            match stream.read_exact(&mut hdr) {
+                Ok(()) => {}
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset
+                    ) =>
+                {
+                    return Ok(());
                 }
-                let (seq, text) = rtsp_request::decode(hdr, &key, |dst| {
-                    stream.read_exact(dst)?;
-                    Ok(())
-                })?;
-                (Some(seq), text)
-            } else {
-                match read_plain_rtsp_request(&mut stream)? {
-                    Some(text) => (None, text),
-                    None => return Ok(()),
-                }
-            };
+                Err(err) => return Err(err.into()),
+            }
+            let (seq, request_text) = rtsp_request::decode(hdr, &key, |dst| {
+                stream.read_exact(dst)?;
+                Ok(())
+            })?;
+            let seq_opt = Some(seq);
 
             let method = request_text.split_whitespace().next().unwrap_or("");
             let is_play = method == "PLAY";
@@ -594,17 +669,13 @@ impl RtspStreamManager {
                 state.push_event(ev);
             }
 
-            if encrypted {
-                let mut record = vec![0u8; rtsp_record::HEADER];
-                record.extend_from_slice(reply.as_bytes());
-                ensure!(
-                    rtsp_record::seal(&key, true, outgoing_seq, &mut record),
-                    "RTSP seal failed"
-                );
-                stream.write_all(&record)?;
-            } else {
-                stream.write_all(reply.as_bytes())?;
-            }
+            let mut record = vec![0u8; rtsp_record::HEADER];
+            record.extend_from_slice(reply.as_bytes());
+            ensure!(
+                rtsp_record::seal(&key, true, outgoing_seq, &mut record),
+                "RTSP seal failed"
+            );
+            stream.write_all(&record)?;
             stream.flush()?;
 
             if is_play || is_teardown || client_close || reply.starts_with("RTSP/1.0 500 ") {
@@ -744,6 +815,8 @@ impl RtspStreamManager {
                     sess.width = offer.width as u32;
                     sess.height = offer.height as u32;
                     sess.fps = offer.fps as u32;
+                    self.active_bitrate_kbps
+                        .store((offer.bitrate as u32).clamp(500, 150_000), Ordering::Release);
                     sess.offer = Some(offer);
                     200
                 } else {
@@ -789,50 +862,6 @@ impl RtspStreamManager {
         );
         Ok((reply_seq, reply, emit_event))
     }
-}
-
-fn read_plain_rtsp_request(stream: &mut TcpStream) -> Result<Option<String>> {
-    let mut buf = Vec::with_capacity(4096);
-    let mut tmp = [0u8; 1024];
-    let header_end = loop {
-        match stream.read(&mut tmp) {
-            Ok(0) => {
-                if buf.is_empty() {
-                    return Ok(None);
-                }
-                return Err(anyhow::anyhow!("unexpected EOF in RTSP header"));
-            }
-            Ok(n) => {
-                buf.extend_from_slice(&tmp[..n]);
-                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                    break pos + 4;
-                }
-                ensure!(buf.len() < 65536, "RTSP header too large");
-            }
-            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-            Err(err) => return Err(err.into()),
-        }
-    };
-    let header_str = std::str::from_utf8(&buf[..header_end]).context("invalid UTF-8 RTSP header")?;
-    let mut content_length = 0usize;
-    for line in header_str.lines() {
-        if let Some((k, v)) = line.split_once(':') {
-            if k.eq_ignore_ascii_case("Content-Length") {
-                content_length = v.trim().parse::<usize>().unwrap_or(0);
-            }
-        }
-    }
-    ensure!(content_length <= 65536, "RTSP body too large");
-    while buf.len() < header_end + content_length {
-        let remaining = header_end + content_length - buf.len();
-        let take = remaining.min(tmp.len());
-        let n = stream.read(&mut tmp[..take])?;
-        ensure!(n > 0, "unexpected EOF in RTSP body");
-        buf.extend_from_slice(&tmp[..n]);
-    }
-    let text = String::from_utf8(buf[..header_end + content_length].to_vec())
-        .context("invalid UTF-8 RTSP body")?;
-    Ok(Some(text))
 }
 
 struct ControlUdpSocket(UdpSocket);
@@ -1127,12 +1156,31 @@ fn run_enet_control_loop(
                         }
                         PIULINK_EXT if body.len() == 8 => {
                             let op = u32::from_le_bytes(body[..4].try_into().unwrap());
-                            let ack_val = if op == 0 { 4 } else { 0 };
-                            let seq = server_sequence;
-                            server_sequence = server_sequence.wrapping_add(1);
-                            if let Some(ack) = piulink_ack_record(key, seq, op, ack_val) {
-                                let _ = host.peer_mut(peer).send(0, &Packet::reliable(&ack[..]));
-                                host.flush();
+                            let val = u32::from_le_bytes(body[4..8].try_into().unwrap());
+                            let ack_opt = match (op, val) {
+                                (0, _) => Some(4),
+                                (1, target_kbps) => {
+                                    let clamped = target_kbps.clamp(500, 150_000);
+                                    manager.active_bitrate_kbps.store(clamped, Ordering::Release);
+                                    state.push_event(HostEvent::UpdateBitrate {
+                                        bitrate_kbps: clamped,
+                                    });
+                                    Some(clamped)
+                                }
+                                (2, 2) => {
+                                    Some(manager.active_bitrate_kbps.load(Ordering::Acquire).max(500))
+                                }
+                                (2 | 4, 0 | 1) => Some(if val == 1 { 1 } else { 2 }),
+                                (3, _) | (6 | 7, 0 | 1) => Some(0),
+                                _ => None,
+                            };
+                            if let Some(ack_val) = ack_opt {
+                                let seq = server_sequence;
+                                server_sequence = server_sequence.wrapping_add(1);
+                                if let Some(ack) = piulink_ack_record(key, seq, op, ack_val) {
+                                    let _ = host.peer_mut(peer).send(0, &Packet::reliable(&ack[..]));
+                                    host.flush();
+                                }
                             }
                         }
                         _ => {}

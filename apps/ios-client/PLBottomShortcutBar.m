@@ -3,6 +3,8 @@
 #import "PLRightDock.h"
 
 static NSString *const kPLBottomCustomShortcutsKey = @"piulink.stream.customShortcuts";
+static const NSUInteger kPLBottomMaxCustomShortcuts = 24;
+static const NSUInteger kPLBottomMaxLabelLength = 32;
 
 @interface PLBottomShortcutBarView ()
 @property (nonatomic, strong) UIVisualEffectView *glassView;
@@ -34,7 +36,7 @@ static NSString *const kPLBottomCustomShortcutsKey = @"piulink.stream.customShor
         self.layer.shadowRadius = 14.0;
         self.layer.shadowOffset = CGSizeMake(0, 4);
 
-        // V6.6 floating shortcut bar: 7 primary keys + '•••' expands 4 extra keys (11 total) + custom chords
+        // V6.6 floating shortcut bar: 7 primary keys + '•••' expands 5 extra keys (12 total) + custom chords
         _builtInShortcuts = @[
             @{@"label": @"Ctrl+C", @"vk": @(0x43), @"mods": @(2)},
             @{@"label": @"Ctrl+V", @"vk": @(0x56), @"mods": @(2)},
@@ -49,6 +51,7 @@ static NSString *const kPLBottomCustomShortcutsKey = @"piulink.stream.customShor
             @{@"label": @"Ctrl+A", @"vk": @(0x41), @"mods": @(2)},
             @{@"label": @"Ctrl+Shift+Esc", @"vk": @(0x1B), @"mods": @(3)},
             @{@"label": @"Alt+F4", @"vk": @(0x73), @"mods": @(4)},
+            @{@"label": PLClientText(@"Host Keyboard", @"主机键盘"), @"vk": @(0x4F), @"mods": @(10)},
         ];
         _customShortcuts = [NSMutableArray array];
         _modifierButtons = [NSMutableDictionary dictionary];
@@ -202,14 +205,24 @@ static NSString *const kPLBottomCustomShortcutsKey = @"piulink.stream.customShor
     NSArray *saved = [NSUserDefaults.standardUserDefaults arrayForKey:kPLBottomCustomShortcutsKey];
     if ([saved isKindOfClass:NSArray.class]) {
         for (id item in saved) {
-            if ([item isKindOfClass:NSDictionary.class] &&
-                [item[@"vk"] isKindOfClass:NSNumber.class] &&
-                [item[@"vk"] integerValue] > 0) {
-                NSMutableDictionary *copy = [item mutableCopy];
-                NSInteger rawMods = [item[@"mods"] isKindOfClass:NSNumber.class] ? [item[@"mods"] integerValue] : 0;
-                copy[@"mods"] = @(rawMods & 0x0F);
-                [self.customShortcuts addObject:copy];
+            if (self.customShortcuts.count >= kPLBottomMaxCustomShortcuts) break;
+            if (![item isKindOfClass:NSDictionary.class] ||
+                ![item[@"vk"] isKindOfClass:NSNumber.class]) {
+                continue;
             }
+            NSInteger vk = [item[@"vk"] integerValue];
+            if (vk <= 0 || vk > 255) continue;
+            NSInteger rawMods = [item[@"mods"] isKindOfClass:NSNumber.class] ? [item[@"mods"] integerValue] : 0;
+            NSString *rawLabel = [item[@"label"] isKindOfClass:NSString.class] ? item[@"label"] : @"";
+            NSString *cleanLabel = [rawLabel stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (cleanLabel.length > kPLBottomMaxLabelLength) {
+                cleanLabel = [cleanLabel substringToIndex:kPLBottomMaxLabelLength];
+            }
+            [self.customShortcuts addObject:[@{
+                @"label": cleanLabel ?: @"",
+                @"vk": @(vk),
+                @"mods": @(rawMods & 0x0F),
+            } mutableCopy]];
         }
     }
 }
@@ -529,9 +542,16 @@ static NSString *const kPLBottomCustomShortcutsKey = @"piulink.stream.customShor
 }
 
 - (void)addShortcutWithLabel:(NSString *)label vk:(NSInteger)vk mods:(NSInteger)mods {
-    if (vk <= 0) return;
+    if (vk <= 0 || vk > 255) return;
+    if (self.customShortcuts.count >= kPLBottomMaxCustomShortcuts) return;
+    NSString *cleanLabel = [label isKindOfClass:NSString.class]
+        ? [label stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
+        : @"";
+    if (cleanLabel.length > kPLBottomMaxLabelLength) {
+        cleanLabel = [cleanLabel substringToIndex:kPLBottomMaxLabelLength];
+    }
     [self.customShortcuts addObject:@{
-        @"label": label ?: @"",
+        @"label": cleanLabel ?: @"",
         @"vk": @(vk),
         @"mods": @(mods & 0x0F),
     }];

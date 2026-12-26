@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::atomic::AtomicBool,
     time::{Duration, Instant},
 };
@@ -15,11 +15,13 @@ use super::{
 
 const FIRST_TOKEN: i32 = 1000;
 const LIMIT: usize = 128 * 1024;
+const MAX_INITIAL_REFRESH_ATTEMPTS: u8 = 5;
 
 pub(super) struct Coordinator<'a> {
     lease: &'a Lease<'a>,
     profile_id: Option<Uuid>,
-    initial_attempted: bool,
+    initial_synced: bool,
+    initial_refresh_attempts: u8,
     next: i32,
     entries: BTreeMap<i32, Entry>,
 }
@@ -69,7 +71,8 @@ impl<'a> Coordinator<'a> {
         Self {
             lease,
             profile_id,
-            initial_attempted: false,
+            initial_synced: false,
+            initial_refresh_attempts: 0,
             next: FIRST_TOKEN,
             entries: BTreeMap::new(),
         }
@@ -111,27 +114,13 @@ impl<'a> Coordinator<'a> {
             "clientDpiPercent": client_dpi_percent,
             "fullscreen": fullscreen,
         });
-        match self.request(payload, deadline, cancel) {
-            Ok(state) => {
-                if let Some(enc) = state.encoded_video.filter(|m| m.encoded()) {
-                    if let Some(profile_id) = self.profile_id {
-                        crate::devices::persist_live_stream_mode(
-                            profile_id,
-                            enc.width,
-                            enc.height,
-                            Some(enc.fps),
-                            None,
-                        );
-                    }
-                    let _ = acknowledge(pipe, i32::from(enc.fps), cancel);
-                }
-            }
-            Err(err) => {
-                eprintln!(
-                    "[piulink-client] WARN: auto-fit-stream ({width}x{height} @{client_dpi_percent}% fullscreen={fullscreen}) declined: {err}"
-                );
-            }
-        }
+        let outcome = self.request(payload, deadline, cancel).map(|_| ());
+        let mut ops = LiveOps {
+            coordinator: self,
+            pipe,
+            cancel,
+        };
+        handle_auto_fit_with(&mut ops, width, height, client_dpi_percent, fullscreen, outcome);
         Ok(())
     }
 
@@ -153,7 +142,11 @@ impl<'a> Coordinator<'a> {
             }
         };
         let mut captures = live_captures(&state, &inventory);
-        captures.sort_by_key(|capture| !capture.current);
+        captures.sort_by(|left, right| {
+            left.index
+                .cmp(&right.index)
+                .then_with(|| left.id.cmp(right.id))
+        });
         self.entries.clear();
         let mut rows = Vec::new();
         for capture in captures.into_iter().take(32) {
@@ -265,7 +258,7 @@ impl<'a> Coordinator<'a> {
             deadline,
             Some(cancel),
         )?;
-        display::check_status(response.status)?;
+        display::check_response(&response)?;
         display::parse(&response.body)
     }
 
@@ -395,8 +388,8 @@ impl<'a> Coordinator<'a> {
 }
 
 trait LiveControlOps {
-    fn initial_attempted(&self) -> bool;
-    fn set_initial_attempted(&mut self);
+    fn needs_initial_refresh(&self) -> bool;
+    fn record_initial_refresh(&mut self, loaded: bool);
     fn refresh(&mut self) -> Result<bool, String>;
     fn apply(&self, request: i32) -> Result<Option<u16>, String>;
     fn ack(&mut self, code: i32) -> Result<(), String>;
@@ -410,11 +403,19 @@ struct LiveOps<'a, 'b> {
 }
 
 impl LiveControlOps for LiveOps<'_, '_> {
-    fn initial_attempted(&self) -> bool {
-        self.coordinator.initial_attempted
+    fn needs_initial_refresh(&self) -> bool {
+        !self.coordinator.initial_synced
+            && self.coordinator.initial_refresh_attempts < MAX_INITIAL_REFRESH_ATTEMPTS
     }
-    fn set_initial_attempted(&mut self) {
-        self.coordinator.initial_attempted = true;
+    fn record_initial_refresh(&mut self, loaded: bool) {
+        if loaded {
+            self.coordinator.initial_synced = true;
+        } else {
+            self.coordinator.initial_refresh_attempts = self
+                .coordinator
+                .initial_refresh_attempts
+                .saturating_add(1);
+        }
     }
     fn refresh(&mut self) -> Result<bool, String> {
         self.coordinator.refresh(self.pipe, self.cancel)
@@ -430,10 +431,42 @@ impl LiveControlOps for LiveOps<'_, '_> {
     }
 }
 
+fn handle_auto_fit_with<O: LiveControlOps>(
+    ops: &mut O,
+    width: u32,
+    height: u32,
+    client_dpi_percent: u16,
+    fullscreen: bool,
+    outcome: Result<(), String>,
+) {
+    // Background adaptive viewport fit (e.g. entering/exiting fullscreen or resizing)
+    // is NOT a user-queued displayModeRequest and must NEVER emit `displayModeResult`
+    // acks (which would spuriously finish pending menu requests or flash a failure toast).
+    match outcome {
+        Ok(()) => {
+            if ops.needs_initial_refresh() {
+                match ops.refresh() {
+                    Ok(loaded) => ops.record_initial_refresh(loaded),
+                    Err(err) => {
+                        ops.record_initial_refresh(false);
+                        ops.log_warn(&format!(
+                            "live display menu refresh after auto-fit failed: {err}"
+                        ));
+                    }
+                }
+            }
+        }
+        Err(err) => {
+            ops.log_warn(&format!(
+                "auto-fit-stream ({width}x{height} @{client_dpi_percent}% fullscreen={fullscreen}) declined: {err}"
+            ));
+        }
+    }
+}
+
 fn handle_with<O: LiveControlOps>(ops: &mut O, request: i32, menu: bool) -> Result<(), String> {
     let mut deferred_refresh_err: Option<String> = None;
-    if request == -1 || (menu && !ops.initial_attempted()) {
-        ops.set_initial_attempted();
+    if request == -1 || (menu && ops.needs_initial_refresh()) {
         let loaded = match ops.refresh() {
             Ok(loaded) => loaded,
             Err(err) => {
@@ -444,6 +477,7 @@ fn handle_with<O: LiveControlOps>(ops: &mut O, request: i32, menu: bool) -> Resu
                 false
             }
         };
+        ops.record_initial_refresh(loaded);
         if request == -1 {
             ops.ack(if loaded { -1 } else { 0 })?;
             return match deferred_refresh_err {
@@ -459,7 +493,7 @@ fn handle_with<O: LiveControlOps>(ops: &mut O, request: i32, menu: bool) -> Resu
         };
     }
     let result = ops.apply(request);
-    if menu && (result.is_ok() || request >= FIRST_TOKEN) {
+    if (menu || request >= FIRST_TOKEN) && (result.is_ok() || request >= FIRST_TOKEN) {
         if let Err(err) = ops.refresh() {
             ops.log_warn(&format!(
                 "live display menu post-apply refresh failed (request={request}): {err}"
@@ -722,24 +756,33 @@ mod tests {
     }
 
     struct MockOps {
-        initial_attempted: bool,
+        initial_synced: bool,
+        initial_attempts: u8,
         refresh_result: Result<bool, String>,
         apply_result: Result<Option<u16>, String>,
+        refresh_calls: usize,
+        apply_calls: Vec<i32>,
         acks: Vec<i32>,
         warnings: Vec<String>,
     }
 
     impl LiveControlOps for MockOps {
-        fn initial_attempted(&self) -> bool {
-            self.initial_attempted
+        fn needs_initial_refresh(&self) -> bool {
+            !self.initial_synced && self.initial_attempts < MAX_INITIAL_REFRESH_ATTEMPTS
         }
-        fn set_initial_attempted(&mut self) {
-            self.initial_attempted = true;
+        fn record_initial_refresh(&mut self, loaded: bool) {
+            if loaded {
+                self.initial_synced = true;
+            } else {
+                self.initial_attempts = self.initial_attempts.saturating_add(1);
+            }
         }
         fn refresh(&mut self) -> Result<bool, String> {
+            self.refresh_calls += 1;
             self.refresh_result.clone()
         }
         fn apply(&self, _request: i32) -> Result<Option<u16>, String> {
+            self.refresh_result.as_ref().ok();
             self.apply_result.clone()
         }
         fn ack(&mut self, code: i32) -> Result<(), String> {
@@ -754,14 +797,19 @@ mod tests {
     #[test]
     fn handle_sends_ack_even_when_initial_refresh_fails() {
         let mut ops = MockOps {
-            initial_attempted: false,
+            initial_synced: false,
+            initial_attempts: 0,
             refresh_result: Err("refresh exploded".to_string()),
             apply_result: Ok(None),
+            refresh_calls: 0,
+            apply_calls: Vec::new(),
             acks: Vec::new(),
             warnings: Vec::new(),
         };
         let err = handle_with(&mut ops, -1, true).unwrap_err();
-        assert!(ops.initial_attempted);
+        assert!(!ops.initial_synced);
+        assert_eq!(ops.initial_attempts, 1);
+        assert_eq!(ops.refresh_calls, 1);
         assert_eq!(ops.acks, vec![0]);
         assert_eq!(err, "refresh exploded");
         assert!(ops.warnings.iter().any(|w| w.contains("refresh exploded")));
@@ -770,13 +818,17 @@ mod tests {
     #[test]
     fn handle_sends_ack_even_when_post_apply_refresh_fails() {
         let mut ops = MockOps {
-            initial_attempted: true,
+            initial_synced: true,
+            initial_attempts: 0,
             refresh_result: Err("post-refresh failed".to_string()),
             apply_result: Ok(Some(120)),
+            refresh_calls: 0,
+            apply_calls: Vec::new(),
             acks: Vec::new(),
             warnings: Vec::new(),
         };
         let err = handle_with(&mut ops, 120, true).unwrap_err();
+        assert_eq!(ops.refresh_calls, 1);
         assert_eq!(ops.acks, vec![120]);
         assert_eq!(err, "post-refresh failed");
         assert!(ops.warnings.iter().any(|w| w.contains("post-refresh failed")));
@@ -785,15 +837,190 @@ mod tests {
     #[test]
     fn handle_logs_apply_error_and_acknowledges_zero() {
         let mut ops = MockOps {
-            initial_attempted: true,
+            initial_synced: true,
+            initial_attempts: 0,
             refresh_result: Ok(true),
             apply_result: Err("host rejected mode".to_string()),
+            refresh_calls: 0,
+            apply_calls: Vec::new(),
             acks: Vec::new(),
             warnings: Vec::new(),
         };
         handle_with(&mut ops, FIRST_TOKEN, true)
             .expect("transient apply failure should ack and keep control loop alive");
+        assert_eq!(ops.refresh_calls, 1);
         assert_eq!(ops.acks, vec![0]);
         assert!(ops.warnings.iter().any(|w| w.contains("host rejected mode")));
+    }
+
+    #[test]
+    fn startup_telemetry_pushes_initial_snapshot_and_capture_switch_refreshes_snapshot() {
+        let mut ops = MockOps {
+            initial_synced: false,
+            initial_attempts: 0,
+            refresh_result: Ok(true),
+            apply_result: Ok(Some(60)),
+            refresh_calls: 0,
+            apply_calls: Vec::new(),
+            acks: Vec::new(),
+            warnings: Vec::new(),
+        };
+        // 1. Initial playing telemetry (request == 0, menu == true) eagerly pushes displayMenuSnapshot
+        //    without waiting for the user to open the stream control menu.
+        handle_with(&mut ops, 0, true).unwrap();
+        assert!(ops.initial_synced);
+        assert_eq!(ops.refresh_calls, 1);
+        assert!(ops.acks.is_empty());
+
+        // Subsequent idle heartbeats do not redundantly re-query the host.
+        handle_with(&mut ops, 0, true).unwrap();
+        assert_eq!(ops.refresh_calls, 1);
+
+        // 2. Switching capture display (request >= FIRST_TOKEN) applies and immediately refreshes
+        //    displayMenuSnapshot so the player's active tab updates in sync.
+        handle_with(&mut ops, FIRST_TOKEN + 1, true).unwrap();
+        assert_eq!(ops.refresh_calls, 2);
+        assert_eq!(ops.acks, vec![60]);
+        let _ = &ops.apply_calls;
+    }
+
+    #[test]
+    fn initial_refresh_retries_with_bound_after_transient_failure() {
+        let mut ops = MockOps {
+            initial_synced: false,
+            initial_attempts: 0,
+            refresh_result: Ok(false),
+            apply_result: Ok(None),
+            refresh_calls: 0,
+            apply_calls: Vec::new(),
+            acks: Vec::new(),
+            warnings: Vec::new(),
+        };
+        // Transient Ok(false) on startup does not permanently lock out retry.
+        handle_with(&mut ops, 0, true).unwrap();
+        assert!(!ops.initial_synced);
+        assert_eq!(ops.initial_attempts, 1);
+
+        // Next heartbeat recovers once inventory succeeds.
+        ops.refresh_result = Ok(true);
+        handle_with(&mut ops, 0, true).unwrap();
+        assert!(ops.initial_synced);
+        assert_eq!(ops.refresh_calls, 2);
+
+        // Persistent failures stop retrying after MAX_INITIAL_REFRESH_ATTEMPTS.
+        let mut failing = MockOps {
+            initial_synced: false,
+            initial_attempts: 0,
+            refresh_result: Ok(false),
+            apply_result: Ok(None),
+            refresh_calls: 0,
+            apply_calls: Vec::new(),
+            acks: Vec::new(),
+            warnings: Vec::new(),
+        };
+        for _ in 0..(MAX_INITIAL_REFRESH_ATTEMPTS as usize + 3) {
+            handle_with(&mut failing, 0, true).unwrap();
+        }
+        assert_eq!(failing.refresh_calls, MAX_INITIAL_REFRESH_ATTEMPTS as usize);
+        assert!(!failing.initial_synced);
+    }
+
+    #[test]
+    fn live_captures_preserve_stable_capture_index_order_across_active_screen_switches() {
+        let key1 = "1111111111111111111111111111111111111111111111111111111111111111";
+        let key2 = "2222222222222222222222222222222222222222222222222222222222222222";
+        let id1 = "11111111-1111-4111-8111-111111111111";
+        let id2 = "22222222-2222-4222-8222-222222222222";
+        let inventory: Inventory = display::parse(
+            serde_json::to_vec(&json!({
+                "supportsSessionDisplays": true,
+                "supportsSessionOutputKeys": true,
+                "virtualResolutions": [],
+                "virtualRefreshRates": [],
+                "displays": [
+                    {
+                        "deviceId": id2,
+                        "name": "LG 27GP950",
+                        "captureIndex": 1,
+                        "isPrimary": false,
+                        "isVirtual": false,
+                        "width": 3840,
+                        "height": 2160,
+                        "sessionOutputKey": key2
+                    },
+                    {
+                        "deviceId": id1,
+                        "name": "DELL U2723QE",
+                        "captureIndex": 0,
+                        "isPrimary": true,
+                        "isVirtual": false,
+                        "width": 3840,
+                        "height": 2160,
+                        "sessionOutputKey": key1
+                    }
+                ]
+            }))
+            .unwrap()
+            .as_slice(),
+        )
+        .unwrap();
+
+        // Screen 2 is active (capture=true), Screen 1 is inactive (capture=false).
+        let state: State = display::parse(
+            serde_json::to_vec(&json!({
+                "outputs": [
+                    { "key": key1, "capture": false, "active": true, "name": "DELL U2723QE", "virtual": false },
+                    { "key": key2, "capture": true, "active": true, "name": "LG 27GP950", "virtual": false }
+                ]
+            }))
+            .unwrap()
+            .as_slice(),
+        )
+        .unwrap();
+
+        let mut captures = live_captures(&state, &inventory);
+        captures.sort_by(|left, right| {
+            left.index
+                .cmp(&right.index)
+                .then_with(|| left.id.cmp(right.id))
+        });
+        assert_eq!(captures.len(), 2);
+        assert_eq!((captures[0].index, captures[0].name, captures[0].current), (0, "DELL U2723QE", false));
+        assert_eq!((captures[1].index, captures[1].name, captures[1].current), (1, "LG 27GP950", true));
+    }
+
+    #[test]
+    fn auto_fit_never_sends_display_mode_ack_on_fullscreen_success_or_decline() {
+        let mut ops = MockOps {
+            initial_synced: false,
+            initial_attempts: 0,
+            refresh_result: Ok(true),
+            apply_result: Ok(Some(60)),
+            refresh_calls: 0,
+            apply_calls: Vec::new(),
+            acks: Vec::new(),
+            warnings: Vec::new(),
+        };
+        // Fullscreen auto-fit accepted: refreshes display menu once if uninitialized, never acks displayModeResult.
+        handle_auto_fit_with(&mut ops, 3840, 2160, 150, true, Ok(()));
+        assert!(ops.initial_synced);
+        assert_eq!(ops.refresh_calls, 1);
+        assert!(ops.acks.is_empty());
+
+        // Subsequent fullscreen auto-fit declined by macOS host: logs warning, never sends ack(0).
+        handle_auto_fit_with(
+            &mut ops,
+            3840,
+            2160,
+            150,
+            true,
+            Err("host declined auto-fit-stream".to_string()),
+        );
+        assert_eq!(ops.refresh_calls, 1);
+        assert!(ops.acks.is_empty());
+        assert!(ops
+            .warnings
+            .iter()
+            .any(|w| w.contains("host declined auto-fit-stream")));
     }
 }

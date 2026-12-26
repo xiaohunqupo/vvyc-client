@@ -53,6 +53,8 @@ pub struct HelloPayload {
     pub nat: NatProfile,
     pub signal_rtt_ms: u32,
     pub candidates: Vec<SignalCandidate>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stage3_swap: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -160,7 +162,9 @@ fn compute_tag(
     kind: &str,
     body: &str,
 ) -> Vec<u8> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(key).unwrap();
+    // Invariant: `key` is fixed at 32 bytes and HMAC-SHA256 accepts any key length.
+    let mut mac = Hmac::<Sha256>::new_from_slice(key)
+        .expect("HMAC-SHA256 accepts fixed 32-byte key");
     mac.update(b"piulink-v3|");
     mac.update(id.as_bytes());
     mac.update(b"|");
@@ -172,6 +176,12 @@ fn compute_tag(
     mac.update(b"|");
     mac.update(body.as_bytes());
     mac.finalize().into_bytes().to_vec()
+}
+
+fn retry_backoff_with_jitter(attempt: usize) -> Duration {
+    let base_ms = 100u64.saturating_mul(1u64 << attempt.min(4));
+    let jitter_ms = u64::from(rand::random::<u8>() % 80);
+    Duration::from_millis(base_ms + jitter_ms)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -375,7 +385,7 @@ impl SignalTransport for HttpSignalTransport {
                                 if stopping.load(Ordering::Acquire) {
                                     return Err(SignalError::Cancelled);
                                 }
-                                std::thread::sleep(Duration::from_millis(120));
+                                std::thread::sleep(retry_backoff_with_jitter(attempt));
                             }
                             Err(e) => {
                                 return Err(SignalError::Fatal(format!("invalid v3 signal resp: {e}")))
@@ -395,7 +405,7 @@ impl SignalTransport for HttpSignalTransport {
                         if stopping.load(Ordering::Acquire) {
                             return Err(SignalError::Cancelled);
                         }
-                        std::thread::sleep(Duration::from_millis(120));
+                        std::thread::sleep(retry_backoff_with_jitter(attempt));
                     }
                     Err(e) => return Err(SignalError::Fatal(format!("v3 signal failed: {e}"))),
                 }

@@ -254,7 +254,7 @@ impl VideoSink for MacVideoSink {
         data: &[u8],
         unit_type: i32,
         _frame_number: i32,
-        _frame_type: i32,
+        frame_type: i32,
         host_latency_100us: u16,
         _receive_time_ms: i64,
         _enqueue_time_ms: i64,
@@ -300,6 +300,9 @@ impl VideoSink for MacVideoSink {
                         let elapsed_us = t0.elapsed().as_micros().min(u32::MAX as u128) as u32;
                         self.decode_time_us.store(elapsed_us, Ordering::Relaxed);
                         let prev = self.frames_decoded.swap(total, Ordering::AcqRel);
+                        if total > prev {
+                            self.idr_backoff.reset();
+                        }
                         let emit_marker = self.headless
                             || std::env::var_os("PIULINK_TEST_HEADLESS_LOOPBACK").is_some();
                         if should_emit_headless_first_frame_marker(prev, total, emit_marker) {
@@ -311,7 +314,9 @@ impl VideoSink for MacVideoSink {
                     Err(code) => {
                         self.decode_errors.fetch_add(1, Ordering::Relaxed);
                         self.decoder.flush();
-                        if self.idr_backoff.should_request(std::time::Instant::now()) {
+                        // Never report a failed IDR (frame_type == 1) as success, otherwise
+                        // client-engine clears wait_idr and feeds P-frames with no reference.
+                        if frame_type == 1 || self.idr_backoff.should_request(std::time::Instant::now()) {
                             eprintln!("PiuLinkStream: VideoToolbox decode error {code}, requesting IDR");
                             -1
                         } else {
@@ -337,6 +342,8 @@ struct MacAudioSink {
     output: Option<CoreAudioOutput>,
     next_reopen_at: Option<std::time::Instant>,
     reopen_backoff: std::time::Duration,
+    fade_in_samples_remaining: usize,
+    fade_in_samples_total: usize,
     packets_played: Arc<AtomicU64>,
     audio_muted: Arc<AtomicBool>,
 }
@@ -359,6 +366,10 @@ impl MacAudioSink {
                 self.output = Some(out);
                 self.next_reopen_at = None;
                 self.reopen_backoff = std::time::Duration::from_millis(250);
+                let ramp_frames = ((self.sample_rate / 100).max(240)) as usize;
+                let total = ramp_frames.saturating_mul(self.channels.max(1) as usize);
+                self.fade_in_samples_total = total;
+                self.fade_in_samples_remaining = total;
             }
             Err(err) => {
                 eprintln!("PiuLinkStream: CoreAudio open failed ({err}), will retry");
@@ -379,11 +390,14 @@ impl AudioSink for MacAudioSink {
                 .as_ref()
                 .is_some_and(|out| out.take_reopen_requested());
             if needs_reopen {
-                eprintln!("PiuLinkStream: CoreAudio default output changed, reopening AudioUnit");
+                eprintln!("PiuLinkStream: CoreAudio default output changed, smoothly reopening AudioUnit");
                 self.output = None;
-                self.ring.clear();
                 self.next_reopen_at = None;
                 self.reopen_backoff = std::time::Duration::from_millis(250);
+                let ramp_frames = ((self.sample_rate / 100).max(240)) as usize;
+                let total = ramp_frames.saturating_mul(self.channels.max(1) as usize);
+                self.fade_in_samples_total = total;
+                self.fade_in_samples_remaining = total;
             }
             if self.output.is_none() {
                 let due = self
@@ -396,6 +410,19 @@ impl AudioSink for MacAudioSink {
             if self.audio_muted.load(Ordering::Acquire) {
                 let silence = vec![0i16; pcm.len()];
                 self.ring.push(&silence);
+            } else if self.fade_in_samples_remaining > 0 && self.fade_in_samples_total > 0 {
+                let mut ramped = pcm.to_vec();
+                let total = self.fade_in_samples_total;
+                for s in &mut ramped {
+                    if self.fade_in_samples_remaining == 0 {
+                        break;
+                    }
+                    let done = total - self.fade_in_samples_remaining;
+                    let gain = done as f32 / total as f32;
+                    *s = (f32::from(*s) * gain).round() as i16;
+                    self.fade_in_samples_remaining -= 1;
+                }
+                self.ring.push(&ramped);
             } else {
                 self.ring.push(pcm);
             }
@@ -523,6 +550,8 @@ impl ClientPlatformBridge for MacPlatformBridge {
             reopen_backoff: std::time::Duration::from_millis(250),
             packets_played: Arc::clone(&self.audio_packets_played),
             audio_muted: Arc::clone(&self.audio_muted),
+            fade_in_samples_remaining: 0,
+            fade_in_samples_total: 0,
         };
         sink.try_open_output();
         Some(Box::new(sink))
