@@ -75,7 +75,7 @@
     <Move SourceFiles="$(PublishDirectory)\vvyc-dxgi-sdr.exe" DestinationFolder="$(PublishDirectory)\engine\codecs" />
     <!-- Pure-Rust installers enable device access for both the Host UI and the engine. -->
     <Touch Files="$(PublishDirectory)\engine\piulink-device-access.required" AlwaysCreate="true" />
-    <Copy SourceFiles="$(MSBuildThisFileDirectory)..\..\..\LICENSE-vvyc.md;$(MSBuildThisFileDirectory)..\..\..\LICENSE.md" DestinationFolder="$(PublishDirectory)" />
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)..\..\..\..\LICENSE-vvyc.md;$(MSBuildThisFileDirectory)..\..\..\..\LICENSE.md" DestinationFolder="$(PublishDirectory)" />
     <Copy Condition="Exists('$(PiuLinkRustEngineDirectory)\scripts\vigembus_installer.exe')" SourceFiles="$(PiuLinkRustEngineDirectory)\scripts\vigembus_installer.exe" DestinationFolder="$(PublishDirectory)\engine\scripts" />
     <!-- The publish tree is recreated for each build. Rebind even when a previous
          build used a different staging directory and those older inputs still exist. -->

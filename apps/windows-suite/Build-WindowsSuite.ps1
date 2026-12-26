@@ -27,7 +27,7 @@ function Read-Product($file, $expectedName) {
 $hostProduct = Read-Product $HostMsi 'vvyc Host'
 $hostVersion = [version]$hostProduct['ProductVersion']
 $version = if ($SuiteVersion) { $SuiteVersion } else { $hostVersion }
-$clientProduct = Read-Product $ClientMsi 'vvyc Client'
+$clientProduct = Read-Product $ClientMsi 'VV远程'
 $clientVersion = [version]$clientProduct['ProductVersion']
 $rustHost = [int]($hostProduct['PIULINK_RUST_SUNSHINE_COEXISTENCE'] -eq '1')
 $standaloneHost = $HostMsi
@@ -60,7 +60,21 @@ try {
     }
     $file = "vvyc-Windows-$version-win-x64.exe"
     $buildOut = Join-Path $stage 'bundle'
-    & dotnet build $project -c Release -o $buildOut "-p:IntermediateOutputPath=$stage/obj/" "-p:ResumeBuildDir=$stage/native" "-p:CMakeExe=$((Get-Command cmake.exe -CommandType Application).Source)" "-p:SuiteVersion=$version" "-p:HostMsi=$HostMsi" "-p:ClientMsi=$ClientMsi" "-p:RustHost=$rustHost" @cache -p:NuGetAudit=false
+    $cmakeGenerator = 'Visual Studio 17 2022'
+    $probe = Join-Path $stage 'cmake-probe'
+    $null = New-Item -ItemType Directory -Path $probe
+    Set-Content -LiteralPath (Join-Path $probe 'CMakeLists.txt') -Value "cmake_minimum_required(VERSION 3.15)`nproject(probe LANGUAGES CXX)`nadd_library(probe SHARED probe.cpp)`n"
+    Set-Content -LiteralPath (Join-Path $probe 'probe.cpp') -Value 'int probe(){return 0;}'
+    $cmakeExe = @(Get-Command cmake.exe -CommandType Application | Where-Object { $_.Source -notmatch '(?i)mingw|WinLibs' } | Select-Object -ExpandProperty Source -First 1)
+    if (!$cmakeExe) { $cmakeExe = @((Get-Command cmake.exe -CommandType Application | Select-Object -First 1).Source) }
+    $cmakeExe = $cmakeExe[0]
+    & $cmakeExe -S $probe -B (Join-Path $probe 'build-2022') -G 'Visual Studio 17 2022' -A x64 *> $null
+    if ($LASTEXITCODE) {
+        $cmakeGenerator = 'Visual Studio 18 2026'
+        & $cmakeExe -S $probe -B (Join-Path $probe 'build-2026') -G $cmakeGenerator -A x64 *> $null
+        if ($LASTEXITCODE) { throw 'Cannot locate a Visual Studio CMake generator for the suite resume library.' }
+    }
+    & dotnet build $project -c Release -o $buildOut "-p:IntermediateOutputPath=$stage/obj/" "-p:ResumeBuildDir=$stage/native" "-p:CMakeExe=$cmakeExe" "-p:CMakeGenerator=$cmakeGenerator" "-p:SuiteVersion=$version" "-p:HostMsi=$HostMsi" "-p:ClientMsi=$ClientMsi" "-p:RustHost=$rustHost" @cache -p:NuGetAudit=false
     if ($LASTEXITCODE) { throw 'Windows suite build failed.' }
     Copy-Item -LiteralPath (Join-Path $buildOut $file) -Destination (Join-Path $out $file)
     Copy-Item -LiteralPath $standaloneHost -Destination (Join-Path $out "vvyc-host-$hostVersion-win-x64.msi")
