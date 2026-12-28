@@ -23,6 +23,11 @@ mod pads;
 #[cfg(windows)]
 mod performance;
 #[cfg(windows)]
+#[cfg(windows)]
+mod shell;
+#[cfg(windows)]
+mod shell_mist;
+#[cfg(windows)]
 mod stats_hud;
 #[cfg(windows)]
 mod stream_panel;

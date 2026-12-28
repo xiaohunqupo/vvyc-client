@@ -1,9 +1,9 @@
 use dioxus::prelude::*;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::commands::{Action, Backend, Reply};
+use crate::feature;
 
 use super::state::{save_product_mode, ProductMode};
 use super::super::actions::{announce, spawn_load_devices, start_stream, start_stream_view};
@@ -140,18 +140,13 @@ pub(crate) fn spawn_account_auth(mut state: Signal<MatteUiState>, register: bool
             )
         };
         std::thread::spawn(move || {
-            let result = crate::vvyc::authenticate(&server, &email, &password, register).and_then(|session| {
-                let _ = crate::vvyc::publish_self(&session);
-                let saved = crate::vvyc::sync_hosts(&session).unwrap_or(0);
-                let hosts = crate::vvyc::list_hosts(&session).unwrap_or_default();
-                Ok((session, saved, hosts))
-            });
+            let result = feature::login(&server, &email, &password, register);
             let event = match result {
-                Ok((session, saved, hosts)) => VvRemoteEvent::AccountFinished {
-                    status: format!("已登录 {}，同步了 {saved} 台设备。", session.email),
-                    email: session.email,
+                Ok(sync) => VvRemoteEvent::AccountFinished {
+                    status: format!("已登录 {}，同步了 {} 台设备。", sync.email, sync.saved),
+                    email: sync.email,
                     logged_in: true,
-                    hosts,
+                    hosts: sync.hosts,
                     error: None,
                     reload_devices: true,
                 },
@@ -243,27 +238,20 @@ pub(crate) fn spawn_account_sync(mut state: Signal<MatteUiState>) {
         st.tx.clone()
     };
     std::thread::spawn(move || {
-        let result = crate::vvyc::load_session()
-            .ok_or_else(|| "请先登录。".to_string())
-            .and_then(|session| {
-                let _ = crate::vvyc::publish_self(&session);
-                let saved = crate::vvyc::sync_hosts(&session)?;
-                let hosts = crate::vvyc::list_hosts(&session)?;
-                Ok((session.email, saved, hosts))
-            });
+        let result = feature::sync_logged_in_account();
         let event = match result {
-            Ok((email, saved, hosts)) => VvRemoteEvent::AccountFinished {
-                status: format!("已同步 {saved} 台设备。"),
-                email,
+            Ok(sync) => VvRemoteEvent::AccountFinished {
+                status: format!("已同步 {} 台设备。", sync.saved),
+                email: sync.email,
                 logged_in: true,
-                hosts,
+                hosts: sync.hosts,
                 error: None,
                 reload_devices: true,
             },
             Err(err) => VvRemoteEvent::AccountFinished {
                 status: err.clone(),
                 email: String::new(),
-                logged_in: crate::vvyc::load_session().is_some(),
+                logged_in: feature::account_logged_in(),
                 hosts: Vec::new(),
                 error: Some(err),
                 reload_devices: false,
@@ -307,10 +295,7 @@ pub(crate) fn spawn_vv_action(
     };
     let host_id = host.id.clone();
     std::thread::spawn(move || {
-        let result = crate::vvyc::load_session()
-            .ok_or_else(|| "请先登录。".to_string())
-            .and_then(|session| crate::vvyc::prepare_cloud_host(&session, &host))
-            .and_then(|input| find_saved_target(&host.name, &input));
+        let result = feature::prepare_cloud_target(&host);
         let event = match result {
             Ok(target) => VvRemoteEvent::ConnectPrepared {
                 host_id,
@@ -346,11 +331,11 @@ pub(crate) fn open_settings(mut state: Signal<MatteUiState>) {
     st.vv.client_lock_configured = super::state::client_lock_configured();
     st.vv.lock_current.clear();
     st.vv.revealed_password.clear();
-    st.draft_settings = crate::devices::load_default_stream_settings();
-    st.extra_connect_ports = crate::devices::extra_connect_ports();
+    st.draft_settings = feature::default_stream_settings();
+    st.extra_connect_ports = feature::extra_connect_ports();
     st.custom_port_input.clear();
     st.custom_port_error.clear();
-    st.rendezvous_servers_input = crate::devices::load_rendezvous_servers().join("\n");
+    st.rendezvous_servers_input = feature::load_rendezvous_servers().join("\n");
     st.rendezvous_servers_error.clear();
     st.rendezvous_servers_feedback.clear();
     let engine = crate::settings::load_host_engine_config();
@@ -386,7 +371,7 @@ pub(crate) fn persist_shared_stream_flag(
         update(&mut st.draft_settings);
         st.draft_settings.clone()
     };
-    crate::devices::save_default_stream_settings(&settings)
+    feature::save_default_stream_settings(&settings)
 }
 
 pub(crate) fn spawn_shared_autostart(mut state: Signal<MatteUiState>, enabled: bool) {
@@ -483,23 +468,18 @@ pub(crate) fn spawn_piu_save(
     };
     std::thread::spawn(move || {
         let prompt_tx = tx.clone();
-        let result = Backend::call(Action::Save(name, input), &cancel, move |prompt, answer| {
+        let result = feature::save_device(name, input, &cancel, move |prompt, answer| {
             let _ = prompt_tx.send(super::super::types::UiEvent::Prompt(serial, prompt, answer));
         });
         let event = match result {
-            Ok(Reply::Saved(device)) => VvRemoteEvent::PiuSaved {
+            Ok(device) => VvRemoteEvent::PiuSaved {
                 device: Some(device),
                 error: None,
                 connect,
             },
-            Ok(Reply::Cancelled) | Err(_) if cancel.load(Ordering::Acquire) => VvRemoteEvent::PiuSaved {
+            Err(_) if cancel.load(Ordering::Acquire) => VvRemoteEvent::PiuSaved {
                 device: None,
                 error: Some("已取消。".into()),
-                connect,
-            },
-            Ok(_) => VvRemoteEvent::PiuSaved {
-                device: None,
-                error: Some("设备保存失败。".into()),
                 connect,
             },
             Err(err) => VvRemoteEvent::PiuSaved {
@@ -562,7 +542,7 @@ pub(crate) fn spawn_piu_discover(mut state: Signal<MatteUiState>) {
         (st.tx.clone(), cancel)
     };
     std::thread::spawn(move || {
-        let event = match scan_lan_presence(&cancel) {
+        let event = match feature::scan_lan_presence(&cancel) {
             Ok((devices, reachable)) => VvRemoteEvent::PiuDiscovered {
                 devices,
                 reachable,
@@ -857,7 +837,7 @@ pub(crate) fn spawn_assist_connect(mut state: Signal<MatteUiState>) {
             .and_then(|session| {
                 let host = crate::vvyc::lookup_assist(&session, &device_code, &assist_code)?;
                 let target = crate::vvyc::prepare_assist_host(&session, &host, &device_code, &assist_code)
-                    .and_then(|input| find_saved_target(&host.name, &input))?;
+                    .and_then(|input| feature::find_saved_target(&host.name, &input))?;
                 Ok((host, target))
             });
         let event = match result {
@@ -1965,7 +1945,7 @@ pub(crate) fn lan_device_online(
 
 fn publish_lan_presence(tx: &tokio::sync::mpsc::UnboundedSender<UiEvent>) -> bool {
     let cancel = AtomicBool::new(false);
-    let Ok((discovered, reachable)) = scan_lan_presence(&cancel) else {
+    let Ok((discovered, reachable)) = feature::scan_lan_presence(&cancel) else {
         return true;
     };
     tx.send(UiEvent::Vv(VvRemoteEvent::LanPresence {
@@ -1975,104 +1955,8 @@ fn publish_lan_presence(tx: &tokio::sync::mpsc::UnboundedSender<UiEvent>) -> boo
     .is_ok()
 }
 
-fn scan_lan_presence(
-    cancel: &AtomicBool,
-) -> Result<(Vec<crate::commands::Device>, Vec<String>), String> {
-    let discovered = match Backend::call(Action::Discover, cancel, |_, _| {}) {
-        Ok(Reply::Discovered(devices)) => devices,
-        Ok(Reply::Cancelled) => return Err("操作已取消。".into()),
-        Ok(_) => return Err("局域网搜索失败。".into()),
-        Err(err) => return Err(err),
-    };
-    let saved = match Backend::call(Action::LoadDevices, cancel, |_, _| {}) {
-        Ok(Reply::Devices(devices)) => devices,
-        _ => Vec::new(),
-    };
-    let mut reachable = discovered
-        .iter()
-        .map(|device| device.address.clone())
-        .collect::<Vec<_>>();
-    let missing = saved
-        .iter()
-        .filter(|device| {
-            !discovered.iter().any(|item| {
-                item.target() == device.target()
-                    || device_address_matches(&device.address, &item.address)
-            })
-        })
-        .map(|device| {
-            if device.address.trim().is_empty() {
-                device.target().to_string()
-            } else {
-                device.address.clone()
-            }
-        })
-        .collect::<Vec<_>>();
-    reachable.extend(probe_lan_addresses(missing));
-    for device in &saved {
-        if reachable.iter().any(|item| {
-            device_address_matches(&device.address, item) || device_address_matches(device.target(), item)
-        }) && !reachable.iter().any(|item| item == &device.address)
-        {
-            reachable.push(device.address.clone());
-        }
-    }
-    Ok((discovered, reachable))
-}
-
-fn probe_lan_addresses(addresses: Vec<String>) -> Vec<String> {
-    if addresses.is_empty() {
-        return Vec::new();
-    }
-    let next = AtomicUsize::new(0);
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::scope(|scope| {
-        for _ in 0..addresses.len().min(16) {
-            let next = &next;
-            let addresses = &addresses;
-            let tx = tx.clone();
-            scope.spawn(move || {
-                while let Some(address) = addresses.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    if crate::native_session::probe_port(address, Duration::from_millis(700)).is_ok() {
-                        let _ = tx.send(address.clone());
-                    }
-                }
-            });
-        }
-    });
-    drop(tx);
-    rx.into_iter().collect()
-}
-
 pub(crate) fn device_address_matches(device_address: &str, needle: &str) -> bool {
-    let device_address = device_address.trim();
-    let needle = needle.trim();
-    if device_address.is_empty() || needle.is_empty() {
-        return false;
-    }
-    if device_address.eq_ignore_ascii_case(needle) {
-        return true;
-    }
-    device_address
-        .strip_prefix(needle)
-        .is_some_and(|rest| rest.starts_with(':'))
-        || needle
-            .strip_prefix(device_address)
-            .is_some_and(|rest| rest.starts_with(':'))
-}
-
-fn find_saved_target(name: &str, input: &str) -> Result<String, String> {
-    let cancel = AtomicBool::new(false);
-    let devices = Backend::call(Action::LoadDevices, &cancel, |_, _| {})?;
-    let Reply::Devices(devices) = devices else {
-        return Err("无法读取已保存的设备。".into());
-    };
-    devices
-        .iter()
-        .find(|device| device_address_matches(&device.address, input))
-        .or_else(|| devices.iter().find(|device| device.name == name))
-        .map(|device| device.target().to_string())
-        .ok_or_else(|| "设备已准备，但还没有出现在本机列表中。".to_string())
+    feature::device_address_matches(device_address, needle)
 }
 
 #[cfg(test)]

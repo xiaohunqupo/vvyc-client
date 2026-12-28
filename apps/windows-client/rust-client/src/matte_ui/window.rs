@@ -34,6 +34,8 @@ use crate::window::wide;
 
 use super::app::App;
 use super::types::*;
+use super::vv_app::VvApp;
+use super::vv_remote::community_ui_requested;
 
 pub(super) struct InstanceMutex(windows_sys::Win32::Foundation::HANDLE);
 
@@ -259,9 +261,12 @@ pub fn run_matte_window() {
         cfg = cfg.with_close_behaviour(WindowCloseBehaviour::LastWindowHides);
     }
 
-    dioxus::LaunchBuilder::desktop()
-        .with_cfg(cfg)
-        .launch(App);
+    let launch = dioxus::LaunchBuilder::desktop().with_cfg(cfg);
+    if community_ui_requested() {
+        launch.launch(App);
+    } else {
+        launch.launch(VvApp);
+    }
     crate::matte_ui::persist_client_lock_on_exit();
     crate::tray::stop();
 }

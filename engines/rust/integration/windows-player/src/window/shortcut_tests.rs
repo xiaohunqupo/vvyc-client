@@ -427,7 +427,7 @@ fn display_switch_hotkeys_and_title_tab_clicks_queue_display_tokens_without_hija
         );
         state
             .chrome
-            .replace(Some(std::rc::Rc::new(Chrome::new(window.0))));
+            .replace(Some(crate::shell::create(window.0)));
     }
 
     // 1. Ordinary Ctrl+2 must NOT be hijacked — it must forward '2' to the remote desktop!
@@ -464,7 +464,7 @@ fn display_switch_hotkeys_and_title_tab_clicks_queue_display_tokens_without_hija
         let chrome_ref = state.chrome.borrow();
         let chrome = chrome_ref.as_ref().unwrap();
         let captures = crate::stream_bar::capture_display_items();
-        let tabs = chrome.title_tabs_layout(area, true, &captures, None);
+        let tabs = chrome.title_tabs(area, true, &captures, None);
         assert_eq!(tabs.slots.len(), 2);
         tabs.slots[1].bounds
     };
@@ -504,7 +504,7 @@ fn borderless_window_toggle_strips_and_restores_frame_while_preserving_rect() {
     let window = TestWindow::new(&state);
     state
         .chrome
-        .replace(Some(std::rc::Rc::new(unsafe { Chrome::new(window.0) })));
+        .replace(Some(crate::shell::create(window.0)));
     unsafe {
         SetWindowPos(
             window.0,

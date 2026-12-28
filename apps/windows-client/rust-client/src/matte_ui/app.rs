@@ -28,9 +28,11 @@ use super::window::*;
 
 use super::app_events;
 use super::home::*;
-use super::vv_remote::{self, ModeSwitch, VvOverlay, VvRemoteHome, VvTitleActions, VV_REMOTE_CSS};
+use super::vv_remote::{
+    self, community_ui_requested, ModeSwitch, VvOverlay, VvRemoteHome, VvTitleActions, VV_REMOTE_CSS,
+};
 
-fn start_window_resize(e: MouseEvent, direction: ResizeDirection) {
+pub(super) fn start_window_resize(e: MouseEvent, direction: ResizeDirection) {
     e.stop_propagation();
     if e.trigger_button() != Some(MouseButton::Primary) {
         return;
@@ -41,8 +43,7 @@ fn start_window_resize(e: MouseEvent, direction: ResizeDirection) {
     }
 }
 
-#[component]
-pub(super) fn App() -> Element {
+pub(super) fn use_client_runtime() -> Signal<MatteUiState> {
     let open_host_on_start = use_hook(|| {
         std::env::args_os().any(|arg| arg == "--local-access" || arg == "--host")
     });
@@ -67,7 +68,7 @@ pub(super) fn App() -> Element {
         install_activation_handler(current_hwnd(), tx_hook.clone());
         spawn_load_devices(state);
         vv_remote::ensure_presence_loop(state);
-        if crate::vvyc::load_session().is_some() {
+        if crate::feature::account_logged_in() {
             vv_remote::spawn_account_sync(state);
         }
         spawn(async move {
@@ -154,6 +155,13 @@ pub(super) fn App() -> Element {
             });
         }
     });
+
+    state
+}
+
+#[component]
+pub(super) fn App() -> Element {
+    let mut state = use_client_runtime();
 
     let s = state.read();
     let root_classes = s.root_classes();
@@ -304,7 +312,9 @@ pub(super) fn App() -> Element {
                             let win = window();
                             win.set_maximized(!win.is_maximized());
                         },
-                        ModeSwitch { state }
+                        if community_ui_requested() {
+                            ModeSwitch { state }
+                        }
                         div { class: "v6-topinner",
                             div { class: "p-brand-wrap",
                                 button {

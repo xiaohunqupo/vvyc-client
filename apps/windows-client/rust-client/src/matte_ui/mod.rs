@@ -2,6 +2,7 @@ mod actions;
 mod ai_drawer;
 mod app;
 mod app_events;
+mod vv_app;
 mod home;
 mod host_overview;
 mod modals_connection;

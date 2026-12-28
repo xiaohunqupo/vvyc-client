@@ -60,8 +60,8 @@ pub(crate) use system::{
     save_matte_theme, system_prefers_dark, Appearance, Layout, MatteTheme,
 };
 pub(crate) use theme::{
-    load_matte_reduced_motion, load_matte_theme, load_matte_transparent,
-    save_matte_reduced_motion, save_matte_transparent,
+    load_matte_reduced_motion, load_matte_theme, load_matte_transparent, load_player_ui,
+    save_matte_reduced_motion, save_matte_transparent, save_player_ui,
 };
 pub(crate) const APPEARANCE_CHANGED: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 20;
 pub(super) const OFFICIAL_RENDEZVOUS_HOST: &str = "piulink.atipiu.org";

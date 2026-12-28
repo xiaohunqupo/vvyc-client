@@ -18,6 +18,7 @@ use crate::{
     chrome::{self, Button, Chrome},
     compact::CompactWindow,
     loading::Phase as WaitPhase,
+    shell,
     system_keys::SYSTEM_KEY,
 };
 use piulink_windows_player::{Input, StartupPhase};
@@ -110,7 +111,7 @@ unsafe fn wndproc_inner(
             ScreenToClient(window, &mut position);
             let area = client_area(window);
             if let Some(chrome) = state.chrome.borrow().as_ref() {
-                return chrome.hit_for_mode(
+                return chrome.hit(
                     area,
                     position.x,
                     position.y,
@@ -160,7 +161,7 @@ unsafe fn wndproc_inner(
             return DefWindowProcW(window, message, wparam, lparam);
         }
         WM_DPICHANGED => {
-            state.chrome.replace(Some(std::rc::Rc::new(Chrome::new(window))));
+            state.chrome.replace(Some(shell::create(window)));
             state.reset_surface_retry();
             let suggested = (lparam as *const RECT).as_ref().copied();
             if let Some(next) = target_rect_for_dpi_change(

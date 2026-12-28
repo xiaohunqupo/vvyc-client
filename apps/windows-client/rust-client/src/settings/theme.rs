@@ -202,6 +202,115 @@ pub(crate) fn save_matte_reduced_motion(value: bool) -> Result<(), String> {
     save_appearance_bool("MatteReducedMotion", value)
 }
 
+/// Which skin the stream window uses. `classic` keeps the shipped chrome;
+/// `mist` selects the Plan B Mist-Teal cockpit shell.
+pub(crate) fn load_player_ui() -> String {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::{
+        Foundation::ERROR_SUCCESS,
+        System::Registry::{
+            RegCloseKey, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+            RRF_RT_REG_SZ,
+        },
+    };
+    let path = wide(APPEARANCE_KEY);
+    let field = wide("PlayerUi");
+    let mut key: HKEY = null_mut();
+    let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_READ, &mut key) };
+    if rc != ERROR_SUCCESS || key.is_null() {
+        return "mist".to_owned();
+    }
+    let mut bytes = 0u32;
+    let query_len = unsafe {
+        RegGetValueW(
+            key,
+            null(),
+            field.as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            null_mut(),
+            &mut bytes,
+        )
+    };
+    let parsed = if query_len == ERROR_SUCCESS && (2..=64).contains(&bytes) && bytes % 2 == 0 {
+        let mut buf = vec![0u16; bytes as usize / 2];
+        let query_val = unsafe {
+            RegGetValueW(
+                key,
+                null(),
+                field.as_ptr(),
+                RRF_RT_REG_SZ,
+                null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        if query_val == ERROR_SUCCESS {
+            let end = buf.iter().position(|&u| u == 0).unwrap_or(buf.len());
+            let raw = OsString::from_wide(&buf[..end]).to_string_lossy().into_owned();
+            match raw.trim().to_ascii_lowercase().as_str() {
+                "classic" => "classic".to_owned(),
+                "mist" | "mist-teal" | "cockpit" => "mist".to_owned(),
+                _ => "mist".to_owned(),
+            }
+        } else {
+            "mist".to_owned()
+        }
+    } else {
+        "mist".to_owned()
+    };
+    unsafe { RegCloseKey(key) };
+    parsed
+}
+
+pub(crate) fn save_player_ui(value: &str) -> Result<(), String> {
+    use windows_sys::Win32::{
+        Foundation::ERROR_SUCCESS,
+        System::Registry::{
+            RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
+            REG_SZ,
+        },
+    };
+    let normalized = match value.trim().to_ascii_lowercase().as_str() {
+        "classic" => "classic",
+        _ => "mist",
+    };
+    let mut key: HKEY = null_mut();
+    let result = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            wide(APPEARANCE_KEY).as_ptr(),
+            0,
+            null(),
+            0,
+            KEY_SET_VALUE,
+            null(),
+            &mut key,
+            null_mut(),
+        )
+    };
+    if result != ERROR_SUCCESS || key.is_null() {
+        return Err(format!("无法打开本机外观设置（{result}）。"));
+    }
+    let data = wide(normalized);
+    let rc = unsafe {
+        RegSetValueExW(
+            key,
+            wide("PlayerUi").as_ptr(),
+            0,
+            REG_SZ,
+            data.as_ptr().cast(),
+            (data.len() * 2) as u32,
+        )
+    };
+    unsafe { RegCloseKey(key) };
+    if rc != ERROR_SUCCESS {
+        return Err(format!("无法保存本机外观设置（{rc}）。"));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod matte_theme_default_tests {
     use super::{parse_matte_theme_or_default, MatteTheme};

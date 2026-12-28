@@ -133,6 +133,18 @@ impl Chrome {
         }
     }
 
+    /// Builds a `Chrome` with no window, for geometry-only tests.
+    #[cfg(test)]
+    pub(crate) fn new_for_test(dpi: i32) -> Self {
+        Self {
+            dpi,
+            title: std::ptr::null_mut(),
+            body: std::ptr::null_mut(),
+            heading: std::ptr::null_mut(),
+            waiting: loading::Palette::new(true),
+        }
+    }
+
     pub fn viewport(&self, mut area: RECT, fullscreen: bool) -> RECT {
         if !fullscreen {
             area.top = title_height(self.dpi).min(area.bottom);
@@ -1118,8 +1130,18 @@ pub unsafe fn set_fullscreen(window: HWND, fullscreen: bool) {
     }
 
     fn title_controls(&self, area: RECT) -> RECT {
+        self.title_controls_rect(area)
+    }
+
+    /// Exposes the "串流控制" pill geometry to alternate shells.
+    pub(crate) fn title_controls_rect(&self, area: RECT) -> RECT {
         let right = self.title_button(area, Button::Minimize).left - self.s(9);
         rect(right - self.s(94), self.s(7), self.s(94), self.s(30))
+    }
+
+    /// Exposes a caption button's geometry to alternate shells.
+    pub(crate) fn title_button_rect(&self, area: RECT, button: Button) -> RECT {
+        self.title_button(area, button)
     }
 
     pub fn menu_anchor(&self, area: RECT, fullscreen: bool) -> (i32, i32) {

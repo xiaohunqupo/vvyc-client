@@ -1,8 +1,9 @@
 use crate::{
-    chrome::{self, Chrome},
+    chrome,
     frame_pacing::FramePacer,
     mappings,
     pads::Pads,
+    shell,
     virtual_pad::VirtualPad,
 };
 use piulink_windows_player::{
@@ -204,14 +205,14 @@ pub fn run() -> io::Result<()> {
         } else {
             None
         };
-        state.chrome.replace(Some(std::rc::Rc::new(Chrome::new(window))));
+        state.chrome.replace(Some(shell::create(window)));
         SetWindowLongPtrW(window, GWLP_USERDATA, (&*state as *const state::State) as isize);
         if let Some(drop_rx) =
             drop_target::register_drop_target(window, DROP_EVENT, state.controls.virtual_file_drag)
         {
             state.drop_receiver.replace(Some(drop_rx));
         }
-        Chrome::apply(window);
+        shell::apply_frame(window);
         start_wait_animation(window);
         ShowWindow(window, SW_SHOWNORMAL);
         UpdateWindow(window);

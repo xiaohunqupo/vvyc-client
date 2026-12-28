@@ -4,7 +4,7 @@ use super::{
     state::{Picture, PictureFormat, State},
     NEW_FRAME,
 };
-use crate::{chrome::Chrome, ipc::MicrophoneState};
+use crate::{ipc::MicrophoneState, shell::paint_video_matte};
 use piulink_windows_player::{Packed444Format, PresentOutcome, VideoSurface};
 use std::{
     ptr::null_mut,
@@ -318,7 +318,7 @@ impl State {
                     info.simple_lines(frame.width, frame.height)
                 };
                 if let Ok(mut hud) = self.stats_hud.try_borrow_mut() {
-                    let _ = hud.update(window, skin, panel, &lines);
+                    let _ = hud.update(window, skin.as_ref(), panel, &lines);
                 }
             }
             if let Some(info) = pending_hud_log {
@@ -515,7 +515,7 @@ impl State {
                 || target.right != viewport.right
                 || target.bottom != viewport.bottom
             {
-                Chrome::paint_video_matte(dc, viewport);
+                paint_video_matte(dc, viewport);
             }
             let painted = on_gpu
                 || (!frame.format.hdr()

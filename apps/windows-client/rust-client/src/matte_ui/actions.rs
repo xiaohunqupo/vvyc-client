@@ -116,10 +116,7 @@ pub(super) fn spawn_load_devices(state: Signal<MatteUiState>) {
     let tx = state.read().tx.clone();
     std::thread::spawn(move || {
         let cancel = AtomicBool::new(false);
-        let res = Backend::call(Action::LoadDevices, &cancel, |_, _| {}).map(|reply| match reply {
-            Reply::Devices(devices) => devices,
-            _ => Vec::new(),
-        });
+        let res = crate::feature::load_devices_with(&cancel);
         let _ = tx.send(UiEvent::DevicesLoaded(res));
     });
 }

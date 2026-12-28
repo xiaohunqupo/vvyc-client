@@ -18,11 +18,28 @@ impl ProductMode {
     }
 
     fn parse(value: &str) -> Self {
-        if value.trim() == "community" {
-            Self::Community
-        } else {
-            Self::VvRemote
+        match value.trim().to_ascii_lowercase().as_str() {
+            "community" | "piulink" => Self::Community,
+            _ => Self::VvRemote,
         }
+    }
+
+    /// Default is VVYC. The original PiuLink matte UI is opt-in via flag or env.
+    /// `--classic-ui` / `--original-ui` never reach this resolver: `run_window`
+    /// sends those launches to the Win32 workbench instead.
+    pub(crate) fn resolve_from(
+        args: impl IntoIterator<Item = impl AsRef<str>>,
+        env: Option<&str>,
+    ) -> Self {
+        if args
+            .into_iter()
+            .any(|arg| matches!(arg.as_ref(), "--piulink-ui" | "--community-ui"))
+        {
+            return Self::Community;
+        }
+        env.map(Self::parse)
+            .filter(|mode| *mode == Self::Community)
+            .unwrap_or(Self::VvRemote)
     }
 }
 
@@ -303,7 +320,7 @@ pub(crate) fn format_session_duration(secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::format_session_duration;
+    use super::{format_session_duration, ProductMode};
 
     #[test]
     fn session_duration_uses_clock_format() {
@@ -311,17 +328,65 @@ mod tests {
         assert_eq!(format_session_duration(241), "00:04:01");
         assert_eq!(format_session_duration(3661), "01:01:01");
     }
+
+    #[test]
+    fn default_client_ui_is_vvyc_unless_original_flag_is_set() {
+        assert_eq!(
+            ProductMode::resolve_from(["vvyc.exe"], None),
+            ProductMode::VvRemote
+        );
+        assert_eq!(
+            ProductMode::resolve_from(["vvyc.exe", "--piulink-ui"], None),
+            ProductMode::Community
+        );
+        assert_eq!(
+            ProductMode::resolve_from(["vvyc.exe", "--community-ui"], None),
+            ProductMode::Community
+        );
+        assert_eq!(
+            ProductMode::resolve_from(["vvyc.exe"], Some("piulink")),
+            ProductMode::Community
+        );
+        assert_eq!(
+            ProductMode::resolve_from(["vvyc.exe"], Some("vvyc")),
+            ProductMode::VvRemote
+        );
+        assert_eq!(
+            ProductMode::resolve_from(["vvyc.exe", "--classic-ui"], None),
+            ProductMode::VvRemote,
+            "classic Win32 UI is selected in lib.rs, not as a matte product mode"
+        );
+        assert_eq!(
+            ProductMode::resolve_from(["vvyc.exe", "--original-ui"], None),
+            ProductMode::VvRemote,
+            "original Win32 UI is selected in lib.rs, not as a matte product mode"
+        );
+        assert_eq!(
+            ProductMode::resolve_from(["vvyc.exe"], Some("classic")),
+            ProductMode::VvRemote
+        );
+        assert_eq!(
+            ProductMode::resolve_from(["vvyc.exe"], Some("original")),
+            ProductMode::VvRemote
+        );
+    }
 }
 
 fn mode_path() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("VVYC").join("ui-mode.txt"))
 }
 
+/// Default launch uses the VVYC UI. A previously saved `community` mode is
+/// ignored so the product no longer silently falls back to the original shell.
 pub(crate) fn load_product_mode() -> ProductMode {
-    mode_path()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .map(|text| ProductMode::parse(&text))
-        .unwrap_or(ProductMode::VvRemote)
+    ProductMode::resolve_from(
+        std::env::args_os().filter_map(|arg| arg.to_str().map(str::to_owned)),
+        std::env::var("VVYC_CLIENT_UI").ok().as_deref(),
+    )
+}
+
+pub(crate) fn community_ui_requested() -> bool {
+    load_product_mode() == ProductMode::Community
 }
 
 pub(crate) fn piu_device_id(target: &str) -> String {

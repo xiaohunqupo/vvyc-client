@@ -1,4 +1,4 @@
-use crate::chrome::Chrome;
+use crate::shell::PlayerShell;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
@@ -100,7 +100,7 @@ impl StatsHud {
     pub unsafe fn update(
         &mut self,
         owner: HWND,
-        chrome: &Chrome,
+        chrome: &dyn PlayerShell,
         panel: RECT,
         lines: &[String; 4],
     ) -> bool {
@@ -188,7 +188,7 @@ unsafe fn render_layered(
     screen_y: i32,
     width: i32,
     height: i32,
-    chrome: &Chrome,
+    chrome: &dyn PlayerShell,
     lines: &[String; 4],
 ) -> bool {
     let screen_dc = GetDC(null_mut());

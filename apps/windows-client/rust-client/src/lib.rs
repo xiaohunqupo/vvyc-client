@@ -6,6 +6,7 @@ mod cli;
 mod clipboard;
 mod commands;
 mod devices;
+mod feature;
 mod invite;
 mod matte_icons;
 mod matte_theme;
@@ -26,11 +27,28 @@ mod window_style;
 
 pub fn run_window() {
     piulink_host_core::product::migrate_windows_product_dirs();
-    if std::env::args_os().any(|arg| arg == "--classic-ui") {
+    // Default shell is the VVYC UI. Functions stay in `feature` so later
+    // PiuLink updates can be synced without taking their window.
+    // `--classic-ui` / `--original-ui` keep the original Win32 workbench.
+    // `--piulink-ui` opens the PiuLink compatibility window.
+    if wants_classic_ui() {
         window::run();
     } else {
         matte_ui::run_matte_window();
     }
+}
+
+fn wants_classic_ui() -> bool {
+    std::env::args_os().any(|arg| arg == "--classic-ui" || arg == "--original-ui")
+        || matches!(
+            std::env::var("VVYC_CLIENT_UI")
+                .ok()
+                .as_deref()
+                .map(str::trim)
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            Some("classic" | "original")
+        )
 }
 
 pub fn run_cli() -> std::process::ExitCode {

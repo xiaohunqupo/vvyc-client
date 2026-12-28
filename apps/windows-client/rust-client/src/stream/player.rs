@@ -61,6 +61,12 @@ impl Player {
             "light"
         };
         command.env("PIULINK_PLAYER_APPEARANCE", theme);
+        // Skin selection is a client-level preference; forward it so the player
+        // never has to read the client's settings store itself.
+        command.env("PIULINK_PLAYER_UI", crate::settings::load_player_ui());
+        if std::env::args_os().any(|arg| arg == "--classic-player-ui") {
+            command.arg("--classic-player-ui");
+        }
         if let Some(parent) = self.0.parent() {
             command.current_dir(parent);
         }
