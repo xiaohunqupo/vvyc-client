@@ -1,8 +1,134 @@
 // Included inside MainFrameViewController so the shared home can call the same
 // pairing, discovery, app-selection, stream, and file-transfer paths as UIKit.
-#import <objc/runtime.h>
 
 static const void *kPLMatteSettingsScopeAssocKey = &kPLMatteSettingsScopeAssocKey;
+
+// Normalizes a LAN/ULA local hint from an invite URL.
+// Intentionally excludes fe80::/10 link-local IPv6 addresses (accepting only ULA fc00::/7)
+// to match engines/rust/tunnel invite.rs.
+static NSString *PLNormalizeInviteLocalHint(NSString *rawHint) {
+    if (![rawHint isKindOfClass:NSString.class]) return nil;
+    NSString *h = [rawHint stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!h.length || [h rangeOfString:@"%"].location != NSNotFound) return nil;
+
+    NSString *hostPart = nil;
+    NSInteger port = 0;
+    BOOL hasPort = NO;
+
+    if ([h hasPrefix:@"["]) {
+        NSRange closeBracket = [h rangeOfString:@"]"];
+        if (closeBracket.location == NSNotFound || closeBracket.location <= 1) return nil;
+        hostPart = [h substringWithRange:NSMakeRange(1, closeBracket.location - 1)];
+        NSString *rest = [h substringFromIndex:closeBracket.location + 1];
+        if (rest.length > 0) {
+            if (![rest hasPrefix:@":"] || rest.length <= 1) return nil;
+            NSString *portStr = [rest substringFromIndex:1];
+            for (NSUInteger i = 0; i < portStr.length; i++) {
+                unichar c = [portStr characterAtIndex:i];
+                if (c < '0' || c > '9') return nil;
+            }
+            port = portStr.integerValue;
+            if (port < 1024 || port > 65514) return nil;
+            hasPort = YES;
+        }
+    } else {
+        NSArray<NSString *> *parts = [h componentsSeparatedByString:@":"];
+        if (parts.count == 1) {
+            hostPart = h;
+        } else if (parts.count == 2) {
+            hostPart = parts[0];
+            NSString *portStr = parts[1];
+            if (!hostPart.length || !portStr.length) return nil;
+            for (NSUInteger i = 0; i < portStr.length; i++) {
+                unichar c = [portStr characterAtIndex:i];
+                if (c < '0' || c > '9') return nil;
+            }
+            port = portStr.integerValue;
+            if (port < 1024 || port > 65514) return nil;
+            hasPort = YES;
+        } else {
+            hostPart = h;
+        }
+    }
+
+    const char *cstr = hostPart.UTF8String;
+    if (!cstr) return nil;
+
+    struct in_addr addr4;
+    if (inet_pton(AF_INET, cstr, &addr4) == 1) {
+        uint32_t ip = ntohl(addr4.s_addr);
+        uint8_t o0 = (uint8_t)((ip >> 24) & 0xFF);
+        uint8_t o1 = (uint8_t)((ip >> 16) & 0xFF);
+        BOOL isPrivateOrCgnat = (o0 == 10) ||
+                                (o0 == 172 && o1 >= 16 && o1 <= 31) ||
+                                (o0 == 192 && o1 == 168) ||
+                                (o0 == 100 && o1 >= 64 && o1 <= 127);
+        if (!isPrivateOrCgnat) return nil;
+        return [NSString stringWithFormat:@"%s:%ld", cstr, (long)(hasPort ? port : 48989)];
+    }
+
+    struct in6_addr addr6;
+    if (inet_pton(AF_INET6, cstr, &addr6) == 1) {
+        BOOL isV4Mapped = (addr6.s6_addr[0] == 0 && addr6.s6_addr[1] == 0 &&
+                           addr6.s6_addr[2] == 0 && addr6.s6_addr[3] == 0 &&
+                           addr6.s6_addr[4] == 0 && addr6.s6_addr[5] == 0 &&
+                           addr6.s6_addr[6] == 0 && addr6.s6_addr[7] == 0 &&
+                           addr6.s6_addr[8] == 0 && addr6.s6_addr[9] == 0 &&
+                           addr6.s6_addr[10] == 0xFF && addr6.s6_addr[11] == 0xFF);
+        BOOL isUniqueLocal = !isV4Mapped && ((addr6.s6_addr[0] & 0xFE) == 0xFC);
+        if (!isUniqueLocal) return nil;
+        return [NSString stringWithFormat:@"[%s]:%ld", cstr, (long)(hasPort ? port : 48989)];
+    }
+
+    return nil;
+}
+
+static inline BOOL PLIsHex64(NSString *value) {
+    if (![value isKindOfClass:NSString.class] || value.length != 64) return NO;
+    static NSCharacterSet *nonHex = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        nonHex = [[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"] invertedSet];
+    });
+    return [value rangeOfCharacterFromSet:nonHex].location == NSNotFound;
+}
+
+static NSString *PLNormalizeRendezvousBase(NSString *raw) {
+    if (![raw isKindOfClass:NSString.class]) return nil;
+    NSString *trimmed = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!trimmed.length) return nil;
+    if (![trimmed.lowercaseString hasPrefix:@"https://"]) return nil;
+    return [trimmed hasSuffix:@"/"] ? trimmed : [trimmed stringByAppendingString:@"/"];
+}
+
+static NSArray<NSString *> *PLConfiguredRendezvousServers(void) {
+    NSMutableArray<NSString *> *result = [NSMutableArray array];
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    id configuredList = [defaults objectForKey:@"PiuLink.RendezvousServers"];
+    if ([configuredList isKindOfClass:NSArray.class]) {
+        for (id item in (NSArray *)configuredList) {
+            NSString *norm = PLNormalizeRendezvousBase(item);
+            if (norm.length && ![result containsObject:norm]) [result addObject:norm];
+        }
+    } else if ([configuredList isKindOfClass:NSString.class]) {
+        NSCharacterSet *seps = [NSCharacterSet characterSetWithCharactersInString:@",\r\n;"];
+        for (NSString *part in [(NSString *)configuredList componentsSeparatedByCharactersInSet:seps]) {
+            NSString *norm = PLNormalizeRendezvousBase(part);
+            if (norm.length && ![result containsObject:norm]) [result addObject:norm];
+        }
+    }
+    NSString *single = PLNormalizeRendezvousBase([defaults stringForKey:@"PiuLink.RendezvousServer"]);
+    if (single.length && ![result containsObject:single]) [result addObject:single];
+    NSArray<NSString *> *fallback = @[
+        @"https://piulink.atipiu.org:8443/piulink/",
+        @"https://atipiu.org:8443/piulink/",
+        @"https://47.93.41.226:8443/piulink/"
+    ];
+    for (NSString *base in fallback) {
+        if (![result containsObject:base]) [result addObject:base];
+    }
+    return [result copy];
+}
 
 static inline void PLComputeAlignedNativeAutoResolution(int *outWidth, int *outHeight) {
     CGRect nativeBounds = UIScreen.mainScreen.nativeBounds;
@@ -630,9 +756,15 @@ static inline NSString *PLHostStreamPrefsDefaultsKey(NSString *uuid) {
         _plWebAccessAttempt = nil;
         _awaitingAccess = NO;
     }
-    if (!_plWebConnectID.length) return;
+    if (!_plWebConnectID.length) {
+        [PLDeviceAccess setPendingPassword:nil forHostId:nil];
+        return;
+    }
+    NSString *closingConnectID = _plWebConnectID;
     _plWebConnectID = nil;
     _plWebAccessAnswer = nil;
+    [PLDeviceAccess setPendingPassword:nil forHostId:closingConnectID];
+    [PLDeviceAccess setPendingPassword:nil forHostId:nil];
     [_plMatteWeb updatePairing:@{@"type":@"dismiss"}];
     [_plMatteWeb updateConnecting:NO message:nil hostID:nil];
 }
@@ -701,6 +833,25 @@ static inline NSString *PLHostStreamPrefsDefaultsKey(NSString *uuid) {
             errorText = (detail.length && ![detail isEqualToString:defaultPrompt]) ? detail : @"";
         }
         NSString *hostTitle = PLHostDisplayName(host) ?: @"连接确认";
+        NSString *pendingRemotePwd = (![mode isEqualToString:@"connecting"] && !errorText.length && !busy && answer)
+            ? [PLDeviceAccess consumePendingPasswordForHostId:host.uuid]
+            : nil;
+        if (pendingRemotePwd.length > 0) {
+            [owner->_plMatteWeb updatePairing:@{
+                @"mode": mode,
+                @"title": hostTitle,
+                @"hostName": hostTitle,
+                @"fingerprint": fingerprint ?: @"",
+                @"statusText": @"正在使用输入的密码验证连接…",
+                @"expectedUuid": host.uuid ?: @"",
+                @"waitingHost": @(waitingHost),
+                @"busy": @(YES),
+                @"clearPassword": @(NO),
+                @"error": @"",
+            }];
+            answer(pendingRemotePwd, NO, NO);
+            return;
+        }
         [owner->_plMatteWeb updatePairing:@{
             @"mode": mode,
             @"title": hostTitle,
@@ -721,11 +872,23 @@ static inline NSString *PLHostStreamPrefsDefaultsKey(NSString *uuid) {
     if (!answer) return;
     BOOL approval = [command isEqualToString:@"requestOwnerApproval"];
     id password = args.firstObject;
+    BOOL hasRememberArg = [command isEqualToString:@"submitAccessPasswordWithRemember"] && args.count >= 2;
+    BOOL remember = hasRememberArg && [args[1] isKindOfClass:NSNumber.class] && [args[1] boolValue];
     if (!approval) {
         if (![password isKindOfClass:NSString.class] || ![password length]) return;
         if (((NSString *)password).length > 256) {
             [_plMatteWeb toast:@"连接密码长度不能超过 256 个字符。"];
             return;
+        }
+        if (_plWebConnectID.length) {
+            if (remember) {
+                [PLDeviceAccess setPendingRememberPassword:(NSString *)password forHostID:_plWebConnectID];
+            } else {
+                [PLDeviceAccess setPendingRememberPassword:nil forHostID:_plWebConnectID];
+                if (hasRememberArg) {
+                    [PLDeviceAccess clearRememberedPasswordForHostID:_plWebConnectID];
+                }
+            }
         }
     }
     // Keep _plWebAccessAnswer active while waiting for Host approval or retrying passwords;
@@ -887,7 +1050,19 @@ static inline NSString *PLHostStreamPrefsDefaultsKey(NSString *uuid) {
 }
 
 - (void)plWebDiscoverEnteredHost:(NSString *)route {
-    if (!route.length || _plResolvingRoute || _plWebConnectID.length) return;
+    [self plWebDiscoverEnteredHost:route autoConnect:NO];
+}
+
+- (void)plWebDiscoverEnteredHost:(NSString *)route autoConnect:(BOOL)autoConnect {
+    if (!route.length || _plResolvingRoute || _plWebConnectID.length) {
+        if (autoConnect) {
+            [PLDeviceAccess setPendingPassword:nil forHostId:nil];
+            NSString *msg = !route.length ? @"请输入有效的 9 位远程代码、IP 或邀请链接" : @"已有正在进行的连接，请先取消或等待完成";
+            NSString *js = [NSString stringWithFormat:@"if(window.onHeroConnectError)window.onHeroConnectError(%@);", PLWebJSONString(msg)];
+            [_plMatteWeb evaluateJavaScript:js completionHandler:nil];
+        }
+        return;
+    }
     NSString *inviteHostID = [PiuLinkInvite hostID:route];
     BOOL isInvite = inviteHostID.length > 0;
     NSString *connectToken = isInvite ? inviteHostID : @"__manual_add__";
@@ -943,8 +1118,8 @@ static inline NSString *PLHostStreamPrefsDefaultsKey(NSString *uuid) {
                 }
                 owner->_plHostToReveal = [stored.uuid copy];
                 [owner updateHosts];
-                if (stored.pairState != PairStatePaired || !stored.serverCert.length) {
-                    // Seamlessly transition the open Matte modal in-place to waiting + password authorization.
+                if (autoConnect || stored.pairState != PairStatePaired || !stored.serverCert.length) {
+                    // Seamlessly transition the open Matte modal in-place to waiting + password authorization or stream launch.
                     [owner plWebConnectOnlineHost:stored];
                 } else {
                     [owner plCompleteWebConnection];
@@ -953,6 +1128,164 @@ static inline NSString *PLHostStreamPrefsDefaultsKey(NSString *uuid) {
             });
         }];
     });
+}
+
+- (void)plWebConnectByRemoteCode:(NSString *)rawCode password:(NSString *)password {
+    NSString *trimmed = [rawCode isKindOfClass:NSString.class] ? [rawCode trim] : @"";
+    if (!trimmed.length) {
+        [PLDeviceAccess setPendingPassword:nil forHostId:nil];
+        [_plMatteWeb evaluateJavaScript:@"if(window.onHeroConnectError)window.onHeroConnectError('请输入 9 位远程代码或地址');" completionHandler:nil];
+        return;
+    }
+    if (_plResolvingRoute || _plWebConnectID.length) {
+        [PLDeviceAccess setPendingPassword:nil forHostId:nil];
+        [_plMatteWeb evaluateJavaScript:@"if(window.onHeroConnectError)window.onHeroConnectError('已有正在进行的连接，请先取消或等待完成');" completionHandler:nil];
+        return;
+    }
+    NSString *trimmedPwd = [password isKindOfClass:NSString.class] ? [password trim] : @"";
+    NSMutableString *digits = [NSMutableString string];
+    for (NSUInteger i = 0; i < trimmed.length; i++) {
+        unichar c = [trimmed characterAtIndex:i];
+        if (c == ' ' || c == '-' || c == '\t' || c == 0x3000 || c == 0xFF0D || c == 0x2013 || c == 0x2014) continue;
+        if (c >= 0xFF10 && c <= 0xFF19) c = (unichar)('0' + (c - 0xFF10));
+        if (c >= '0' && c <= '9') [digits appendFormat:@"%C", c];
+        else { digits = nil; break; }
+    }
+    if (!digits || digits.length != 9 || [digits characterAtIndex:0] == '0') {
+        if ([self plIsDirectRoute:trimmed] || [PiuLinkInvite hostID:trimmed].length) {
+            [PLDeviceAccess setPendingPassword:(trimmedPwd.length ? trimmedPwd : nil)
+                                     forHostId:[PiuLinkInvite hostID:trimmed]];
+            [self plWebDiscoverEnteredHost:trimmed autoConnect:YES];
+        } else {
+            [PLDeviceAccess setPendingPassword:nil forHostId:nil];
+            [_plMatteWeb evaluateJavaScript:@"if(window.onHeroConnectError)window.onHeroConnectError('请输入有效的 9 位远程代码、IP 或邀请链接');" completionHandler:nil];
+        }
+        return;
+    }
+
+    NSArray<NSString *> *servers = PLConfiguredRendezvousServers();
+    NSData *bodyData = [[NSString stringWithFormat:@"{\"code\":\"%@\"}", digits] dataUsingEncoding:NSUTF8StringEncoding];
+    NSString *pendingPasswordCopy = trimmedPwd.length ? [trimmedPwd copy] : nil;
+
+    _plResolvingRoute = YES;
+    _plWebConnectID = @"__remote_code__";
+    NSUInteger generation = ++_plWebRouteGeneration;
+    [_plMatteWeb updateConnecting:YES message:@"正在解析 9 位远程代码…" hostID:@"__remote_code__"];
+
+    __weak typeof(self) weakSelf = self;
+    __block void (^tryServerAtIndex)(NSUInteger, NSString *, BOOL) = nil;
+    tryServerAtIndex = ^(NSUInteger idx, NSString *lastErr, BOOL saw404) {
+        MainFrameViewController *owner = weakSelf;
+        if (!owner || generation != owner->_plWebRouteGeneration) {
+            tryServerAtIndex = nil;
+            return;
+        }
+        if (idx >= servers.count) {
+            tryServerAtIndex = nil;
+            owner->_plResolvingRoute = NO;
+            if ([owner->_plWebConnectID isEqualToString:@"__remote_code__"]) {
+                owner->_plWebConnectID = nil;
+            }
+            [owner->_plMatteWeb updateConnecting:NO message:nil hostID:nil];
+            [PLDeviceAccess setPendingPassword:nil forHostId:nil];
+            NSString *finalErr = saw404
+                ? @"未找到该 9 位远程代码，请核对对方主机是否在线"
+                : (lastErr.length ? lastErr : @"无法解析远程代码，请确认对方已开启主机服务");
+            NSString *js = [NSString stringWithFormat:@"if(window.onHeroConnectError)window.onHeroConnectError(%@);", PLWebJSONString(finalErr)];
+            [owner->_plMatteWeb evaluateJavaScript:js completionHandler:nil];
+            [owner->_plMatteWeb toast:finalErr];
+            return;
+        }
+
+        NSString *base = servers[idx];
+        NSURL *url = [NSURL URLWithString:[base stringByAppendingString:@"v1/resolve-code"]];
+        if (!url) {
+            tryServerAtIndex(idx + 1, lastErr, saw404);
+            return;
+        }
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+        req.HTTPMethod = @"POST";
+        req.timeoutInterval = 6.0;
+        [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        req.HTTPBody = bodyData;
+
+        NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        cfg.connectionProxyDictionary = @{};
+        cfg.timeoutIntervalForRequest = 6.0;
+        cfg.timeoutIntervalForResource = 8.0;
+        NSURLSession *session = [NSURLSession sessionWithConfiguration:cfg delegate:[PiuLinkInvite new] delegateQueue:nil];
+        NSURLSessionDataTask *task = [session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            [session finishTasksAndInvalidate];
+            NSInteger statusCode = [response isKindOfClass:NSHTTPURLResponse.class]
+                ? ((NSHTTPURLResponse *)response).statusCode : 0;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                MainFrameViewController *strongOwner = weakSelf;
+                if (!strongOwner || generation != strongOwner->_plWebRouteGeneration) {
+                    tryServerAtIndex = nil;
+                    return;
+                }
+                if (statusCode == 404) {
+                    // Do not break on first 404: the host may be registered on another server.
+                    tryServerAtIndex(idx + 1, @"未找到该 9 位远程代码，请核对对方主机是否在线", YES);
+                    return;
+                }
+                if (!error && statusCode >= 200 && statusCode < 300 && data.length > 0 && data.length <= 16384) {
+                    NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+                    if ([json isKindOfClass:NSDictionary.class]) {
+                        NSString *room = [json[@"room"] isKindOfClass:NSString.class] ? [[json[@"room"] trim] lowercaseString] : @"";
+                        NSString *hostId = [json[@"hostId"] isKindOfClass:NSString.class] ? [[json[@"hostId"] trim] lowercaseString] : @"";
+                        NSString *hostKey = [json[@"hostKey"] isKindOfClass:NSString.class] ? [[json[@"hostKey"] trim] uppercaseString] : @"";
+                        NSString *lanHints = [json[@"lanHints"] isKindOfClass:NSString.class] ? [json[@"lanHints"] trim] : @"";
+                        if (PLIsHex64(room) && [[NSUUID alloc] initWithUUIDString:hostId] != nil && PLIsHex64(hostKey)) {
+                            NSMutableArray<NSString *> *normHints = [NSMutableArray array];
+                            NSUInteger totalHintLen = 0;
+                            if (lanHints.length) {
+                                for (NSString *rawHint in [lanHints componentsSeparatedByString:@"~"]) {
+                                    NSString *validHint = PLNormalizeInviteLocalHint(rawHint);
+                                    if (!validHint.length) continue;
+                                    NSUInteger addedLen = validHint.length + (normHints.count > 0 ? 1 : 0);
+                                    if (totalHintLen + addedLen > 192) break;
+                                    [normHints addObject:validHint];
+                                    totalHintLen += addedLen;
+                                    if (normHints.count >= 4) break;
+                                }
+                            }
+                            NSString *effectiveHints = [normHints componentsJoinedByString:@"~"];
+                            NSString *zeros = @"0000000000000000000000000000000000000000000000000000000000000000";
+                            NSString *inviteUrl = [NSString stringWithFormat:@"%@join#%@.%@.%@.%@.%@",
+                                base, room, hostId, hostKey, zeros, effectiveHints ?: @""];
+                            tryServerAtIndex = nil;
+                            strongOwner->_plResolvingRoute = NO;
+                            if ([strongOwner->_plWebConnectID isEqualToString:@"__remote_code__"]) {
+                                strongOwner->_plWebConnectID = nil;
+                            }
+                            [PLDeviceAccess setPendingPassword:pendingPasswordCopy forHostId:hostId];
+                            [strongOwner plWebDiscoverEnteredHost:inviteUrl autoConnect:YES];
+                            return;
+                        }
+                        tryServerAtIndex(idx + 1, @"远程代码响应缺少有效的主机身份指纹", saw404);
+                        return;
+                    }
+                }
+                NSString *nextErr = lastErr;
+                if (data.length > 16384) {
+                    nextErr = @"远程代码响应体过大";
+                } else if (statusCode > 0) {
+                    nextErr = [NSString stringWithFormat:@"远程代码服务返回 HTTP %ld", (long)statusCode];
+                } else {
+                    nextErr = @"网络异常，无法解析远程代码";
+                }
+                tryServerAtIndex(idx + 1, nextErr, saw404);
+            });
+        }];
+        [task resume];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (task.state == NSURLSessionTaskStateRunning) {
+                [task cancel];
+            }
+        });
+    };
+    tryServerAtIndex(0, @"无法解析远程代码，请确认对方已开启主机服务", NO);
 }
 
 - (void)plWebScanHostInvitation {
@@ -1005,6 +1338,12 @@ static inline NSString *PLHostStreamPrefsDefaultsKey(NSString *uuid) {
         }
         return;
     }
+    if ([command isEqualToString:@"connectByRemoteCode"]) {
+        NSString *code = (args.count > 0 && [args[0] isKindOfClass:NSString.class]) ? args[0] : @"";
+        NSString *pwd = (args.count > 1 && [args[1] isKindOfClass:NSString.class]) ? args[1] : @"";
+        [self plWebConnectByRemoteCode:code password:pwd];
+        return;
+    }
     if ([command isEqualToString:@"addManual"]) {
         if (![args[0] isKindOfClass:NSString.class]) return;
         NSString *route = [args[0] trim];
@@ -1027,7 +1366,9 @@ static inline NSString *PLHostStreamPrefsDefaultsKey(NSString *uuid) {
         return;
     }
     if ([command isEqualToString:@"cancelConnect"] || [command isEqualToString:@"cancelPairing"]) { [self plWebCancelConnection]; return; }
-    if ([command isEqualToString:@"submitAccessPassword"] || [command isEqualToString:@"requestOwnerApproval"]) {
+    if ([command isEqualToString:@"submitAccessPassword"] ||
+        [command isEqualToString:@"submitAccessPasswordWithRemember"] ||
+        [command isEqualToString:@"requestOwnerApproval"]) {
         [self plRespondToWebAccess:command args:args];
         return;
     }

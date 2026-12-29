@@ -316,6 +316,9 @@ pub(super) const V66_DESIGN_CSS: &str = r#"
 .v6-check-btn.needs-review {
     color: var(--v6-warn);
 }
+.v6-check-btn.is-muted .v6-check-dot {
+    background: #94a3b8;
+}
 
 #piulink-demo .v6-win-controls {
     display: flex;
@@ -330,6 +333,68 @@ pub(super) const V66_DESIGN_CSS: &str = r#"
 @media (max-width: 1440px) {
     #piulink-demo .v6-topacts {
         padding-right: 116px;
+    }
+}
+@media (max-width: 1080px) {
+    #piulink-demo .v6-topinner {
+        width: 100%;
+        padding: 0 112px 0 14px;
+        gap: 8px;
+        box-sizing: border-box;
+    }
+    #piulink-demo .v6-mainnav {
+        position: static;
+        transform: none;
+        flex: 0 1 auto;
+        min-width: 0;
+        gap: 2px;
+    }
+    #piulink-demo .v6-mainnav .v6-navbtn {
+        padding: 0 11px;
+        font-size: 13px;
+        gap: 5px;
+    }
+    #piulink-demo .v6-mainnav .v6-navbtn.is-on::after {
+        left: 8px;
+        right: 8px;
+    }
+    #piulink-demo .v6-brand-btn {
+        font-size: 17px !important;
+        gap: 6px;
+        white-space: nowrap;
+        flex: none;
+    }
+    #piulink-demo .v6-brand-mark {
+        width: 24px;
+        height: 24px;
+    }
+    #piulink-demo .v6-topacts {
+        padding-right: 0;
+        gap: 6px;
+        flex: none;
+    }
+    #piulink-demo .v6-check-btn {
+        padding: 0 8px;
+        font-size: 12px;
+        gap: 5px;
+        white-space: nowrap;
+    }
+    #piulink-demo .v6-ai-btn {
+        padding: 0 8px;
+        font-size: 11.5px;
+        white-space: nowrap;
+    }
+}
+@media (max-width: 760px) {
+    #piulink-demo .v6-mainnav .v6-navbtn svg {
+        display: none;
+    }
+    #piulink-demo .v6-mainnav .v6-navbtn {
+        padding: 0 8px;
+        font-size: 12.5px;
+    }
+    #piulink-demo .v6-brand-btn span:last-child {
+        display: none;
     }
 }
 #piulink-demo .v6-win-controls .p-icon-button {
@@ -532,6 +597,90 @@ pub(super) const V66_DESIGN_CSS: &str = r#"
     border-color: transparent !important;
 }
 
+/* V6.6 Diagnostics Self-check Grid & Hover Tooltips */
+#piulink-demo .p-diag-grid {
+    margin-top: 12px;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(205px, 1fr));
+    gap: 10px;
+}
+#piulink-demo .p-diag-item {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--v6-line);
+    border-radius: 10px;
+    background: var(--v6-soft);
+}
+#piulink-demo .p-diag-label {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    width: fit-content;
+    max-width: 100%;
+    color: var(--v6-sub);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.4;
+}
+#piulink-demo .p-diag-label.is-tip {
+    cursor: help;
+    text-decoration: underline dotted;
+    text-underline-offset: 3px;
+    outline: none;
+}
+#piulink-demo .p-diag-label.is-tip:hover::after,
+#piulink-demo .p-diag-label.is-tip:focus-visible::after {
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(0);
+}
+#piulink-demo .p-diag-label.is-tip::after {
+    content: attr(data-tooltip);
+    position: absolute;
+    left: 0;
+    top: calc(100% + 7px);
+    z-index: 50;
+    width: max-content;
+    max-width: min(300px, 70vw);
+    padding: 7px 10px;
+    border: 1px solid rgba(255, 255, 255, .14);
+    border-radius: 8px;
+    background: #1b263b;
+    color: #f5f8ff;
+    box-shadow: 0 8px 24px rgba(14, 22, 38, .22);
+    font-size: 12px;
+    font-weight: 450;
+    line-height: 1.5;
+    text-align: left;
+    text-decoration: none;
+    white-space: normal;
+    pointer-events: none;
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(-3px);
+    transition: opacity .14s ease, transform .14s ease, visibility .14s ease;
+}
+#piulink-demo .p-diag-label.is-tip:focus-visible {
+    border-radius: 3px;
+    box-shadow: 0 0 0 2px var(--v6-tint);
+}
+#piulink-demo .p-diag-value {
+    color: var(--v6-text);
+    font-size: 13.5px;
+    font-weight: 600;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+#piulink-demo .p-diag-value.is-ok {
+    color: var(--v6-live);
+}
+#piulink-demo .p-diag-value.is-warn {
+    color: var(--v6-warn);
+}
+
 /* ==========================================================================
    V6.6 Home View (我的设备)
    ========================================================================== */
@@ -699,6 +848,122 @@ pub(super) const V66_DESIGN_CSS: &str = r#"
     border: 1px solid rgba(255, 255, 255, .28) !important;
     height: 41px !important;
 }
+.v6-hero-chip {
+    font-size: 11.5px;
+    font-weight: 520;
+    color: rgba(235, 244, 255, .90);
+    background: rgba(255, 255, 255, .14);
+    border: 1px solid rgba(255, 255, 255, .22);
+    border-radius: 999px;
+    padding: 3px 10px;
+    backdrop-filter: blur(6px);
+}
+.v6-hero-code-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 6px;
+}
+.v6-hero-input-row,
+.v6-hero-pwd-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.v6-hero-code-input {
+    width: 100%;
+    height: 46px;
+    border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, .28);
+    background: rgba(8, 22, 54, .34);
+    color: #ffffff;
+    padding: 0 16px;
+    font-size: 18px;
+    font-weight: 640;
+    font-family: ui-monospace, "Cascadia Mono", "Consolas", monospace;
+    letter-spacing: 1.2px;
+    outline: none;
+    backdrop-filter: blur(8px);
+    transition: border-color .15s ease, background .15s ease;
+}
+.v6-hero-code-input::placeholder {
+    color: rgba(226, 238, 255, .64);
+    font-family: inherit;
+    font-size: 13.5px;
+    font-weight: 450;
+    letter-spacing: 0;
+}
+.v6-hero-code-input:focus {
+    border-color: rgba(255, 255, 255, .72);
+    background: rgba(8, 22, 54, .48);
+}
+.v6-hero-pwd-wrap {
+    position: relative;
+    flex: 1;
+    display: flex;
+    align-items: center;
+}
+.v6-hero-pwd-input {
+    width: 100%;
+    height: 41px;
+    border-radius: 11px;
+    border: 1px solid rgba(255, 255, 255, .24);
+    background: rgba(8, 22, 54, .28);
+    color: #ffffff;
+    padding: 0 54px 0 14px;
+    font-size: 13.5px;
+    outline: none;
+    backdrop-filter: blur(8px);
+}
+.v6-hero-pwd-input::placeholder {
+    color: rgba(226, 238, 255, .60);
+}
+.v6-hero-pwd-input:focus {
+    border-color: rgba(255, 255, 255, .65);
+    background: rgba(8, 22, 54, .44);
+}
+.v6-hero-eye-btn {
+    position: absolute;
+    right: 6px;
+    height: 28px;
+    padding: 0 8px;
+    font-size: 11.5px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: rgba(235, 244, 255, .86);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+.v6-hero-eye-btn:hover {
+    background: rgba(255, 255, 255, .14);
+    color: #ffffff;
+}
+.v6-host-temp-input {
+    flex: 1;
+    min-width: 0;
+    height: 28px;
+    border-radius: 7px;
+    border: 1px solid var(--v6-line);
+    background: var(--v6-paper);
+    color: var(--v6-ink);
+    padding: 0 8px;
+    font-size: 12.5px;
+    font-family: ui-monospace, "Cascadia Mono", "Consolas", monospace;
+}
+.v6-host-mini-save {
+    height: 26px !important;
+    padding: 0 10px !important;
+    font-size: 11.5px !important;
+    border-radius: 7px !important;
+}
+.v6-host-fixed-status {
+    font-size: 12.5px !important;
+    font-weight: 540 !important;
+    opacity: .85;
+}
 
 /* Empty State Card */
 #piulink-demo .p-empty {
@@ -770,9 +1035,9 @@ pub(super) const V66_DESIGN_CSS: &str = r#"
     flex: 1;
     min-width: 0;
     display: grid !important;
-    grid-template-columns: 30px minmax(0, 1fr);
+    grid-template-columns: 30px minmax(0, 1fr) auto;
     align-items: center;
-    gap: 9px;
+    gap: 8px;
     text-align: left;
     color: var(--v6-text) !important;
     cursor: pointer;
@@ -819,18 +1084,28 @@ pub(super) const V66_DESIGN_CSS: &str = r#"
     text-overflow: ellipsis;
 }
 .v6-dev-status {
-    display: none;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 1px;
+    flex: none;
+    white-space: nowrap;
+    padding-right: 2px;
 }
 .v6-dev-status-top {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    font-size: 11.5px;
+    gap: 4px;
+    font-size: 11px;
     font-weight: 550;
-    color: var(--v6-live);
+    line-height: 1.2;
+    white-space: nowrap;
+    color: var(--v6-sub);
 }
 .v6-dev-status-sub {
-    font-size: 11px;
+    font-size: 10.5px;
+    line-height: 1.2;
+    white-space: nowrap;
     color: var(--v6-mute);
 }
 .v6-dev-actions {
@@ -920,6 +1195,60 @@ pub(super) const V66_DESIGN_CSS: &str = r#"
     font-size: 12.5px;
     color: var(--v6-sub);
 }
+.v6-host-code-box {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+    border-radius: 12px;
+    background: var(--v6-soft);
+    border: 1px solid var(--v6-line);
+}
+.v6-host-code-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 26px;
+}
+.v6-host-code-label {
+    font-size: 12px;
+    color: var(--v6-sub);
+    white-space: nowrap;
+    flex: none;
+}
+.v6-host-code-val {
+    flex: 1;
+    min-width: 0;
+    font-family: "Cascadia Mono", "Consolas", ui-monospace, SFMono-Regular, monospace;
+    font-size: 14px;
+    font-weight: 660;
+    letter-spacing: 0.4px;
+    color: var(--v6-text);
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    user-select: text;
+}
+.v6-host-code-btns {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+}
+#piulink-demo .v6-host-mini-btn {
+    width: 26px !important;
+    height: 26px !important;
+    border-radius: 7px !important;
+    padding: 0 !important;
+    background: transparent !important;
+    border: none !important;
+    color: var(--v6-sub) !important;
+    box-shadow: none !important;
+}
+#piulink-demo .v6-host-mini-btn:hover:not(:disabled) {
+    background: var(--v6-hover) !important;
+    color: var(--v6-blue) !important;
+}
 .v6-host-actions {
     display: flex;
     align-items: center;
@@ -950,6 +1279,12 @@ pub(super) const V66_DESIGN_CSS: &str = r#"
     align-items: center;
     justify-content: center;
     margin-bottom: 4px;
+    cursor: pointer;
+    transition: transform .16s ease, box-shadow .16s ease;
+}
+#piulink-demo .p-qr-inline-frame:hover {
+    transform: translateY(-1px) scale(1.02);
+    box-shadow: 0 10px 22px rgba(24, 46, 56, 0.14);
 }
 #piulink-demo .p-host-footer-rows {
     margin-top: 4px;
@@ -1629,10 +1964,47 @@ pub(super) const V66_DESIGN_CSS: &str = r#"
     box-shadow: none !important;
 }
 #piulink-demo #p-context {
+    z-index: 40 !important;
     background: var(--v6-paper) !important;
     border: 1px solid var(--v6-line) !important;
     border-radius: 14px !important;
     box-shadow: 0 14px 40px rgba(14, 35, 65, .16) !important;
+}
+#piulink-demo #p-overlay {
+    z-index: 60 !important;
+}
+#piulink-demo .p-dot.offline {
+    background: #94a3b8 !important;
+    box-shadow: none !important;
+}
+#piulink-demo .p-local-badge {
+    display: inline-flex;
+    align-items: center;
+    margin-left: 8px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.3;
+    background: rgba(53, 104, 235, 0.14);
+    color: #3568eb;
+    vertical-align: middle;
+}
+#piulink-demo .p-hero-text .p-local-badge {
+    background: rgba(255, 255, 255, 0.2);
+    color: #ffffff;
+}
+#piulink-demo .p-bento-label-col {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+#piulink-demo .p-bento-label-col small {
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--v6-sub);
+    line-height: 1.35;
 }
 #piulink-demo .p-menu-item:hover {
     background: var(--v6-hover) !important;
@@ -1721,8 +2093,12 @@ pub(super) const V66_DESIGN_CSS: &str = r#"
     .sec-row {
         gap: 12px;
     }
-    .v6-check-btn span {
+    .v6-check-btn span:not(.v6-check-dot) {
         display: none;
+    }
+    .v6-check-btn {
+        padding: 0 9px;
+        gap: 0;
     }
 }
 

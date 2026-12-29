@@ -19,6 +19,8 @@ pub(crate) struct LocalHostSummary {
     pub approval_id: Option<uuid::Uuid>,
     pub approval_label: Option<String>,
     pub has_password: bool,
+    pub remote_code: String,
+    pub temp_password: String,
     pub public_enabled: bool,
     pub host_port: u16,
     pub addresses: Vec<String>,
@@ -79,6 +81,8 @@ impl LocalHostSummary {
             approval_id,
             approval_label,
             has_password: state.has_password,
+            remote_code: state.remote_code,
+            temp_password: state.temp_password,
             public_enabled: state.public_enabled,
             host_port: if state.host_port == 0 {
                 crate::devices::DEFAULT_PORT
@@ -235,6 +239,34 @@ pub(crate) fn rotate_local_invite(
     stop: &AtomicBool,
 ) -> Result<LocalHostSummary, String> {
     issue_and_poll_invite(executable, access::Command::Rotate, stop)
+}
+
+pub(crate) fn rotate_local_temp_password(
+    executable: &Path,
+    stop: &AtomicBool,
+) -> Result<LocalHostSummary, String> {
+    let target = access::Target::beside(executable)
+        .filter(|t| t.is_installed())
+        .ok_or_else(|| "这台电脑没有安装 PiuLink 本机接收组件。".to_owned())?;
+    target
+        .request(access::Command::RotateTempPassword, stop)
+        .map(LocalHostSummary::from_state)
+}
+
+pub(crate) fn set_local_temp_password(
+    executable: &Path,
+    password: String,
+    stop: &AtomicBool,
+) -> Result<LocalHostSummary, String> {
+    let target = access::Target::beside(executable)
+        .filter(|t| t.is_installed())
+        .ok_or_else(|| "这台电脑没有安装 PiuLink 本机接收组件。".to_owned())?;
+    target
+        .request(
+            access::Command::SetTempPassword(zeroize::Zeroizing::new(password)),
+            stop,
+        )
+        .map(LocalHostSummary::from_state)
 }
 
 pub(crate) fn set_local_rendezvous_servers(
@@ -436,7 +468,10 @@ where
     G: FnOnce(&mut T) -> Result<(), String>,
 {
     let mut result = request()?;
-    sync_local(&mut result)?;
+    if let Err(err) = sync_local(&mut result) {
+        eprintln!("[piulink-client] WARN: host pref updated, but local sync failed: {err}");
+        return Err(format!("主机配置已更新，但本机启动项同步失败：{err}"));
+    }
     Ok(result)
 }
 
@@ -466,7 +501,7 @@ pub(crate) fn set_local_host_pref(
         |summary| {
             match name {
                 "autoStart" => {
-                    let silent = super::local_direct::current_client_silent_pref();
+                    let silent = super::local_direct::effective_silent_start();
                     super::local_direct::sync_client_autostart(value, silent)?;
                     summary.auto_start =
                         value && super::local_direct::is_registry_autostart_enabled();

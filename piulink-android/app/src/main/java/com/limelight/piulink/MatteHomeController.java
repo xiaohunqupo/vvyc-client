@@ -68,6 +68,9 @@ public final class MatteHomeController {
             "https://blog.atipiu.org/piulink/announcements.json"
     };
     private static final int ANNOUNCEMENT_BYTE_LIMIT = 16_384;
+    private static final int RESOLVE_CODE_BYTE_LIMIT = 16_384;
+    private static final String HOST_KEY_HEX_PATTERN = "^[0-9A-Fa-f]{64}$";
+    private static final String LAN_HINTS_PATTERN = "^[0-9a-fA-F:.~\\[\\]]{0,192}$";
     private static final int BG_COLOR_LIGHT = 0xFFF5F7FB;
     private static final int BG_COLOR_DARK = 0xFF0E1420;
 
@@ -78,6 +81,7 @@ public final class MatteHomeController {
         void cancelConnect();
         void scanQr(Intent scanIntent);
         void addManual(String raw);
+        default void addManual(String raw, String password) { addManual(raw); }
         void refreshDiscovery();
         void openHistory();
         void openDeviceRoutes(ComputerDetails pc);
@@ -90,6 +94,9 @@ public final class MatteHomeController {
         void openAppList(ComputerDetails pc, boolean showHidden);
         void cancelPairing();
         void submitAccessPassword(String password);
+        default void submitAccessPassword(String password, boolean remember) {
+            submitAccessPassword(password);
+        }
         void requestOwnerApproval();
         void onClientCertRejected(ComputerDetails pc);
         void onComputersSynced();
@@ -117,10 +124,8 @@ public final class MatteHomeController {
     private String activePairingJson;
     private volatile boolean noticesInFlight;
     private long lastNoticesFetchMs;
-    private static final boolean PHONE_HOST_BRIDGE_ENABLED = true;
     private volatile String lastAnnouncementsJson = "[]";
     private volatile String lastUpdateJson = "null";
-    private final com.limelight.piulink.host.PhoneHostService.StatusListener phoneHostListener = snapshot -> pushPhoneHostState(snapshot);
 
     @SuppressLint("SetJavaScriptEnabled")
     public MatteHomeController(Activity activity, Callbacks callbacks) {
@@ -178,10 +183,6 @@ public final class MatteHomeController {
                 pushAnnouncements(lastAnnouncementsJson);
                 pushUpdateAvailable(lastUpdateJson);
                 refreshNoticesAsync(false);
-                if (PHONE_HOST_BRIDGE_ENABLED) {
-                    com.limelight.piulink.host.PhoneHostService.addStatusListener(phoneHostListener);
-                    pushPhoneHostState(com.limelight.piulink.host.PhoneHostService.getLatestSnapshot());
-                }
                 java.util.List<String> queued;
                 synchronized (pendingJsScripts) {
                     queued = new java.util.ArrayList<>(pendingJsScripts);
@@ -266,57 +267,6 @@ public final class MatteHomeController {
         pushComputers(lastComputersJson);
     }
 
-    private void pushPhoneHostState(com.limelight.piulink.host.PhoneHostService.HostSnapshot snap) {
-        if (!PHONE_HOST_BRIDGE_ENABLED) {
-            return;
-        }
-        try {
-            JSONObject obj = new JSONObject();
-            boolean running = snap != null && snap.running;
-            obj.put("running", running);
-            obj.put("activeSession", snap != null && snap.streaming);
-            String localIp = "";
-            String accessPassword = "";
-            String pendingApproval = "";
-            int pairedCount = 0;
-            if (running && com.limelight.piulink.host.HostNativeBridge.isLoaded()) {
-                try {
-                    JSONObject st = new JSONObject(com.limelight.piulink.host.HostNativeBridge.status());
-                    localIp = st.optString("local_ip", "");
-                    accessPassword = st.optString("access_password", "");
-                    pendingApproval = st.isNull("pending_approval_client") ? "" : st.optString("pending_approval_client", "");
-                    pairedCount = st.optInt("paired_count", 0);
-                } catch (JSONException e) {
-                    LimeLog.warning("MatteHomeController.pushPhoneHostState status JSON error: " + e.getMessage());
-                }
-            }
-            obj.put("localIp", localIp);
-            obj.put("accessPassword", accessPassword);
-            obj.put("pendingApprovalClient", pendingApproval);
-            obj.put("httpPort", snap != null && snap.basePort > 0 ? snap.basePort : com.limelight.piulink.host.PhoneHostService.getSavedBasePort(activity));
-            obj.put("pendingPinClient", snap != null && snap.pinRequested ? (snap.pinClientInfo != null ? snap.pinClientInfo : "新设备") : "");
-            obj.put("pairedCount", pairedCount);
-            obj.put("hasProjection", snap != null && snap.hasProjection);
-            obj.put("accessibilityEnabled", com.limelight.piulink.host.PiuLinkHostInputService.isServiceEnabled(activity));
-            boolean inviteEnabled = snap != null && snap.inviteActive;
-            String inviteCode = snap != null && snap.inviteCode != null ? snap.inviteCode : "";
-            if (!inviteEnabled && com.limelight.piulink.host.HostNativeBridge.isLoaded()) {
-                try {
-                    JSONObject inv = new JSONObject(com.limelight.piulink.host.HostNativeBridge.updateInvite("status", ""));
-                    inviteEnabled = inv.optBoolean("enabled", false);
-                    inviteCode = inv.optString("inviteCode", "");
-                } catch (JSONException e) {
-                    LimeLog.warning("MatteHomeController.pushPhoneHostState invite JSON error: " + e.getMessage());
-                }
-            }
-            obj.put("inviteEnabled", inviteEnabled);
-            obj.put("inviteCode", inviteCode);
-            evalJs("if(window.onPhoneHostState)window.onPhoneHostState(" + jsQuote(obj.toString()) + ");");
-        } catch (JSONException e) {
-            LimeLog.warning("MatteHomeController.pushPhoneHostState build JSON error: " + e.getMessage());
-        }
-    }
-
     public void setConnectingState(boolean active, String text, String uuid) {
         connectingActive = active;
         connectingText = text != null ? text : "";
@@ -390,7 +340,6 @@ public final class MatteHomeController {
     }
 
     public void destroy() {
-        com.limelight.piulink.host.PhoneHostService.removeStatusListener(phoneHostListener);
         pageLoaded = false;
         appsExecutor.shutdownNow();
         ViewGroup parent = webView.getParent() instanceof ViewGroup ? (ViewGroup) webView.getParent() : null;
@@ -550,9 +499,37 @@ public final class MatteHomeController {
         }
         noticesInFlight = true;
         lastNoticesFetchMs = now;
+        // Run signed update check independently so slow/blocked announcement feeds
+        // never stall or delay update detection.
         appsExecutor.execute(() -> {
             try {
-                // 1) Official announcements (GitHub Pages primary, VPS fallback)
+                com.limelight.preferences.AndroidUpdateChecker.ReleaseInfo release =
+                        com.limelight.preferences.AndroidUpdateChecker.check(
+                                BuildConfig.UPDATE_CHANNEL, BuildConfig.VERSION_NAME);
+                String updatePayloadJson = "null";
+                if (release != null) {
+                    String latestVer = release.version;
+                    SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(activity);
+                    String skipped = prefs.getString(PREF_SKIPPED_UPDATE_VERSION, "").trim();
+                    if (!latestVer.isEmpty() && !latestVer.equalsIgnoreCase(skipped)) {
+                        JSONObject payload = new JSONObject();
+                        payload.put("version", latestVer);
+                        payload.put("currentVersion", BuildConfig.VERSION_NAME);
+                        payload.put("channel", BuildConfig.UPDATE_CHANNEL);
+                        payload.put("url", release.url != null ? release.url : "");
+                        updatePayloadJson = payload.toString();
+                    }
+                }
+                pushUpdateAvailable(updatePayloadJson);
+            } catch (Exception err) {
+                // Allow a subsequent refresh attempt if this update check failed transiently.
+                lastNoticesFetchMs = 0;
+                LimeLog.warning("MatteHome update check failed: " + err.getMessage());
+            }
+        });
+        appsExecutor.execute(() -> {
+            try {
+                // Official announcements (GitHub Pages primary, VPS fallback)
                 for (String feedUrl : ANNOUNCEMENT_URLS) {
                     try {
                         JSONObject rpc = new JSONObject();
@@ -576,29 +553,6 @@ public final class MatteHomeController {
                     } catch (Exception err) {
                         LimeLog.warning("MatteHome announcements fetch failed: " + err.getMessage());
                     }
-                }
-
-                // 2) Signed channel update check with skip-version support
-                try {
-                    String updateRaw = NativeTunnel.checkUpdate(BuildConfig.UPDATE_CHANNEL, BuildConfig.VERSION_NAME);
-                    String updatePayloadJson = "null";
-                    if (updateRaw != null && !"null".equals(updateRaw) && !updateRaw.trim().isEmpty()) {
-                        JSONObject release = new JSONObject(updateRaw);
-                        String latestVer = release.optString("version", "").trim();
-                        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(activity);
-                        String skipped = prefs.getString(PREF_SKIPPED_UPDATE_VERSION, "").trim();
-                        if (!latestVer.isEmpty() && !latestVer.equalsIgnoreCase(skipped)) {
-                            JSONObject payload = new JSONObject();
-                            payload.put("version", latestVer);
-                            payload.put("currentVersion", BuildConfig.VERSION_NAME);
-                            payload.put("channel", BuildConfig.UPDATE_CHANNEL);
-                            payload.put("url", release.optString("url", ""));
-                            updatePayloadJson = payload.toString();
-                        }
-                    }
-                    pushUpdateAvailable(updatePayloadJson);
-                } catch (Exception err) {
-                    LimeLog.warning("MatteHome update check failed: " + err.getMessage());
                 }
             } finally {
                 noticesInFlight = false;
@@ -666,6 +620,167 @@ public final class MatteHomeController {
         @JavascriptInterface
         public void addManual(String raw) {
             runOnUi(() -> callbacks.addManual(raw != null ? raw : ""));
+        }
+
+        private void clearHeroPendingState() {
+            evalJs("if(window.onHeroConnectReset){window.onHeroConnectReset();}else if(typeof state!=='undefined'){state.heroPendingPassword='';state.heroBusy=false;if(typeof renderHome==='function')renderHome();}");
+        }
+
+        private void applyFreshLanHints(ComputerDetails target, String lanHints) {
+            if (target == null || lanHints == null || lanHints.isEmpty()) return;
+            int defaultPort = target.localAddress != null ? target.localAddress.port : NvHTTP.DEFAULT_HTTP_PORT;
+            List<ComputerDetails.AddressTuple> hints = com.limelight.computers.HostInvite.parseLanHints(lanHints, defaultPort);
+            if (hints.isEmpty()) return;
+            ComputerDetails.AddressTuple freshV4 = null;
+            ComputerDetails.AddressTuple freshV6 = null;
+            for (ComputerDetails.AddressTuple hint : hints) {
+                if (hint.address.contains(":")) {
+                    if (freshV6 == null) freshV6 = hint;
+                } else {
+                    if (freshV4 == null) freshV4 = hint;
+                }
+            }
+            if (freshV4 != null) {
+                target.localAddress = freshV4;
+            }
+            if (freshV6 != null) {
+                target.ipv6Address = freshV6;
+            }
+            ComputerManagerService.ComputerManagerBinder binder = callbacks.getManagerBinder();
+            if (binder != null && target.uuid != null) {
+                ComputerDetails managed = binder.getComputer(target.uuid);
+                if (managed != null && managed != target) {
+                    if (freshV4 != null) managed.localAddress = freshV4;
+                    if (freshV6 != null) managed.ipv6Address = freshV6;
+                }
+            }
+        }
+
+        @JavascriptInterface
+        public void connectByRemoteCode(String rawCode, String password) {
+            final String input = rawCode != null ? rawCode.trim() : "";
+            final String pwd = password != null ? password.trim() : "";
+            if (input.isEmpty()) {
+                runOnUi(() -> evalJs("if(window.onHeroConnectError)window.onHeroConnectError(" + jsQuote("请输入 9 位远程代码或地址") + ");"));
+                return;
+            }
+            final String digits = input.replaceAll("[\\s\\-]", "");
+            if (!digits.matches("^\\d{9}$")) {
+                runOnUi(() -> {
+                    clearHeroPendingState();
+                    callbacks.addManual(input, pwd);
+                });
+                return;
+            }
+            appsExecutor.execute(() -> {
+                List<String> serverBases = com.limelight.computers.HostInvite.getConfiguredServers(activity);
+                String lastError = "无法解析远程代码，请确认对方已开启主机服务";
+                String invalidHostKeyError = null;
+                boolean sawNotFound = false;
+                String inviteUrl = null;
+                String resolvedHostId = null;
+                String resolvedLanHints = "";
+                for (String serverBase : serverBases) {
+                    String base = com.limelight.computers.HostInvite.normalizeServerBase(serverBase);
+                    if (base == null) continue;
+                    String ep = base + "v1/resolve-code";
+                    java.net.HttpURLConnection conn = null;
+                    try {
+                        java.net.URL url = new java.net.URL(ep);
+                        conn = (java.net.HttpURLConnection) url.openConnection();
+                        conn.setInstanceFollowRedirects(false);
+                        conn.setUseCaches(false);
+                        conn.setRequestMethod("POST");
+                        conn.setConnectTimeout(6000);
+                        conn.setReadTimeout(6000);
+                        conn.setDoOutput(true);
+                        conn.setRequestProperty("Content-Type", "application/json");
+                        byte[] body = ("{\"code\":\"" + digits + "\"}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                        try (java.io.OutputStream os = conn.getOutputStream()) {
+                            os.write(body);
+                        }
+                        int code = conn.getResponseCode();
+                        java.io.InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+                        String respBody = "";
+                        if (is != null) {
+                            try (java.io.InputStream in = is;
+                                 java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream()) {
+                                byte[] buf = new byte[1024];
+                                int read;
+                                while ((read = in.read(buf)) != -1) {
+                                    int remaining = RESOLVE_CODE_BYTE_LIMIT - baos.size();
+                                    if (remaining <= 0) {
+                                        if (code >= 200 && code < 300) {
+                                            throw new java.io.IOException("Resolve response exceeded 16KB limit");
+                                        }
+                                        break;
+                                    }
+                                    baos.write(buf, 0, Math.min(read, remaining));
+                                }
+                                respBody = baos.toString(java.nio.charset.StandardCharsets.UTF_8.name());
+                            }
+                        }
+                        if (code == 404) {
+                            sawNotFound = true;
+                            continue;
+                        }
+                        if (code >= 200 && code < 300) {
+                            JSONObject obj = new JSONObject(respBody);
+                            String room = obj.optString("room", "").trim();
+                            String hostId = obj.optString("hostId", "").trim();
+                            String rawHostKey = obj.optString("hostKey", "").trim();
+                            String lanHints = obj.optString("lanHints", "").trim();
+                            if (room.isEmpty() || hostId.isEmpty()) {
+                                lastError = "远程代码服务返回数据不完整，请稍后重试";
+                                continue;
+                            }
+                            if (!rawHostKey.matches(HOST_KEY_HEX_PATTERN)) {
+                                invalidHostKeyError = "远程代码缺少有效的主机身份指纹，请升级对方 PiuLink 主机或改用二维码邀请";
+                                continue;
+                            }
+                            String hostKey = rawHostKey.toUpperCase(java.util.Locale.US);
+                            String safeLanHints = lanHints.matches(LAN_HINTS_PATTERN) ? lanHints : "";
+                            String zeros = "0000000000000000000000000000000000000000000000000000000000000000";
+                            resolvedHostId = hostId;
+                            resolvedLanHints = safeLanHints;
+                            inviteUrl = base + "join#" + room + "." + hostId + "." + hostKey + "." + zeros + "." + safeLanHints;
+                            break;
+                        } else {
+                            lastError = "远程代码服务返回 HTTP " + code;
+                        }
+                    } catch (Exception e) {
+                        LimeLog.warning("connectByRemoteCode failed on " + ep + ": " + e.getMessage());
+                        lastError = "网络异常，无法解析远程代码";
+                    } finally {
+                        if (conn != null) conn.disconnect();
+                    }
+                }
+                final String finalInvite = inviteUrl;
+                final String finalHostId = resolvedHostId;
+                final String finalLanHints = resolvedLanHints;
+                final String finalErr = invalidHostKeyError != null
+                        ? invalidHostKeyError
+                        : (sawNotFound ? "未找到该 9 位远程代码，请核对对方主机是否在线" : lastError);
+                runOnUi(() -> {
+                    if (finalInvite == null) {
+                        evalJs("if(window.onHeroConnectError)window.onHeroConnectError(" + jsQuote(finalErr) + ");");
+                        showToast(finalErr);
+                        return;
+                    }
+                    ComputerDetails existing = finalHostId != null ? callbacks.findComputer(finalHostId) : null;
+                    if (existing != null && existing.pairState == PairingManager.PairState.PAIRED) {
+                        applyFreshLanHints(existing, finalLanHints);
+                    }
+                    clearHeroPendingState();
+                    if (pwd.isEmpty() && existing != null && existing.state == ComputerDetails.State.ONLINE
+                            && existing.pairState == PairingManager.PairState.PAIRED
+                            && existing.serverCert != null) {
+                        callbacks.connectDesktop(existing, false);
+                    } else {
+                        callbacks.addManual(finalInvite, pwd);
+                    }
+                });
+            });
         }
 
         @JavascriptInterface
@@ -788,126 +903,6 @@ public final class MatteHomeController {
                 if (pc != null) {
                     callbacks.sendFile(pc);
                 }
-            });
-        }
-
-        @JavascriptInterface
-        public void openPhoneHost() {
-            if (!PHONE_HOST_BRIDGE_ENABLED) {
-                LimeLog.warning("MatteHomeController.openPhoneHost blocked: PhoneHost UI disabled");
-                return;
-            }
-            runOnUi(() -> {
-                Intent intent = new Intent(activity, com.limelight.piulink.host.PhoneHostActivity.class);
-                activity.startActivity(intent);
-            });
-        }
-
-        @JavascriptInterface
-        public void togglePhoneHost(boolean enable) {
-            if (!PHONE_HOST_BRIDGE_ENABLED) {
-                LimeLog.warning("MatteHomeController.togglePhoneHost blocked: PhoneHost UI disabled");
-                return;
-            }
-            runOnUi(() -> {
-                if (enable) {
-                    String name = com.limelight.piulink.host.PhoneHostService.getSavedDeviceName(activity);
-                    int port = com.limelight.piulink.host.PhoneHostService.getSavedBasePort(activity);
-                    com.limelight.piulink.host.PhoneHostProjectionActivity.launchForStart(activity, name, port);
-                } else {
-                    com.limelight.piulink.host.PhoneHostService.stopService(activity);
-                }
-            });
-        }
-
-        @JavascriptInterface
-        public void copyPhoneHostAddress() {
-            if (!PHONE_HOST_BRIDGE_ENABLED) {
-                return;
-            }
-            appsExecutor.execute(() -> {
-                String ip = "127.0.0.1";
-                int port = com.limelight.piulink.host.PhoneHostService.getSavedBasePort(activity);
-                try {
-                    JSONObject st = new JSONObject(com.limelight.piulink.host.HostNativeBridge.status());
-                    String sIp = st.optString("local_ip", "");
-                    if (!sIp.isEmpty()) ip = sIp;
-                    int sPort = st.optInt("http_port", port);
-                    if (sPort > 0) port = sPort;
-                } catch (Exception ignored) {
-                }
-                final String addr = ip + ":" + port;
-                runOnUi(() -> {
-                    android.content.ClipboardManager cm = (android.content.ClipboardManager)
-                            activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
-                    if (cm != null) {
-                        cm.setPrimaryClip(android.content.ClipData.newPlainText("PiuLink Host", addr));
-                        Toast.makeText(activity, "已复制本机地址", Toast.LENGTH_SHORT).show();
-                    }
-                });
-            });
-        }
-
-        @JavascriptInterface
-        public void togglePhoneHostInvite() {
-            if (!PHONE_HOST_BRIDGE_ENABLED) {
-                return;
-            }
-            appsExecutor.execute(() -> {
-                try {
-                    JSONObject cur = new JSONObject(com.limelight.piulink.host.HostNativeBridge.updateInvite("status", ""));
-                    String code = cur.optString("inviteCode", "");
-                    if (!cur.optBoolean("enabled", false) || code.isEmpty()) {
-                        JSONObject enabled = new JSONObject(com.limelight.piulink.host.HostNativeBridge.updateInvite("enable", ""));
-                        code = enabled.optString("inviteCode", "");
-                    }
-                    final String finalCode = code;
-                    runOnUi(() -> {
-                        if (!finalCode.isEmpty()) {
-                            android.content.ClipboardManager cm = (android.content.ClipboardManager)
-                                    activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
-                            if (cm != null) {
-                                cm.setPrimaryClip(android.content.ClipData.newPlainText("PiuLink Invite", finalCode));
-                                Toast.makeText(activity, "已复制远程邀请链接", Toast.LENGTH_SHORT).show();
-                            }
-                        }
-                        pushPhoneHostState(com.limelight.piulink.host.PhoneHostService.getLatestSnapshot());
-                    });
-                } catch (Exception ignored) {
-                }
-            });
-        }
-
-        @JavascriptInterface
-        public void submitPhoneHostPin(String pin) {
-            if (!PHONE_HOST_BRIDGE_ENABLED) {
-                return;
-            }
-            appsExecutor.execute(() -> {
-                com.limelight.piulink.host.HostNativeBridge.submitPin(pin != null ? pin.trim() : "");
-                runOnUi(() -> pushPhoneHostState(com.limelight.piulink.host.PhoneHostService.getLatestSnapshot()));
-            });
-        }
-
-        @JavascriptInterface
-        public void cancelPhoneHostPin() {
-            if (!PHONE_HOST_BRIDGE_ENABLED) {
-                return;
-            }
-            appsExecutor.execute(() -> {
-                com.limelight.piulink.host.HostNativeBridge.cancelPin();
-                runOnUi(() -> pushPhoneHostState(com.limelight.piulink.host.PhoneHostService.getLatestSnapshot()));
-            });
-        }
-
-        @JavascriptInterface
-        public void decidePhoneHostApproval(boolean allow) {
-            if (!PHONE_HOST_BRIDGE_ENABLED) {
-                return;
-            }
-            appsExecutor.execute(() -> {
-                com.limelight.piulink.host.HostNativeBridge.decideApproval(allow);
-                runOnUi(() -> pushPhoneHostState(com.limelight.piulink.host.PhoneHostService.getLatestSnapshot()));
             });
         }
 
@@ -1335,7 +1330,11 @@ public final class MatteHomeController {
 
         @JavascriptInterface
         public void submitAccessPassword(String pwd) {
-            runOnUi(() -> callbacks.submitAccessPassword(pwd != null ? pwd : ""));
+            runOnUi(() -> callbacks.submitAccessPassword(pwd != null ? pwd : "", false));
+        }
+        @JavascriptInterface
+        public void submitAccessPasswordWithRemember(String pwd, boolean remember) {
+            runOnUi(() -> callbacks.submitAccessPassword(pwd != null ? pwd : "", remember));
         }
 
         @JavascriptInterface

@@ -94,6 +94,28 @@ pub(crate) trait PlayerShell {
         show_guide: bool,
     ) -> Button;
 
+    /// Hit-test that also avoids the performance HUD when a skin supports it.
+    #[allow(clippy::too_many_arguments)]
+    fn button_with_hud(
+        &self,
+        area: RECT,
+        point: (i32, i32),
+        fullscreen: bool,
+        loading: bool,
+        show_toolbar: bool,
+        show_guide: bool,
+        _hud: Option<RECT>,
+    ) -> Button {
+        self.button(
+            area,
+            point,
+            fullscreen,
+            loading,
+            show_toolbar,
+            show_guide,
+        )
+    }
+
     /// `WM_NCHITTEST` result for `(x, y)`.
     fn hit(
         &self,
@@ -116,12 +138,35 @@ pub(crate) trait PlayerShell {
     /// Rectangle of the floating control pod.
     fn fullscreen_panel(&self, area: RECT) -> RECT;
 
+    /// Small handle shown at the top of a frameless window when the toolbar is hidden.
+    fn fullscreen_restore_handle(&self, area: RECT) -> RECT {
+        let width = self.scale_px(56).min((area.right - area.left - self.scale_px(16)).max(self.scale_px(28)));
+        let height = self.scale_px(6).max(4);
+        RECT {
+            left: (area.left + area.right - width) / 2,
+            top: area.top + self.scale_px(2),
+            right: (area.left + area.right - width) / 2 + width,
+            bottom: area.top + self.scale_px(2) + height,
+        }
+    }
+
+    unsafe fn paint_fullscreen_restore_handle(&self, _dc: HDC, _area: RECT, _hovered: bool) {}
+
     fn performance_panel(&self, area: RECT, simple: bool, toolbar: Option<RECT>)
         -> Option<RECT>;
     fn microphone_panel(&self, area: RECT) -> RECT;
     fn drop_hover_panel(&self, viewport: RECT) -> Option<RECT>;
     fn guide_panel(&self, viewport: RECT, fullscreen: bool, toolbar: Option<RECT>)
         -> Option<RECT>;
+    fn guide_panel_avoiding_hud(
+        &self,
+        viewport: RECT,
+        fullscreen: bool,
+        toolbar: Option<RECT>,
+        _hud: Option<RECT>,
+    ) -> Option<RECT> {
+        self.guide_panel(viewport, fullscreen, toolbar)
+    }
     fn toast_panel(&self, viewport: RECT) -> Option<RECT>;
 
     /// Multi-display tab geometry. Part of the contract so a shell's hit
@@ -199,6 +244,28 @@ impl PlayerShell for crate::chrome::Chrome {
         )
     }
 
+    fn button_with_hud(
+        &self,
+        area: RECT,
+        point: (i32, i32),
+        fullscreen: bool,
+        loading: bool,
+        show_toolbar: bool,
+        show_guide: bool,
+        hud: Option<RECT>,
+    ) -> Button {
+        crate::chrome::Chrome::button_with_hud(
+            self,
+            area,
+            point,
+            fullscreen,
+            loading,
+            show_toolbar,
+            show_guide,
+            hud,
+        )
+    }
+
     fn hit(
         &self,
         area: RECT,
@@ -222,6 +289,14 @@ impl PlayerShell for crate::chrome::Chrome {
 
     fn fullscreen_panel(&self, area: RECT) -> RECT {
         crate::chrome::Chrome::fullscreen_panel(self, area)
+    }
+
+    fn fullscreen_restore_handle(&self, area: RECT) -> RECT {
+        crate::chrome::Chrome::fullscreen_restore_handle(self, area)
+    }
+
+    unsafe fn paint_fullscreen_restore_handle(&self, dc: HDC, area: RECT, hovered: bool) {
+        crate::chrome::Chrome::paint_fullscreen_restore_handle(self, dc, area, hovered);
     }
 
     fn performance_panel(
@@ -248,6 +323,16 @@ impl PlayerShell for crate::chrome::Chrome {
         toolbar: Option<RECT>,
     ) -> Option<RECT> {
         crate::chrome::Chrome::guide_panel(self, viewport, fullscreen, toolbar)
+    }
+
+    fn guide_panel_avoiding_hud(
+        &self,
+        viewport: RECT,
+        fullscreen: bool,
+        toolbar: Option<RECT>,
+        hud: Option<RECT>,
+    ) -> Option<RECT> {
+        crate::chrome::Chrome::guide_panel_avoiding_hud(self, viewport, fullscreen, toolbar, hud)
     }
 
     fn toast_panel(&self, viewport: RECT) -> Option<RECT> {

@@ -8,6 +8,8 @@ mod commands;
 mod devices;
 mod feature;
 mod invite;
+#[path = "../../../../crates/piulink-client-app/src/key_mapping.rs"]
+pub(crate) mod key_mapping;
 mod matte_icons;
 mod matte_theme;
 mod matte_ui;

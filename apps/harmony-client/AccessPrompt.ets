@@ -5,25 +5,46 @@ import { AppColors, AppSizes, AppSpacing } from '../common/Theme';
 export class AccessDecision {
   once: boolean;
   password: string;
-  constructor(once: boolean, password: string) {
+  remember: boolean;
+  constructor(once: boolean, password: string, remember: boolean = false) {
     this.once = once;
     this.password = password;
+    this.remember = remember;
   }
 }
 
-/** 一次性预填连接密码（由 AddPcPageV2 传入，供 DeviceAccess.authorize 自动消费） */
+/** 一次性预填连接密码（由 AddPcPageV2 / PcListPageV2 传入，供 DeviceAccess.authorize 自动消费） */
 let pendingAccessPassword: string = '';
+let pendingAccessHostUuid: string = '';
 
-export function setPendingAccessPassword(password: string): void {
-  pendingAccessPassword = password.trim();
+export function setPendingAccessPassword(password: string, hostUuid?: string): void {
+  const trimmed = (password || '').trim();
+  pendingAccessPassword = trimmed;
+  pendingAccessHostUuid = trimmed.length > 0 && hostUuid ? hostUuid.trim().toLowerCase() : '';
+}
+
+export function consumePendingAccessPassword(hostUuid?: string): string | null {
+  if (!pendingAccessPassword) {
+    return null;
+  }
+  const target = (hostUuid || '').trim().toLowerCase();
+  if (pendingAccessHostUuid.length > 0 && target.length > 0 && pendingAccessHostUuid !== target) {
+    return null;
+  }
+  const pwd = pendingAccessPassword;
+  pendingAccessPassword = '';
+  pendingAccessHostUuid = '';
+  return pwd;
 }
 
 export function clearPendingAccessPassword(): void {
   pendingAccessPassword = '';
+  pendingAccessHostUuid = '';
 }
 
 class PromptFields {
   password: string = '';
+  remember: boolean = false;
   title: string;
   finish: (answer: AccessDecision | null) => void;
   constructor(title: string, finish: (answer: AccessDecision | null) => void) {
@@ -60,13 +81,28 @@ function AccessPromptView(fields: PromptFields) {
       })
       .onSubmit(() => {
         if (fields.password.trim().length > 0) {
-          fields.finish(new AccessDecision(false, fields.password));
+          fields.finish(new AccessDecision(false, fields.password, fields.remember));
         } else {
           try {
             UI.get().getPromptAction().showToast({ message: '请输入连接密码' });
           } catch (_e) {}
         }
       })
+
+    Row({ space: 8 }) {
+      Checkbox({ name: 'rememberAccessPassword' })
+        .select(fields.remember)
+        .selectedColor(AppColors.Primary)
+        .onChange((value: boolean) => {
+          fields.remember = value;
+        })
+      Text('记住密码（本地保存，下次连接自动验证）')
+        .fontSize(AppSizes.FontCaption)
+        .fontColor(AppColors.TextSecondary)
+        .layoutWeight(1)
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
 
     Button('使用密码连接')
       .width('100%')
@@ -76,7 +112,7 @@ function AccessPromptView(fields: PromptFields) {
       .fontColor(AppColors.TextOnPrimary)
       .onClick(() => {
         if (fields.password.trim().length > 0) {
-          fields.finish(new AccessDecision(false, fields.password));
+          fields.finish(new AccessDecision(false, fields.password, fields.remember));
         } else {
           try {
             UI.get().getPromptAction().showToast({ message: '请输入连接密码' });
@@ -111,9 +147,11 @@ export function chooseAccess(title: string): Promise<AccessDecision | null> {
   if (pendingAccessPassword.length > 0 && !title.startsWith('密码不正确')) {
     const pwd = pendingAccessPassword;
     pendingAccessPassword = '';
+    pendingAccessHostUuid = '';
     return Promise.resolve(new AccessDecision(false, pwd));
   }
   pendingAccessPassword = '';
+  pendingAccessHostUuid = '';
   const ui = UI.get();
   return new Promise<AccessDecision | null>((resolve, reject) => {
     let closed = false;

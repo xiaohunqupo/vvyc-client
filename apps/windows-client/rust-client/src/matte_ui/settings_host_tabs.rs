@@ -18,6 +18,7 @@ pub(super) fn render_host_display_runtime_tab(mut state: Signal<MatteUiState>) -
     let audio_exclude_input = s.host_audio_exclude_input.clone();
     let engine_cfg = s.host_engine_cfg.clone();
     let busy = s.local_host_busy;
+    let public_rev = s.public_toggle_rev;
     drop(s);
     rsx! {
         div { class: "sec-list",
@@ -33,14 +34,17 @@ pub(super) fn render_host_display_runtime_tab(mut state: Signal<MatteUiState>) -
                             "开机自动就绪"
                             small { "登录 Windows 后自动在后台准备被控服务" }
                         }
-                        input {
-                            class: "p-switch",
-                            r#type: "checkbox",
-                            disabled: busy,
-                            checked: host.auto_start,
-                            onchange: move |e| {
-                                spawn_host_pref(state, "autoStart", e.checked(), "已更新开机自启设置");
-                            },
+                        for _k in [format!("auto-start-{public_rev}-{}", host.auto_start)] {
+                            input {
+                                key: "{_k}",
+                                class: "p-switch",
+                                r#type: "checkbox",
+                                disabled: busy,
+                                checked: host.auto_start,
+                                onchange: move |e| {
+                                    spawn_host_pref(state, "autoStart", e.checked(), "已更新开机自启设置");
+                                },
+                            }
                         }
                     }
                     label { class: "p-setting-row",
@@ -48,14 +52,17 @@ pub(super) fn render_host_display_runtime_tab(mut state: Signal<MatteUiState>) -
                             "静默驻留托盘"
                             small { "启动时不自动弹出被控端窗口" }
                         }
-                        input {
-                            class: "p-switch",
-                            r#type: "checkbox",
-                            disabled: busy,
-                            checked: host.silent_start,
-                            onchange: move |e| {
-                                spawn_host_pref(state, "silentStart", e.checked(), "已更新静默托盘设置");
-                            },
+                        for _k in [format!("silent-start-{public_rev}-{}", host.silent_start)] {
+                            input {
+                                key: "{_k}",
+                                class: "p-switch",
+                                r#type: "checkbox",
+                                disabled: busy,
+                                checked: host.silent_start,
+                                onchange: move |e| {
+                                    spawn_host_pref(state, "silentStart", e.checked(), "已更新静默托盘设置");
+                                },
+                            }
                         }
                     }
                     label { class: "p-setting-row",
@@ -355,13 +362,10 @@ pub(super) fn render_host_network_tab(mut state: Signal<MatteUiState>) -> Elemen
     let engine_err = s.host_engine_error.clone();
     let busy = s.local_host_busy;
     let host_port_custom = s.host_port_custom_enabled;
-    let public_rev = s.public_toggle_rev;
     let port_rev = s.host_port_toggle_rev;
     let host_port_input = s.host_port_input.clone();
     let host_port_err = s.host_port_error.clone();
     drop(s);
-    let exe_pub = exe_path.clone();
-    let tx_pub = tx.clone();
     let exe_port_reset = exe_path.clone();
     let exe_port_save = exe_path.clone();
     let tx_port_reset = tx.clone();
@@ -390,60 +394,16 @@ pub(super) fn render_host_network_tab(mut state: Signal<MatteUiState>) -> Elemen
                                 }
                             }
                         }
-                    label { class: "p-setting-row",
+                    div { class: "p-setting-row",
                         span {
-                            "允许公网直连"
-                            small { "允许从其他网络发起 P2P 或公网连接请求" }
+                            "公网 P2P 直连"
+                            small { "不同网络下自动通过 P2P 打洞建立加密连接（需配置本机连接密码）" }
                         }
-                        for _k in [format!("{public_rev}-{}", host.public_enabled)] {
-                            {
-                                let exe_pub = exe_pub.clone();
-                                let tx_pub = tx_pub.clone();
-                                rsx! {
-                                    input {
-                                        key: "{_k}",
-                                        class: "p-switch",
-                                        r#type: "checkbox",
-                                        disabled: busy || !host.ready,
-                                        checked: host.public_enabled,
-                                        onchange: move |e| {
-                                            let desired = e.checked();
-                                            let exe = exe_pub.clone();
-                                            let tx = tx_pub.clone();
-                                            if desired {
-                                                run_with_ready_host_password(state, exe.clone(), false, move |mut state| {
-                                                    let pwd = effective_host_action_password(&state.read());
-                                                    state.write().local_host_busy = true;
-                                                    std::thread::spawn(move || {
-                                                        let stop = AtomicBool::new(false);
-                                                        let pwd_opt = if pwd.is_empty() { None } else { Some(pwd.as_str()) };
-                                                        let result = settings::set_local_public(&exe, true, pwd_opt, &stop);
-                                                        let _ = tx.send(UiEvent::LocalHostSettingsUpdated {
-                                                            kind: HostUpdateKind::Public,
-                                                            result,
-                                                            notice: "已开启公网直连",
-                                                            clear_passwords: false,
-                                                        });
-                                                    });
-                                                });
-                                            } else {
-                                                let pwd = effective_host_action_password(&state.read());
-                                                state.write().local_host_busy = true;
-                                                std::thread::spawn(move || {
-                                                    let stop = AtomicBool::new(false);
-                                                    let pwd_opt = if pwd.is_empty() { None } else { Some(pwd.as_str()) };
-                                                    let result = settings::set_local_public(&exe, false, pwd_opt, &stop);
-                                                    let _ = tx.send(UiEvent::LocalHostSettingsUpdated {
-                                                        kind: HostUpdateKind::Public,
-                                                        result,
-                                                        notice: "已关闭公网直连",
-                                                        clear_passwords: false,
-                                                    });
-                                                });
-                                            }
-                                        },
-                                    }
-                                }
+                        span { class: "p-badge",
+                            if host.has_password {
+                                "默认已开启"
+                            } else {
+                                "设密码后自动开启"
                             }
                         }
                     }
@@ -783,30 +743,37 @@ pub(super) fn render_host_files_service_sections(mut state: Signal<MatteUiState>
         host.file_inbox.clone()
     };
     let file_inbox_err = s.host_file_inbox_error.clone();
-    let skill_export_busy = s.skill_export_busy;
     let busy = s.local_host_busy;
     drop(s);
+    let svc_label = if host.stream_service_running {
+        "运行中"
+    } else if host.service_stopped {
+        "已停止"
+    } else if host.installed {
+        "未就绪"
+    } else {
+        "未安装"
+    };
     let svc_port = if host.host_port == 0 {
         crate::devices::DEFAULT_PORT
     } else {
         host.host_port
     };
-    let svc_label = match host.stream_service_state.as_deref() {
-        Some("Running") => "运行中",
-        Some("Stopped") => "已停止",
-        Some("StartPending") => "启动中",
-        Some("StopPending") => "停止中",
-        Some("NotInstalled") => "未注册",
-        _ if host.stream_service_running => "运行中",
-        _ => "未就绪",
+    let port_label = if host.stream_port_listening {
+        "监听中"
+    } else {
+        "未监听"
     };
-    let port_label = if host.stream_port_listening { "监听中" } else { "未监听" };
-    let daemon_label = if host.host_daemon_connected { "已连接" } else { "未运行" };
+    let daemon_label = if host.host_daemon_connected {
+        "已连接"
+    } else {
+        "未连接"
+    };
     rsx! {
         section { class: "sec-row",
             div { class: "sec-meta",
-                h2 { "文件收发与后台服务" }
-                p { "管理接收文件的默认保存目录、被控端界面语言与后台串流守护服务。" }
+                h2 { "文件收发与界面语言" }
+                p { "管理接收文件的默认保存目录与被控端界面语言。" }
             }
             div { class: "sec-card",
                 div { class: "v6-card-rows",
@@ -920,52 +887,6 @@ pub(super) fn render_host_files_service_sections(mut state: Signal<MatteUiState>
                                 class: "p-field",
                                 disabled: true,
                                 option { value: "zh-CN", selected: true, "简体中文（默认）" }
-                            }
-                        }
-                    }
-                    div { class: "v6-field-block",
-                        div { class: "p-inline-actions", style: "margin-top: 0; flex-wrap: wrap;",
-                            if host.installed && !host.stream_service_running && host.stream_service_state.as_deref() != Some("NotInstalled") {
-                                button {
-                                    r#type: "button",
-                                    class: "p-btn p-primary v6-sm",
-                                    "data-act": "host-start-engine",
-                                    disabled: busy,
-                                    onclick: move |_| {
-                                        spawn_host_action(state, "start", "已启动本机串流服务");
-                                    },
-                                    "启动串流服务"
-                                }
-                            }
-                            button {
-                                r#type: "button",
-                                class: if host.stream_service_running { "p-btn p-primary v6-sm" } else { "p-btn p-secondary v6-sm" },
-                                "data-act": "host-restart-engine",
-                                disabled: busy || !host.installed,
-                                onclick: move |_| {
-                                    spawn_restart_host_engine(state, "已重启本机串流引擎");
-                                },
-                                "重启串流引擎"
-                            }
-                            button {
-                                r#type: "button",
-                                class: "p-btn p-secondary v6-sm",
-                                disabled: busy || !host.installed,
-                                onclick: move |_| { spawn_host_action(state, "openHostLogs", "已打开被控端日志目录"); },
-                                "打开被控端日志"
-                            }
-                            button {
-                                r#type: "button",
-                                class: "p-btn p-secondary v6-sm",
-                                disabled: skill_export_busy,
-                                onclick: move |_| { trigger_export_skill(state); },
-                                if skill_export_busy { "正在导出诊断 Skill…" } else { "导出诊断 Skill" }
-                            }
-                            button {
-                                r#type: "button",
-                                class: "p-btn p-ghost v6-sm",
-                                onclick: move |_| open_diagnostics_upload(state, String::new()),
-                                "上传诊断日志"
                             }
                         }
                     }

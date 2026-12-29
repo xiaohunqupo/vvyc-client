@@ -240,9 +240,6 @@ pub(super) fn render_script_wiring() -> String {
     document.getElementById('btn-lh-start').addEventListener('click', async () => {{
       try {{ await api('local-host/start', {{}}); toast('Local host started'); await refreshLocalHost(); }} catch (e) {{ toast(e.message, true); }}
     }});
-    document.getElementById('btn-lh-stop').addEventListener('click', async () => {{
-      try {{ await api('local-host/stop', {{}}); toast('Local host stopped'); await refreshLocalHost(); }} catch (e) {{ toast(e.message, true); }}
-    }});
     document.querySelectorAll('[data-lh-mode]').forEach(b => b.addEventListener('click', async () => {{
       try {{ await api('local-host/mode', {{ mode: b.getAttribute('data-lh-mode') }}); toast('Mode updated'); await refreshLocalHost(); }} catch (e) {{ toast(e.message, true); }}
     }}));
@@ -272,14 +269,189 @@ pub(super) fn render_script_wiring() -> String {
         finally {{ btnVddRemove.disabled = false; }}
       }});
     }}
+    async function copyInputValue(inputId, emptyMsg, okMsg) {{
+      const inp = document.getElementById(inputId);
+      const v = inp ? inp.value.trim() : '';
+      if (!v) {{ toast(emptyMsg, true); return; }}
+      try {{
+        await api('clipboard/write', {{ text: v }});
+        toast(okMsg);
+      }} catch (_e) {{
+        try {{
+          if (navigator.clipboard && navigator.clipboard.writeText) {{
+            await navigator.clipboard.writeText(v);
+            toast(okMsg);
+            return;
+          }}
+        }} catch (_e2) {{}}
+        inp.focus();
+        inp.select();
+        const ok = document.execCommand && document.execCommand('copy');
+        toast(ok ? okMsg : 'Clipboard copy unavailable', !ok);
+      }}
+    }}
+    const btnRemoteCodeCopy = document.getElementById('btn-lh-remote-code-copy');
+    if (btnRemoteCodeCopy) {{
+      btnRemoteCodeCopy.addEventListener('click', () => {{
+        const isZh = CURRENT_LANG.startsWith('zh');
+        copyInputValue(
+          'lh-remote-code',
+          isZh ? '暂无远控码可复制' : 'No remote code to copy',
+          isZh ? '已复制本机远控码' : 'Remote code copied'
+        );
+      }});
+    }}
+    const heroCodeInp = document.getElementById('hero-remote-code');
+    const heroPwdInp = document.getElementById('hero-remote-password');
+    const heroConnectBtn = document.getElementById('btn-hero-connect-code');
+    if (heroCodeInp) {{
+      heroCodeInp.addEventListener('input', () => {{
+        const raw = heroCodeInp.value;
+        const digits = raw.replace(/\D/g, '');
+        if (/^[\d\s-]+$/.test(raw) && digits.length > 0 && digits.length <= 9) {{
+          heroCodeInp.value = digits.replace(/(\d{{3}})(?=\d)/g, '$1 ');
+        }}
+      }});
+    }}
+    async function connectByHeroRemoteCode() {{
+      if (!heroCodeInp || !heroConnectBtn) return;
+      const code = heroCodeInp.value.trim();
+      const pw = heroPwdInp ? heroPwdInp.value.trim() : '';
+      if (!code) {{
+        toast('请输入对方 9 位远控码、邀请链接或局域网 IP', true);
+        return;
+      }}
+      heroConnectBtn.disabled = true;
+      heroConnectBtn.textContent = '正在连接…';
+      try {{
+        const added = await api('hosts/save', {{ address: code, name: '' }});
+        const hostRec = (added && added.host) || added;
+        const uuid = hostRec && (hostRec.uuid || (added && added.uuid) || hostRec.id);
+        if (!uuid) throw new Error('未能解析目标主机 UUID');
+        const heroRemEl = document.getElementById('hero-remember-password');
+        const rememberPassword = !!(heroRemEl && heroRemEl.checked);
+        if (pw) {{
+          const authRes = await api('hosts/authorize', {{
+            uuid,
+            password: pw,
+            rememberPassword,
+            invitation: code,
+            requestApproval: false
+          }});
+          if (authRes && !authRes.readyForAppList && authRes.status !== 'Authorized' && authRes.status !== 'AlreadyAuthorized') {{
+            throw new Error(authRes.message || ('授权失败：' + (authRes.status || '未知状态')));
+          }}
+        }} else if (!hostRec || hostRec.pairState !== 'paired') {{
+          const authRes = await api('hosts/authorize', {{
+            uuid,
+            invitation: code,
+            requestApproval: true
+          }});
+          if (authRes && !authRes.readyForAppList && authRes.status !== 'Authorized' && authRes.status !== 'AlreadyAuthorized') {{
+            throw new Error(authRes.message || ('授权未完成：' + (authRes.status || '已拒绝')));
+          }}
+        }}
+        let desktopApp = {{ id: 0, title: 'Desktop' }};
+        try {{
+          const appsResp = await api('hosts/apps', {{ uuid }});
+          const appItems = (appsResp && appsResp.apps) || [];
+          const matched = appItems.find(a => /^(desktop|桌面)$/i.test(String((a && a.title) || '').trim()));
+          if (matched) desktopApp = matched;
+          else if (appItems.length > 0) desktopApp = appItems[0];
+        }} catch (appErr) {{
+          const errMsg = String((appErr && appErr.message) || appErr || '');
+          const isAuthOrProtocolErr = /(401|403|unauthor|forbid|not\s+paired|pair|cert|tls|handshake|protocol|invalid\s+response|token|password|密码|未授权|未配对|证书|协议|拒绝)/i.test(errMsg);
+          if (isAuthOrProtocolErr) {{
+            throw new Error(errMsg ? ('获取远程应用列表失败（授权或协议异常）：' + errMsg) : '获取远程应用列表失败：授权或协议异常');
+          }}
+          if (typeof console !== 'undefined' && console.warn) {{
+            console.warn('[PiuLink] hosts/apps failed, falling back to default Desktop:', errMsg);
+          }}
+        }}
+        const screen = typeof currentClientScreenSize === 'function'
+          ? currentClientScreenSize()
+          : {{ width: 1920, height: 1080 }};
+        await api('stream/launch', {{
+          uuid,
+          appId: Number(desktopApp.id) || 0,
+          appTitle: desktopApp.title || 'Desktop',
+          clientWidth: screen.width,
+          clientHeight: screen.height
+        }});
+        toast('已启动桌面串流');
+        heroCodeInp.value = '';
+        if (heroPwdInp) heroPwdInp.value = '';
+        if (typeof refreshHosts === 'function') await refreshHosts();
+      }} catch (e) {{
+        toast(e.message || String(e), true);
+      }} finally {{
+        heroConnectBtn.disabled = false;
+        heroConnectBtn.textContent = '连接桌面 ↗';
+      }}
+    }}
+    if (heroConnectBtn) {{
+      heroConnectBtn.addEventListener('click', connectByHeroRemoteCode);
+    }}
+    if (heroCodeInp) {{
+      heroCodeInp.addEventListener('keydown', (e) => {{ if (e.key === 'Enter') connectByHeroRemoteCode(); }});
+    }}
+    if (heroPwdInp) {{
+      heroPwdInp.addEventListener('keydown', (e) => {{ if (e.key === 'Enter') connectByHeroRemoteCode(); }});
+    }}
+
+    const btnTempPwSave = document.getElementById('btn-lh-temp-pw-save');
+    if (btnTempPwSave) {{
+      btnTempPwSave.addEventListener('click', async () => {{
+        const isZh = CURRENT_LANG.startsWith('zh');
+        const inp = document.getElementById('lh-temp-password');
+        const pw = inp ? inp.value.trim() : '';
+        if (pw.length < 4 || pw.length > 32) {{
+          toast(isZh ? '临时密码长度需在 4 到 32 位之间' : 'Temp password must be 4-32 chars', true);
+          return;
+        }}
+        btnTempPwSave.disabled = true;
+        try {{
+          const res = await api('local-host/set-temp-password', {{ password: pw }});
+          if (res && res.tempPassword && inp) inp.value = res.tempPassword;
+          toast(isZh ? '临时密码已修改并生效' : 'Temporary password updated');
+          await refreshLocalHost();
+        }} catch (e) {{ toast(e.message, true); }}
+        finally {{ btnTempPwSave.disabled = false; }}
+      }});
+    }}
+    const btnTempPwCopy = document.getElementById('btn-lh-temp-pw-copy');
+    if (btnTempPwCopy) {{
+      btnTempPwCopy.addEventListener('click', () => {{
+        const isZh = CURRENT_LANG.startsWith('zh');
+        copyInputValue(
+          'lh-temp-password',
+          isZh ? '暂无临时密码可复制' : 'No temporary password to copy',
+          isZh ? '已复制临时密码' : 'Temporary password copied'
+        );
+      }});
+    }}
+    const btnTempPwRotate = document.getElementById('btn-lh-temp-pw-rotate');
+    if (btnTempPwRotate) {{
+      btnTempPwRotate.addEventListener('click', async () => {{
+        const isZh = CURRENT_LANG.startsWith('zh');
+        btnTempPwRotate.disabled = true;
+        try {{
+          const res = await api('local-host/rotate-temp-password', {{}});
+          if (res && res.tempPassword) {{
+            const inp = document.getElementById('lh-temp-password');
+            if (inp) inp.value = res.tempPassword;
+          }}
+          toast(isZh ? '临时密码已刷新' : 'Temporary password rotated');
+          await refreshLocalHost();
+        }} catch (e) {{ toast(e.message, true); }}
+        finally {{ btnTempPwRotate.disabled = false; }}
+      }});
+    }}
     document.getElementById('btn-lh-invite-enable').addEventListener('click', async () => {{
       try {{ await api('local-host/invite', {{ action: 'enable' }}); toast('Invite enabled'); await refreshLocalHost(); }} catch (e) {{ toast(e.message, true); }}
     }});
     document.getElementById('btn-lh-invite-rotate').addEventListener('click', async () => {{
       try {{ await api('local-host/invite', {{ action: 'rotate' }}); toast('Invite rotated'); await refreshLocalHost(); }} catch (e) {{ toast(e.message, true); }}
-    }});
-    document.getElementById('btn-lh-invite-disable').addEventListener('click', async () => {{
-      try {{ await api('local-host/invite', {{ action: 'disable' }}); toast('Invite disabled'); await refreshLocalHost(); }} catch (e) {{ toast(e.message, true); }}
     }});
     document.getElementById('btn-lh-invite-copy').addEventListener('click', async () => {{
       const inp = document.getElementById('lh-invite-url');
@@ -858,10 +1030,6 @@ pub(super) fn render_script_wiring() -> String {
             await sleep(250);
             rec('btn-lh-invite-copy', document.getElementById('pl-toast').textContent.includes('Copied'), document.getElementById('pl-toast').textContent);
 
-            clickEl(document.getElementById('btn-lh-invite-disable'));
-            const invOff = await waitFor(() => document.getElementById('lh-invite-url').value === '', 4000);
-            rec('btn-lh-invite-disable', !!invOff, invOff ? 'disabled' : 'still populated');
-
             clickEl(document.getElementById('btn-lh-pw-clear'));
             const pwCleared = await waitFor(() => document.getElementById('lh-status-badges').textContent.includes('Password: Open'), 4000);
             rec('btn-lh-pw-clear', !!pwCleared, pwCleared ? 'access password cleared' : 'still set');
@@ -926,14 +1094,9 @@ pub(super) fn render_script_wiring() -> String {
             const diagOk = await waitFor(() => document.getElementById('diag-json').textContent.includes('"platform": "linux"'));
             rec('btn-diag-refresh', !!diagOk, diagOk ? 'diagnostics JSON rendered' : 'missing');
 
-            // 20. Local host stop + start buttons (tested last to verify live start/stop lifecycle)
+            // 20. Local host start/recover button (always-on host service; no manual stop button)
             clickEl(document.querySelector('.pl-nav-btn[data-tab="local-host"]'));
             await sleep(150);
-            clickEl(document.getElementById('btn-lh-stop'));
-            const stopToast = await waitFor(() => document.getElementById('pl-toast').textContent.includes('stopped'), 4000);
-            rec('btn-lh-stop', !!stopToast, document.getElementById('pl-toast').textContent);
-
-            await sleep(500);
             clickEl(document.getElementById('btn-lh-start'));
             const startToast = await waitFor(() => document.getElementById('pl-toast').textContent.includes('started'), 4000);
             rec('btn-lh-start', !!startToast, document.getElementById('pl-toast').textContent);

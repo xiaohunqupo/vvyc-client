@@ -41,6 +41,7 @@ import android.widget.Toast;
 public class AddComputerManually extends ThemedActivity {
     public static final String EXTRA_EXPECTED_HOST = "labs.atipiu.piulink.EXPECTED_HOST";
     public static final String EXTRA_AUTO_ADD_HOST = "labs.atipiu.piulink.AUTO_ADD_HOST";
+    public static final String EXTRA_AUTO_ADD_PASSWORD = "labs.atipiu.piulink.AUTO_ADD_PASSWORD";
     public static final String EXTRA_ROUTE_HOST = "labs.atipiu.piulink.ROUTE_HOST";
     public static final String EXTRA_ROUTE_KEY = "labs.atipiu.piulink.ROUTE_KEY";
     private TextView hostText;
@@ -235,7 +236,8 @@ public class AddComputerManually extends ThemedActivity {
                     dismissProgress();
                     dismissApprovalDialog();
                     new com.limelight.utils.TouchDialog(this).setTitle(R.string.device_host_identity)
-                        .setMessage(getString(R.string.device_verify_host, first.fingerprint.substring(0,16)))
+                        .setMessage(getString(R.string.device_verify_host,
+                                com.limelight.piulink.access.DeviceAccessFlow.shortFingerprint(first.fingerprint)))
                         .setNegativeButton(android.R.string.cancel, null).setPositiveButton(R.string.device_match, (dlg, w) -> {
                             if (!address.equals(parseRawUserInputToUri(hostText.getText().toString()))) return;
                             confirmedPin = first.fingerprint;
@@ -778,6 +780,10 @@ public class AddComputerManually extends ThemedActivity {
         autoAddHost = getIntent().getStringExtra(EXTRA_AUTO_ADD_HOST);
         if (autoAddHost != null && !autoAddHost.isEmpty()) {
             hostText.setText(autoAddHost);
+        }
+        String autoAddPassword = getIntent().getStringExtra(EXTRA_AUTO_ADD_PASSWORD);
+        if (autoAddPassword != null && !autoAddPassword.isEmpty()) {
+            connectionPassword.setText(autoAddPassword);
         }
         hostText.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         hostText.setOnEditorActionListener(new TextView.OnEditorActionListener() {

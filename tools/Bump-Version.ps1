@@ -70,6 +70,7 @@ Update-FileRegex 'apps/linux-suite/rust-suite/Cargo.lock' '(?s)(name\s*=\s*"piul
 # macOS
 Update-FileRegex 'apps/macos-client/VERSION' '\A\s*\d+\.\d+\.\d+\s*\z' "$Version`n" 'macos VERSION'
 Update-FileRegex 'engines/rust/apple-app/Cargo.toml' '(?m)(^version\s*=\s*")[^"]+(")' "`${1}$Version`${2}" 'apple-app version'
+Update-FileRegex 'engines/rust/integration/portable/Cargo.lock' '(?s)(name\s*=\s*"piulink-apple-app"\r?\nversion\s*=\s*")[^"]+(")' "`${1}$Version`${2}" 'portable Cargo.lock apple-app version'
 
 # Android
 Update-FileRegex 'piulink-android/app/build.gradle' '(versionName\s+")[^"]+(")' "`${1}$Version`${2}" 'android versionName'
@@ -83,8 +84,8 @@ Update-FileRegex 'apps/harmony-client/piulink.patch' '(\+\s+"versionName":\s*")[
 Update-FileRegex 'apps/harmony-client/piulink.patch' '(\+\s+"versionCode":\s*)\d+' "`${1}$AndroidVersionCode" 'harmony versionCode'
 
 # User Guide README version baseline & platform rows
-Update-FileRegex 'docs/user-guide/README.md' '(源码（`v)\d+\.\d+\.\d+(`；其中 Windows / macOS / Linux / Android 公开包为 `)\d+\.\d+\.\d+(`)' "`${1}$Version`${2}$Version`${3}" 'user-guide baseline version'
-Update-FileRegex 'docs/user-guide/README.md' '(?m)^(\|\s*\*\*(?:Windows|macOS|Linux|Android)\*\*[^|]*\|\s*`)\d+\.\d+\.\d+(`)' "`${1}$Version`${2}" 'user-guide platform version' -AllowMultiple
+Update-FileRegex 'docs/user-guide/README.md' '(源码（`v)\d+\.\d+\.\d+(`；其中 Windows / macOS / Linux / Android / iOS 公开包为 `)\d+\.\d+\.\d+(`)' "`${1}$Version`${2}$Version`${3}" 'user-guide baseline version'
+Update-FileRegex 'docs/user-guide/README.md' '(?m)^(\|\s*\*\*(?:Windows|macOS|Linux|Android|iOS / iPadOS)\*\*[^|]*\|\s*`)\d+\.\d+\.\d+(`)' "`${1}$Version`${2}" 'user-guide platform version' -AllowMultiple
 Update-FileRegex 'docs/user-guide/README.md' '(（源码 `)\d+\.\d+\.\d+(`）)' "`${1}$Version`${2}" 'user-guide source version' -AllowMultiple
 
 Write-Host "=== Done ===" -ForegroundColor Cyan

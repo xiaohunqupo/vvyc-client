@@ -89,61 +89,61 @@
                            Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
           </Component>
           <Component Id="NativeClientFileTransferFirewall" Guid="2B8D4F01-6C35-4E29-A072-3D9B1F5C8E24">
-            <firewall:FirewallException Id="NativeClientFileTransferTcpPrivate" Name="VV远程 native file transfer"
+            <firewall:FirewallException Id="NativeClientFileTransferTcpPrivate" Name="VV远程 native file transfer (Private)"
                 Program="[INSTALLFOLDER]vvyc.exe" Port="58012-58013" Protocol="tcp" Profile="private" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="NativeClientFileTransferTcpDomain" Name="VV远程 native file transfer"
+            <firewall:FirewallException Id="NativeClientFileTransferTcpDomain" Name="VV远程 native file transfer (Domain)"
                 Program="[INSTALLFOLDER]vvyc.exe" Port="58012-58013" Protocol="tcp" Profile="domain" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="NativeClientWakeUdpPrivate" Name="VV远程 client discovery"
+            <firewall:FirewallException Id="NativeClientWakeUdpPrivate" Name="VV远程 client discovery (Private)"
                 Program="[INSTALLFOLDER]vvyc.exe" Protocol="udp" Profile="private" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="NativeClientWakeUdpDomain" Name="VV远程 client discovery"
+            <firewall:FirewallException Id="NativeClientWakeUdpDomain" Name="VV远程 client discovery (Domain)"
                 Program="[INSTALLFOLDER]vvyc.exe" Protocol="udp" Profile="domain" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="NativeStreamPlayerUdpPrivate" Name="VV远程 stream player"
+            <firewall:FirewallException Id="NativeStreamPlayerUdpPrivate" Name="VV远程 stream player (Private)"
                 Program="[INSTALLFOLDER]vvyc-stream.exe" Protocol="udp" Profile="private" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="NativeStreamPlayerUdpDomain" Name="VV远程 stream player"
+            <firewall:FirewallException Id="NativeStreamPlayerUdpDomain" Name="VV远程 stream player (Domain)"
                 Program="[INSTALLFOLDER]vvyc-stream.exe" Protocol="udp" Profile="domain" Scope="any" IgnoreFailure="yes" />
             <RegistryValue Root="HKLM" Key="Software\vvyc\Client"
                            Name="NativeFileTransferFirewall" Type="integer" Value="1" KeyPath="yes" />
           </Component>
           <Component Id="BundledHostFirewall" Guid="7C1E4A90-2B58-4D31-9F06-8A3C5E7B1D24">
-            <firewall:FirewallException Id="BundledHostCompanionTcpPrivate" Name="VV远程 display discovery"
+            <firewall:FirewallException Id="BundledHostCompanionTcpPrivate" Name="VV远程 display discovery (Private)"
                 Program="[INSTALLFOLDER]vvyc-host.exe" Port="58011" Protocol="tcp" Profile="private" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledHostCompanionTcpDomain" Name="VV远程 display discovery"
+            <firewall:FirewallException Id="BundledHostCompanionTcpDomain" Name="VV远程 display discovery (Domain)"
                 Program="[INSTALLFOLDER]vvyc-host.exe" Port="58011" Protocol="tcp" Profile="domain" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledHostFileTcpPrivate" Name="VV远程 host file transfer"
+            <firewall:FirewallException Id="BundledHostFileTcpPrivate" Name="VV远程 host file transfer (Private)"
                 Program="[INSTALLFOLDER]vvyc-host.exe" Port="58012" Protocol="tcp" Profile="private" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledHostFileTcpDomain" Name="VV远程 host file transfer"
+            <firewall:FirewallException Id="BundledHostFileTcpDomain" Name="VV远程 host file transfer (Domain)"
                 Program="[INSTALLFOLDER]vvyc-host.exe" Port="58012" Protocol="tcp" Profile="domain" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledStreamHostTlsPrivate" Name="VV远程 stream pairing TLS"
+            <firewall:FirewallException Id="BundledStreamHostTlsPrivate" Name="VV远程 stream pairing TLS (Private)"
                 Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="58984" Protocol="tcp" Profile="private" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledStreamHostTlsDomain" Name="VV远程 stream pairing TLS"
+            <firewall:FirewallException Id="BundledStreamHostTlsDomain" Name="VV远程 stream pairing TLS (Domain)"
                 Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="58984" Protocol="tcp" Profile="domain" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledStreamHostHttpPrivate" Name="VV远程 stream discovery"
+            <firewall:FirewallException Id="BundledStreamHostHttpPrivate" Name="VV远程 stream discovery (Private)"
                 Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="58989" Protocol="tcp" Profile="private" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledStreamHostHttpDomain" Name="VV远程 stream discovery"
+            <firewall:FirewallException Id="BundledStreamHostHttpDomain" Name="VV远程 stream discovery (Domain)"
                 Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="58989" Protocol="tcp" Profile="domain" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledStreamHostRtspPrivate" Name="VV远程 stream session"
+            <firewall:FirewallException Id="BundledStreamHostRtspPrivate" Name="VV远程 stream session (Private)"
                 Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="59010" Protocol="tcp" Profile="private" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledStreamHostRtspDomain" Name="VV远程 stream session"
+            <firewall:FirewallException Id="BundledStreamHostRtspDomain" Name="VV远程 stream session (Domain)"
                 Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="59010" Protocol="tcp" Profile="domain" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledStreamHostVideoPrivate" Name="VV远程 video"
+            <firewall:FirewallException Id="BundledStreamHostVideoPrivate" Name="VV远程 video (Private)"
                 Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="58998" Protocol="udp" Profile="private" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledStreamHostVideoDomain" Name="VV远程 video"
+            <firewall:FirewallException Id="BundledStreamHostVideoDomain" Name="VV远程 video (Domain)"
                 Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="58998" Protocol="udp" Profile="domain" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledStreamHostControlPrivate" Name="VV远程 stream control"
+            <firewall:FirewallException Id="BundledStreamHostControlPrivate" Name="VV远程 stream control (Private)"
                 Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="58999" Protocol="udp" Profile="private" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledStreamHostControlDomain" Name="VV远程 stream control"
+            <firewall:FirewallException Id="BundledStreamHostControlDomain" Name="VV远程 stream control (Domain)"
                 Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="58999" Protocol="udp" Profile="domain" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledStreamHostAudioPrivate" Name="VV远程 audio"
+            <firewall:FirewallException Id="BundledStreamHostAudioPrivate" Name="VV远程 audio (Private)"
                 Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="59000" Protocol="udp" Profile="private" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledStreamHostAudioDomain" Name="VV远程 audio"
+            <firewall:FirewallException Id="BundledStreamHostAudioDomain" Name="VV远程 audio (Domain)"
                 Program="[INSTALLFOLDER]engine\vvyc-stream-host.exe" Port="59000" Protocol="udp" Profile="domain" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledWebHostUdpPrivate" Name="VV远程 browser direct access"
+            <firewall:FirewallException Id="BundledWebHostUdpPrivate" Name="VV远程 browser direct access (Private)"
                 Program="[INSTALLFOLDER]vvyc-web-host.exe" Port="62620-62635" Protocol="udp" Profile="private" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledWebHostUdpDomain" Name="VV远程 browser direct access"
+            <firewall:FirewallException Id="BundledWebHostUdpDomain" Name="VV远程 browser direct access (Domain)"
                 Program="[INSTALLFOLDER]vvyc-web-host.exe" Port="62620-62635" Protocol="udp" Profile="domain" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledDirectUdpPrivate" Name="VV远程 direct P2P tunnel"
+            <firewall:FirewallException Id="BundledDirectUdpPrivate" Name="VV远程 direct P2P tunnel (Private)"
                 Program="[INSTALLFOLDER]vvyc-direct.exe" Protocol="udp" Profile="private" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="BundledDirectUdpDomain" Name="VV远程 direct P2P tunnel"
+            <firewall:FirewallException Id="BundledDirectUdpDomain" Name="VV远程 direct P2P tunnel (Domain)"
                 Program="[INSTALLFOLDER]vvyc-direct.exe" Protocol="udp" Profile="domain" Scope="any" IgnoreFailure="yes" />
             <RegistryValue Root="HKLM" Key="Software\vvyc\Client"
                            Name="BundledHostFirewall" Type="integer" Value="1" KeyPath="yes" />

@@ -105,6 +105,19 @@ pub(super) fn render_apps_modal(mut state: Signal<MatteUiState>) -> Element {
     let busy = s.busy;
     drop(s);
 
+    let is_local_target = dev.as_ref().map(is_local_machine_device).unwrap_or_else(|| {
+        let t = target.trim();
+        !t.is_empty()
+            && (t.eq_ignore_ascii_case("localhost")
+                || t == "127.0.0.1"
+                || t == "::1"
+                || crate::devices::is_self_host_address(t))
+    });
+    let dev_display_name = dev
+        .as_ref()
+        .map(|d| d.name.clone())
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| target.clone());
     let t_quit = target.clone();
     let t_refresh = target.clone();
 
@@ -154,6 +167,7 @@ pub(super) fn render_apps_modal(mut state: Signal<MatteUiState>) -> Element {
                             let app_name = app.name.clone();
                             let app_id = app.id;
                             let t_launch = target.clone();
+                            let confirm_name = dev_display_name.clone();
                             let is_fav = app.id.is_some_and(|id| fav_set.contains(&id));
                             let is_recent = recent_names.contains(&app.name.to_lowercase());
                             let hid = host_id.clone();
@@ -184,7 +198,16 @@ pub(super) fn render_apps_modal(mut state: Signal<MatteUiState>) -> Element {
                                         class: "p-app-launch",
                                         disabled: busy,
                                         onclick: move |_| {
-                                            start_stream(state, t_launch.clone(), app_name.clone(), app_id, None);
+                                            if is_local_target {
+                                                state.write().navigate_to_modal(ModalKind::SelfStreamConfirm {
+                                                    target: t_launch.clone(),
+                                                    name: confirm_name.clone(),
+                                                    app_name: Some(app_name.clone()),
+                                                    app_id,
+                                                });
+                                            } else {
+                                                start_stream(state, t_launch.clone(), app_name.clone(), app_id, None);
+                                            }
                                         },
                                         div { class: "{badge_cls}",
                                             match cat {
@@ -289,6 +312,8 @@ pub(super) fn render_displays_modal(mut state: Signal<MatteUiState>) -> Element 
                     if can_reconfigure {
                         {
                             let mut st = state.write();
+                            st.settings_use_global_default = false;
+                            st.sync_draft_from_selected();
                             st.draft_display = None;
                             if st.privacy_target.as_deref() == Some(dev_target_auto.as_str()) {
                                 st.privacy_target = None;
@@ -349,6 +374,8 @@ pub(super) fn render_displays_modal(mut state: Signal<MatteUiState>) -> Element 
                                 if can_reconfigure {
                                     {
                                         let mut st = state.write();
+                                        st.settings_use_global_default = false;
+                                        st.sync_draft_from_selected();
                                         st.draft_display = Some(did.clone());
                                         if st.privacy_target.as_deref() == Some(target_for_disp.as_str()) {
                                             st.privacy_target = None;
@@ -1170,7 +1197,7 @@ pub(super) fn render_transfer_modal(mut state: Signal<MatteUiState>) -> Element 
     let transfers = s.transfers.clone();
     let recv_port = s.receiver_port;
     let recv_requested = s.receiver_request.is_some();
-    let recv_dev = s.receiver_device.clone();
+    let local_name = local_machine_display_name();
     let picker_busy = s.file_picker_busy;
     drop(s);
 
@@ -1184,11 +1211,11 @@ pub(super) fn render_transfer_modal(mut state: Signal<MatteUiState>) -> Element 
                 span { class: if recv_port.is_some() { "p-dot online" } else { "p-dot" } }
                 span {
                     if let Some(port) = recv_port {
-                        "本机接收监听中 · 端口 {port} ({recv_dev})"
+                        "本机 ({local_name}) 接收监听中 · 端口 {port}"
                     } else if recv_requested {
-                        "正在开启本机文件接收 ({recv_dev})"
+                        "正在开启本机 ({local_name}) 文件接收…"
                     } else {
-                        "本机文件接收未启动"
+                        "本机 ({local_name}) 文件接收未启动"
                     }
                 }
                 if recv_requested {
@@ -1336,18 +1363,56 @@ pub(super) fn render_transfer_modal(mut state: Signal<MatteUiState>) -> Element 
 
 #[component]
 pub(super) fn FileTransferPage(mut state: Signal<MatteUiState>) -> Element {
+    let mut chosen_target = use_signal(|| {
+        let s = state.read();
+        let remote_devices: Vec<_> = s
+            .devices
+            .iter()
+            .filter(|d| !is_local_machine_device(d))
+            .collect();
+        s.selected_device()
+            .filter(|d| !is_local_machine_device(d))
+            .or_else(|| {
+                remote_devices
+                    .iter()
+                    .copied()
+                    .find(|d| s.device_online.get(d.target()) == Some(&true))
+            })
+            .or_else(|| remote_devices.first().copied())
+            .map(|d| d.target().to_owned())
+            .unwrap_or_default()
+    });
+    let current_chosen = chosen_target.read().clone();
     let s = state.read();
-    let devices = s.devices.clone();
-    let dev = s.selected_device().cloned();
-    let target = dev.as_ref().map(|d| d.target().to_owned()).unwrap_or_default();
-    let dev_name = dev
+    let remote_devices: Vec<_> = s
+        .devices
+        .iter()
+        .filter(|d| !is_local_machine_device(d))
+        .cloned()
+        .collect();
+    let selected_remote = remote_devices
+        .iter()
+        .find(|d| d.target() == current_chosen)
+        .cloned()
+        .or_else(|| {
+            remote_devices
+                .iter()
+                .find(|d| s.device_online.get(d.target()) == Some(&true))
+                .cloned()
+        })
+        .or_else(|| remote_devices.first().cloned());
+    let target = selected_remote
+        .as_ref()
+        .map(|d| d.target().to_owned())
+        .unwrap_or_default();
+    let dev_name = selected_remote
         .as_ref()
         .map(|d| d.name.clone())
-        .unwrap_or_else(|| "选择设备".to_string());
+        .unwrap_or_else(|| "暂无可用远端设备".to_string());
     let transfers = s.transfers.clone();
     let recv_port = s.receiver_port;
     let recv_requested = s.receiver_request.is_some();
-    let recv_dev = s.receiver_device.clone();
+    let local_name = local_machine_display_name();
     let picker_busy = s.file_picker_busy;
     drop(s);
 
@@ -1388,13 +1453,14 @@ pub(super) fn FileTransferPage(mut state: Signal<MatteUiState>) -> Element {
                         h2 { "将文件发送到配对设备" }
                         p { class: "v6-drop-sub", "选择目标设备与本地文件，通过加密 TLS 通道发送到对方收件目录。" }
                         div { class: "v6-drop-controls",
-                            if !devices.is_empty() {
+                            if !remote_devices.is_empty() {
                                 select {
                                     class: "p-field v6-drop-select",
                                     "aria-label": "目标设备",
                                     value: "{target}",
                                     onchange: move |e| {
                                         let next = e.value();
+                                        chosen_target.set(next.clone());
                                         let mut st = state.write();
                                         if st.selected_id != next {
                                             st.remote_files_target.clear();
@@ -1406,7 +1472,7 @@ pub(super) fn FileTransferPage(mut state: Signal<MatteUiState>) -> Element {
                                         st.selected_id = next;
                                         st.sync_draft_from_selected();
                                     },
-                                    for d in devices.iter() {
+                                    for d in remote_devices.iter() {
                                         option {
                                             value: "{d.target()}",
                                             selected: d.target() == target,
@@ -1414,6 +1480,8 @@ pub(super) fn FileTransferPage(mut state: Signal<MatteUiState>) -> Element {
                                         }
                                     }
                                 }
+                            } else {
+                                span { class: "p-note", style: "margin: 0;", "暂无可用远端设备，请先在「我的设备」添加其他电脑。" }
                             }
                             button {
                                 r#type: "button",
@@ -1463,11 +1531,11 @@ pub(super) fn FileTransferPage(mut state: Signal<MatteUiState>) -> Element {
                             span { class: if recv_port.is_some() { "p-dot online" } else { "p-dot" } }
                             span { class: "v6-recv-text",
                                 if let Some(port) = recv_port {
-                                    "本机接收监听中 · 端口 {port} ({recv_dev})"
+                                    "本机 ({local_name}) 接收监听中 · 端口 {port}"
                                 } else if recv_requested {
-                                    "正在开启本机文件接收 ({recv_dev})"
+                                    "正在开启本机 ({local_name}) 文件接收…"
                                 } else {
-                                    "本机文件接收未启动"
+                                    "本机 ({local_name}) 文件接收未启动"
                                 }
                             }
                             if recv_requested {
@@ -1509,8 +1577,25 @@ pub(super) fn FileTransferPage(mut state: Signal<MatteUiState>) -> Element {
                             } else {
                                 for item in transfers {
                                     {
-                                        let pct = item.progress.round() as i32;
-                                        let bar_style = format!("width: {:.0}%;", item.progress);
+                                        let indeterminate = item.progress < 0.0;
+                                        let clamped_progress = item.progress.clamp(0.0, 100.0);
+                                        let pct = clamped_progress.round() as i32;
+                                        let bar_style = if indeterminate {
+                                            "width: 0%;".to_string()
+                                        } else {
+                                            format!("width: {:.0}%;", clamped_progress)
+                                        };
+                                        let is_download = item.name.starts_with("下载 · ")
+                                            || item.detail.starts_with("已保存到收件目录")
+                                            || item.detail.starts_with("正在下载");
+                                        let sending_label = if indeterminate {
+                                            "传输中…".to_string()
+                                        } else if is_download {
+                                            format!("下载中 {pct}%")
+                                        } else {
+                                            format!("发送中 {pct}%")
+                                        };
+                                        let done_label = if is_download { "已下载" } else { "已发送" };
                                         let cancel_flag = Arc::clone(&item.cancel);
                                         rsx! {
                                             div { class: "v6-history-row",
@@ -1525,7 +1610,7 @@ pub(super) fn FileTransferPage(mut state: Signal<MatteUiState>) -> Element {
                                                 }
                                                 div { class: "v6-history-meta",
                                                     if item.status == TransferStatus::Sending {
-                                                        span { class: "v6-xfer-pill is-sending", "发送中 {pct}%" }
+                                                        span { class: "v6-xfer-pill is-sending", "{sending_label}" }
                                                         button {
                                                             r#type: "button",
                                                             class: "p-text-button",
@@ -1536,7 +1621,7 @@ pub(super) fn FileTransferPage(mut state: Signal<MatteUiState>) -> Element {
                                                             "取消"
                                                         }
                                                     } else if item.status == TransferStatus::Done {
-                                                        span { class: "v6-xfer-pill is-done", "已发送" }
+                                                        span { class: "v6-xfer-pill is-done", "{done_label}" }
                                                     } else {
                                                         span { class: "v6-xfer-pill is-failed", "失败" }
                                                     }
@@ -1551,12 +1636,12 @@ pub(super) fn FileTransferPage(mut state: Signal<MatteUiState>) -> Element {
                 }
 
                 aside { class: "v6-surface v6-files-side",
-                    h3 { "可用设备" }
-                    if devices.is_empty() {
-                        p { class: "p-note", style: "margin: 8px 0 0;", "暂无已配对设备，请先在「我的设备」新建连接。" }
+                    h3 { "可用远端设备" }
+                    if remote_devices.is_empty() {
+                        p { class: "p-note", style: "margin: 8px 0 0;", "暂无可用远端设备，请先在「我的设备」新建连接（本机不会作为发送目标）。" }
                     } else {
                         div { class: "v6-side-devs",
-                            for d in devices {
+                            for d in remote_devices {
                                 {
                                     let t = d.target().to_owned();
                                     let is_sel = t == target;
@@ -1570,6 +1655,7 @@ pub(super) fn FileTransferPage(mut state: Signal<MatteUiState>) -> Element {
                                             r#type: "button",
                                             class: if is_sel { "v6-side-dev-row is-selected" } else { "v6-side-dev-row" },
                                             onclick: move |_| {
+                                                chosen_target.set(t.clone());
                                                 let mut st = state.write();
                                                 if st.selected_id != t {
                                                     st.remote_files_target.clear();
@@ -1602,8 +1688,8 @@ pub(super) fn FileTransferPage(mut state: Signal<MatteUiState>) -> Element {
                         class: "v6-side-foot-btn",
                         onclick: move |_| {
                             let mut st = state.write();
-                            st.set_settings_scope(SettingsScope::Client);
-                            st.set_settings_tab(SettingsTab::Appearance);
+                            st.set_settings_scope(SettingsScope::Host);
+                            st.set_host_tab(HostSettingsTab::FilesService);
                             st.navigate_to_modal(ModalKind::Settings);
                         },
                         span { "收件目录与服务设置" }

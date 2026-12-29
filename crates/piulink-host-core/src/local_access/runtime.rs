@@ -160,7 +160,7 @@ impl HostRuntimeState {
         self.authority.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub(super) fn sync_invite_bridge(&self) {
+    pub fn sync_invite_bridge(&self) {
         if let Some(bridge) = &self.invite_bridge {
             let auth = self.lock_authority();
             let _ = bridge.publish(
@@ -238,6 +238,8 @@ impl HostRuntimeState {
             host_fingerprint,
             authorized_device_count,
             rendezvous_servers,
+            remote_code,
+            temp_password,
         ) = {
             let auth = self.lock_authority();
             let enabled = auth.invite_enabled();
@@ -267,6 +269,8 @@ impl HostRuntimeState {
                 Some(auth.host_fingerprint().to_string()),
                 Some(auth.devices().len() as u32),
                 auth.rendezvous_servers(),
+                auth.remote_code(),
+                auth.temp_password(),
             )
         };
         let languages = if include_languages {
@@ -395,6 +399,8 @@ impl HostRuntimeState {
             file_inbox: self.preferences.file_inbox.clone(),
             rendezvous_servers,
             registered_rendezvous,
+            remote_code,
+            temp_password,
         }
     }
 

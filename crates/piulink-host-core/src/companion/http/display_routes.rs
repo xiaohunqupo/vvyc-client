@@ -331,18 +331,34 @@ pub(super) fn handle_displays_select_route<S: Read + Write>(
             }
 
             if let Some(fp) = peer_fp {
-                if let Err(err) = ctx.prepare_display_lease_shared(
+                let selected_windows_name = outcome
+                    .displays
+                    .iter()
+                    .find(|d| d.device_id == outcome.selected_display_id)
+                    .map(|d| d.windows_name.clone());
+                let initial_output = if outcome.selected_display_id == "headless-fallback"
+                    || outcome.selected_display_id.trim().is_empty()
+                {
+                    None
+                } else {
+                    Some(outcome.selected_display_id.clone())
+                };
+                let prepare_res = prepare_selected_output_with_retry(
+                    ctx,
                     &request_id,
                     fp,
-                    true,
-                    Some(&outcome.selected_display_id),
+                    initial_output.as_deref(),
+                    selected_windows_name.as_deref(),
+                    outcome.displays.len(),
                     mode_str.as_deref(),
-                    false,
-                ) {
+                );
+                if let Err(err) = prepare_res {
                     let detail = err.to_string();
-                    if device_id_trimmed.is_some() {
-                        // A specific monitor was requested; roll back any exclusive
-                        // topology mutation before returning a re-selectable error.
+                    let can_fallback_unpinned =
+                        device_id_trimmed.is_none() || outcome.displays.len() <= 1;
+                    if !can_fallback_unpinned {
+                        // A specific monitor was requested on a multi-monitor desktop; roll back
+                        // any exclusive topology mutation before returning a re-selectable error.
                         if req.exclusive_display.unwrap_or(false) {
                             let _ = crate::display_topology::restore_available_physical_displays();
                             *ctx.exclusive_display
@@ -582,57 +598,156 @@ pub(super) fn handle_displays_lease_route<S: Read + Write>(
     )
 }
 
+fn resolve_stream_host_output_id(
+    ctx: &CompanionContext,
+    windows_name: Option<&str>,
+    expected_display_count: usize,
+) -> Option<String> {
+    let state = ctx.get_stream_state().ok()?;
+    if let Some(wn) = windows_name.filter(|s| !s.is_empty()) {
+        if let Some(found) = state
+            .displays
+            .iter()
+            .find(|d| !d.display_name.is_empty() && d.display_name.eq_ignore_ascii_case(wn))
+            .filter(|d| uuid::Uuid::parse_str(&d.device_id).is_ok())
+        {
+            return Some(found.device_id.clone());
+        }
+    }
+    if expected_display_count == 1 && state.displays.len() == 1 {
+        let only = &state.displays[0];
+        if uuid::Uuid::parse_str(&only.device_id).is_ok() {
+            return Some(only.device_id.clone());
+        }
+    }
+    None
+}
+
+pub(super) fn prepare_selected_output_with_retry(
+    ctx: &CompanionContext,
+    request_id: &str,
+    peer_fp: &str,
+    initial_output: Option<&str>,
+    windows_name: Option<&str>,
+    expected_display_count: usize,
+    mode: Option<&str>,
+) -> anyhow::Result<bool> {
+    let mut candidate = initial_output.map(str::to_owned);
+    if candidate
+        .as_deref()
+        .is_some_and(|id| uuid::Uuid::parse_str(id).is_err())
+    {
+        candidate = resolve_stream_host_output_id(ctx, windows_name, expected_display_count);
+    }
+    let max_attempts = if candidate.is_some() { 5 } else { 1 };
+    let mut last_err = None;
+    for attempt in 0..max_attempts {
+        match ctx.prepare_display_lease_shared(
+            request_id,
+            peer_fp,
+            true,
+            candidate.as_deref(),
+            mode,
+            false,
+        ) {
+            Ok(joined) => return Ok(joined),
+            Err(err) => {
+                let detail = err.to_string();
+                let upstream = extract_upstream_http_status(&detail);
+                last_err = Some(err);
+                if upstream != Some(400) || attempt + 1 >= max_attempts {
+                    break;
+                }
+                if !cfg!(test) {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                if let Some(refreshed) =
+                    resolve_stream_host_output_id(ctx, windows_name, expected_display_count)
+                {
+                    candidate = Some(refreshed);
+                }
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("display_lease_prepare_failed")))
+}
+
 fn enqueue_lease_repair(ctx: CompanionContext) {
     use std::sync::{Arc, Condvar, Mutex, OnceLock};
-    static REPAIR_QUEUE: OnceLock<Arc<(Mutex<Option<CompanionContext>>, Condvar)>> = OnceLock::new();
+    const MAX_REPAIR_RETRIES: u32 = 15;
+    const REPAIR_RETRY_DELAY: Duration = Duration::from_millis(200);
+    type QueueState = Arc<(Mutex<Option<(CompanionContext, u32)>>, Condvar)>;
+    static REPAIR_QUEUE: OnceLock<QueueState> = OnceLock::new();
     let pair = REPAIR_QUEUE.get_or_init(|| {
-        let state = Arc::new((Mutex::new(None::<CompanionContext>), Condvar::new()));
+        let state = Arc::new((Mutex::new(None::<(CompanionContext, u32)>), Condvar::new()));
         let bg_state = Arc::clone(&state);
-        let _ = std::thread::Builder::new()
+        if let Err(err) = std::thread::Builder::new()
             .name("piulink-lease-repair".to_string())
             .spawn(move || {
                 let (lock, cvar) = &*bg_state;
                 loop {
-                    let next_ctx = {
+                    let next_item = {
                         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
                         while guard.is_none() {
                             guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
                         }
                         guard.take()
                     };
-                    let Some(ctx_bg) = next_ctx else { continue };
+                    let Some((ctx_bg, retries)) = next_item else { continue };
                     if ctx_bg.has_active_lease() {
                         continue;
                     }
                     let confirmed_idle =
                         matches!(ctx_bg.get_stream_state(), Ok(s) if !s.is_busy());
                     if !confirmed_idle {
+                        if retries < MAX_REPAIR_RETRIES {
+                            {
+                                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                                if guard.is_none() {
+                                    *guard = Some((ctx_bg, retries + 1));
+                                }
+                            }
+                            std::thread::sleep(REPAIR_RETRY_DELAY);
+                        }
                         continue;
                     }
-                    if let Some(_display_guard) = ctx_bg.try_lock_session_displays() {
-                        if !ctx_bg.has_active_lease() {
-                            *ctx_bg
-                                .selected_display_id
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner()) = None;
-                            *ctx_bg
-                                .exclusive_display
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner()) = false;
-                            *ctx_bg
-                                .virtual_extension_active
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner()) = false;
-                            if let Some(r) = ctx_bg.recovery.as_ref() {
-                                let _ = r.repair_desktop();
+                    let Some(_display_guard) = ctx_bg.try_lock_session_displays() else {
+                        if retries < MAX_REPAIR_RETRIES {
+                            {
+                                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                                if guard.is_none() {
+                                    *guard = Some((ctx_bg, retries + 1));
+                                }
                             }
+                            std::thread::sleep(REPAIR_RETRY_DELAY);
                         }
+                        continue;
                     };
+                    if !ctx_bg.has_active_lease() {
+                        *ctx_bg
+                            .selected_display_id
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner()) = None;
+                        *ctx_bg
+                            .exclusive_display
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner()) = false;
+                        *ctx_bg
+                            .virtual_extension_active
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner()) = false;
+                        if let Some(r) = ctx_bg.recovery.as_ref() {
+                            let _ = r.repair_desktop();
+                        }
+                    }
                 }
-            });
+            })
+        {
+            eprintln!("WARN: failed to spawn piulink-lease-repair thread: {err}");
+        }
         state
     });
     let mut guard = pair.0.lock().unwrap_or_else(|e| e.into_inner());
-    *guard = Some(ctx);
+    *guard = Some((ctx, 0));
     pair.1.notify_one();
 }

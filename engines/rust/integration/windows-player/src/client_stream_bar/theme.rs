@@ -95,11 +95,15 @@ pub(crate) const TOGGLE_SYSTEM_KEYS: i32 = 15;
 pub(super) const SYSTEM_KEYS_MENU_ITEM: usize = 48;
 pub(crate) const OPEN_FILE_TRANSFER: i32 = 16;
 pub(super) const OPEN_FILE_TRANSFER_MENU_ITEM: usize = 49;
+pub(crate) const OPEN_UNLOCK_SCREEN: i32 = 26;
+pub(super) const OPEN_UNLOCK_SCREEN_MENU_ITEM: usize = 51;
 pub(crate) const TOGGLE_BORDERLESS_WINDOW: i32 = 23;
 pub(super) const BORDERLESS_WINDOW_MENU_ITEM: usize = 50;
 pub(crate) const SET_VIEWPORT_ZOOM: i32 = 24;
 pub(crate) const VIEWPORT_ZOOM_LEVELS: [u16; 4] = [100, 125, 150, 200];
 pub(super) const VIEWPORT_ZOOM_MENU_BASE: usize = 60;
+pub(crate) const SET_REMOTE_SCALE: i32 = 25;
+pub(crate) const REMOTE_SCALE_LEVELS: [u16; 4] = [100, 125, 150, 200];
 pub(crate) const SEND_SHORTCUT_PRESET: i32 = 17;
 pub(crate) const SEND_CUSTOM_SHORTCUT: i32 = 18;
 pub(super) const SHORTCUT_PRESET_BASE: usize = 100;
@@ -253,11 +257,43 @@ pub struct DrawerLayout {
 #[derive(Clone, Debug)]
 struct ActiveToast {
     message: String,
-    created_at: Instant,
+    first_shown_at: Option<Instant>,
     duration_ms: u64,
 }
 
-static ACTIVE_TOAST: Mutex<Option<ActiveToast>> = Mutex::new(None);
+#[derive(Default)]
+struct ToastSlot {
+    active: Option<ActiveToast>,
+}
+
+impl ToastSlot {
+    fn push(&mut self, message: impl Into<String>, duration_ms: u64) {
+        let msg = message.into();
+        if msg.trim().is_empty() {
+            return;
+        }
+        self.active = Some(ActiveToast {
+            message: msg,
+            first_shown_at: None,
+            duration_ms,
+        });
+    }
+
+    /// Returns the active toast message, starting its expiry countdown on first visible
+    /// read so a toast queued before it can be painted still displays for its full duration.
+    fn current_at(&mut self, now: Instant) -> Option<String> {
+        let active = self.active.as_mut()?;
+        let shown_at = *active.first_shown_at.get_or_insert(now);
+        if now.saturating_duration_since(shown_at) <= Duration::from_millis(active.duration_ms) {
+            Some(active.message.clone())
+        } else {
+            self.active = None;
+            None
+        }
+    }
+}
+
+static ACTIVE_TOAST: Mutex<ToastSlot> = Mutex::new(ToastSlot { active: None });
 
 /// Computes the Plan B left-side floating Mist-Teal IDE glass drawer geometry:
 /// - Operation logic: Left = menu/drawer, Right = shortcut rail.
@@ -317,30 +353,17 @@ pub fn compute_shortcut_rail_layout(window_width: i32, window_height: i32) -> Dr
 }
 
 pub fn push_hot_apply_toast(message: impl Into<String>) {
-    let msg = message.into();
-    if msg.trim().is_empty() {
-        return;
-    }
-    *ACTIVE_TOAST
+    ACTIVE_TOAST
         .lock()
-        .unwrap_or_else(|error| error.into_inner()) = Some(ActiveToast {
-        message: msg,
-        created_at: Instant::now(),
-        duration_ms: PLAN_B_TOAST_DURATION_MS,
-    });
+        .unwrap_or_else(|error| error.into_inner())
+        .push(message, PLAN_B_TOAST_DURATION_MS);
 }
 
 pub fn current_hot_apply_toast() -> Option<String> {
-    let mut guard = ACTIVE_TOAST
+    ACTIVE_TOAST
         .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let active = guard.as_ref()?;
-    if active.created_at.elapsed() <= Duration::from_millis(active.duration_ms) {
-        Some(active.message.clone())
-    } else {
-        *guard = None;
-        None
-    }
+        .unwrap_or_else(|error| error.into_inner())
+        .current_at(Instant::now())
 }
 
 /// Computes and writes the Plan B left-side floating Mist-Teal IDE glass drawer layout.
@@ -384,4 +407,35 @@ pub unsafe extern "C" fn pl_client_stream_toast_active(buf: *mut c_char, buf_len
         *buf.add(copy_len) = 0;
     }
     bytes.len()
+}
+
+#[cfg(test)]
+mod toast_tests {
+    use super::*;
+
+    #[test]
+    fn toast_countdown_starts_on_first_visible_paint_and_lasts_full_duration() {
+        let mut slot = ToastSlot::default();
+        let queued_at = Instant::now();
+        slot.push("部分虚拟文件暂存失败（成功 0/1，失败 1）", PLAN_B_TOAST_DURATION_MS);
+
+        // Even if the toast waits 5 seconds (e.g. while another overlay is active)
+        // before its first visible render, it must not expire prematurely.
+        let first_paint = queued_at + Duration::from_secs(5);
+        assert_eq!(
+            slot.current_at(first_paint).as_deref(),
+            Some("部分虚拟文件暂存失败（成功 0/1，失败 1）")
+        );
+
+        // Still visible at the end of its full 2200ms visibility window.
+        let at_edge = first_paint + Duration::from_millis(PLAN_B_TOAST_DURATION_MS);
+        assert_eq!(
+            slot.current_at(at_edge).as_deref(),
+            Some("部分虚拟文件暂存失败（成功 0/1，失败 1）")
+        );
+
+        // Expires immediately after the full 2200ms visibility window.
+        let expired = first_paint + Duration::from_millis(PLAN_B_TOAST_DURATION_MS + 1);
+        assert_eq!(slot.current_at(expired), None);
+    }
 }

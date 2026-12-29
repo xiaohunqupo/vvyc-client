@@ -1785,8 +1785,17 @@ public class PcView extends ThemedActivity implements AdapterFragmentCallbacks {
 
             @Override
             public void addManual(String raw) {
-                startActivityForResult(new Intent(PcView.this, AddComputerManually.class)
-                        .putExtra(AddComputerManually.EXTRA_AUTO_ADD_HOST, raw), REQUEST_DESKTOP_ROUTE);
+                addManual(raw, null);
+            }
+
+            @Override
+            public void addManual(String raw, String password) {
+                Intent intent = new Intent(PcView.this, AddComputerManually.class)
+                        .putExtra(AddComputerManually.EXTRA_AUTO_ADD_HOST, raw);
+                if (password != null && !password.trim().isEmpty()) {
+                    intent.putExtra(AddComputerManually.EXTRA_AUTO_ADD_PASSWORD, password.trim());
+                }
+                startActivityForResult(intent, REQUEST_DESKTOP_ROUTE);
                 com.limelight.piulink.PiuLinkTransitions.applyForward(PcView.this);
             }
 
@@ -1879,7 +1888,12 @@ public class PcView extends ThemedActivity implements AdapterFragmentCallbacks {
 
             @Override
             public void submitAccessPassword(String password) {
-                submitMatteAccessPassword(password);
+                submitMatteAccessPassword(password, false, false);
+            }
+
+            @Override
+            public void submitAccessPassword(String password, boolean remember) {
+                submitMatteAccessPassword(password, remember, false);
             }
 
             @Override
@@ -1957,6 +1971,10 @@ public class PcView extends ThemedActivity implements AdapterFragmentCallbacks {
             matteHome.setConnectingState(true, getString(R.string.pairing), pc.uuid);
         }
         startMatteOwnerApproval(pc, sessionId, confirmedAccessPin);
+        String rememberedPwd = com.limelight.piulink.access.RememberedPasswordStore.load(this, pc.uuid);
+        if (rememberedPwd != null && !rememberedPwd.isEmpty()) {
+            submitMatteAccessPassword(rememberedPwd, true, true);
+        }
     }
 
     private void showMatteApprovalModal(ComputerDetails pc, String pin, String error,
@@ -1990,7 +2008,7 @@ public class PcView extends ThemedActivity implements AdapterFragmentCallbacks {
                     new TouchDialog(PcView.this)
                             .setTitle(R.string.device_host_identity)
                             .setMessage(getString(R.string.device_verify_host,
-                                    first.fingerprint.substring(0, Math.min(16, first.fingerprint.length()))))
+                                    com.limelight.piulink.access.DeviceAccessFlow.shortFingerprint(first.fingerprint)))
                             .setNegativeButton(android.R.string.cancel, (d, w) -> {
                                 if (sessionId != accessSessionId) return;
                                 cancelMatteDeviceAccess();
@@ -2044,7 +2062,7 @@ public class PcView extends ThemedActivity implements AdapterFragmentCallbacks {
         thread.start();
     }
 
-    private void submitMatteAccessPassword(String password) {
+    private void submitMatteAccessPassword(String password, boolean remember, boolean fromRememberedStore) {
         final ComputerDetails pc = pendingAccessPc;
         final ComputerManagerService.ComputerManagerBinder binder = managerBinder;
         if (pc == null || pc.activeAddress == null || binder == null || password == null || password.isEmpty()) return;
@@ -2061,6 +2079,18 @@ public class PcView extends ThemedActivity implements AdapterFragmentCallbacks {
                 String connectedId = binder.addDirect(pc.activeAddress, pc.uuid, pin, password, false, cancellation);
                 runOnUiThread(() -> {
                     if (sessionId != accessSessionId || passwordAuthThread != current || isFinishing() || isDestroyed()) return;
+                    if (!fromRememberedStore) {
+                        String targetUuid = (connectedId != null && !connectedId.isEmpty()) ? connectedId : pc.uuid;
+                        if (remember) {
+                            com.limelight.piulink.access.RememberedPasswordStore.save(this, targetUuid, password);
+                            if (pc.uuid != null && !pc.uuid.equalsIgnoreCase(targetUuid)) {
+                                com.limelight.piulink.access.RememberedPasswordStore.save(this, pc.uuid, password);
+                            }
+                        } else {
+                            com.limelight.piulink.access.RememberedPasswordStore.clear(this, targetUuid);
+                            com.limelight.piulink.access.RememberedPasswordStore.clear(this, pc.uuid);
+                        }
+                    }
                     completeMatteDeviceAccessSuccess(pc, connectedId);
                 });
             } catch (com.limelight.piulink.access.DeviceAccessFlow.AuthRequired auth) {
@@ -2069,6 +2099,11 @@ public class PcView extends ThemedActivity implements AdapterFragmentCallbacks {
                     passwordAuthThread = null;
                     passwordAuthCancellation = null;
                     if ("PasswordRejected".equals(auth.status)) {
+                        com.limelight.piulink.access.RememberedPasswordStore.clear(this, pc.uuid);
+                        if (fromRememberedStore) {
+                            showMatteApprovalModal(pc, pin, "已记住的连接密码已失效，请重新输入。", false, true);
+                            return;
+                        }
                         wrongPasswordAttempts++;
                         if (wrongPasswordAttempts >= com.limelight.piulink.access.DeviceAccessFlow.MAX_PASSWORD_ATTEMPTS) {
                             abortMatteDeviceAccess(getString(R.string.device_approval_password_exhausted));

@@ -2,9 +2,11 @@
 #define PL_MATTE_WEB_HOME_H
 
 #import <WebKit/WebKit.h>
+#import <objc/runtime.h>
 #import "PLAndroidTheme.h"
 #import "PLStreamGesturesGuide.h"
 #include <stdio.h>
+#include <arpa/inet.h>
 
 @class PLMatteWebHome;
 @interface PLMatteWebMessageSink : NSObject <WKScriptMessageHandler>
@@ -45,14 +47,14 @@ static inline NSString *PLWebJSONString(id value) {
 
 static NSDictionary<NSString *, NSNumber *> *PLMatteWebCommands(void) {
     return @{
-        @"addManual": @1, @"cancelConnect": @0, @"cancelPairing": @0, @"connectDesktop": @2,
+        @"addManual": @1, @"cancelConnect": @0, @"cancelPairing": @0, @"connectByRemoteCode": @2, @"connectDesktop": @2,
         @"launchApp": @4, @"loadApps": @2, @"openAssistant": @1,
         @"openDeviceRoutes": @1, @"openExternalUrl": @1, @"openFullSettings": @0, @"openGestureGuide": @0,
         @"openHistory": @0, @"openLogs": @0, @"openSetupWizard": @0, @"openSsh": @1,
         @"openTailscale": @0, @"openUpdates": @0, @"quitRunningApp": @1, @"refreshDiscovery": @0,
         @"removeComputer": @1, @"requestOwnerApproval": @0, @"resetHostPrefs": @1, @"scanQr": @0, @"sendFile": @1,
         @"selectHost": @1, @"setPref": @2, @"setRemark": @2, @"setSettingsScope": @1,
-        @"submitAccessPassword": @1, @"wakeComputer": @1,
+        @"submitAccessPassword": @1, @"submitAccessPasswordWithRemember": @2, @"wakeComputer": @1,
     };
 }
 
@@ -200,10 +202,17 @@ static NSDictionary<NSString *, NSNumber *> *PLMatteWebCommands(void) {
          "#piulink-app .p-status.pending{color:var(--warn)!important}"
          "#piulink-app .p-target-pill.is-running,#piulink-app .p-launcher-tag,#piulink-app .p-app-chip.is-running{background:var(--mint)!important;color:var(--live)!important;border-color:transparent!important}"
          "#piulink-app .p-list-item.is-danger{background:var(--rose)!important;color:var(--red)!important}"
-         "@media(min-width:720px){#piulink-app #p-topbar,#piulink-app #p-home-scroll{padding-left:max(24px,env(safe-area-inset-left,0px))!important;padding-right:max(24px,env(safe-area-inset-right,0px))!important}"
+         "@media(min-width:720px){#piulink-app #p-topbar,#piulink-app #p-home-scroll{padding-left:max(24px,max(var(--safe-left,0px),env(safe-area-inset-left,0px)))!important;padding-right:max(24px,max(var(--safe-right,0px),env(safe-area-inset-right,0px)))!important}"
          "#piulink-app #p-modal{max-width:540px!important;width:min(540px,calc(100vw - 32px))!important}}"
          "#piulink-app #p-toast{background:rgba(21,32,57,.95)!important;border:1px solid rgba(255,255,255,.10)!important;"
-         "border-radius:12px!important;color:#ffffff!important;box-shadow:0 8px 26px rgba(16,25,49,.18)!important}";
+         "border-radius:12px!important;color:#ffffff!important;box-shadow:0 8px 26px rgba(16,25,49,.18)!important}"
+         "#piulink-app #p-window{padding-top:max(var(--safe-top,0px),env(safe-area-inset-top,0px))!important;"
+         "padding-bottom:max(var(--safe-bottom,0px),env(safe-area-inset-bottom,0px))!important;"
+         "padding-left:max(var(--safe-left,0px),env(safe-area-inset-left,0px))!important;"
+         "padding-right:max(var(--safe-right,0px),env(safe-area-inset-right,0px))!important}"
+         "#piulink-app #p-home-scroll{margin-bottom:0!important;padding-bottom:24px!important}"
+         "#piulink-app .p-scroll-cue{white-space:nowrap!important;max-width:calc(100vw - 32px)!important;"
+         "bottom:max(12px,calc(max(var(--safe-bottom,0px),env(safe-area-inset-bottom,0px)) + 4px))!important}";
     NSString *v66Script = [NSString stringWithFormat:
         @"(()=>{if(document.getElementById('pl-ios-v66-theme'))return;"
          "const s=document.createElement('style');s.id='pl-ios-v66-theme';s.textContent=%@;"
@@ -325,9 +334,21 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     NSArray *args = body[@"args"];
     if (![method isKindOfClass:NSString.class] || ![args isKindOfClass:NSArray.class]) return;
     NSNumber *count = PLMatteWebCommands()[method];
-    if (!count || args.count != count.unsignedIntegerValue) return;
-    for (id value in args) {
-        if ([value isKindOfClass:NSString.class]) {
+    if (!count) return;
+    NSMutableArray *normalizedArgs = [NSMutableArray arrayWithCapacity:count.unsignedIntegerValue];
+    if ([method isEqualToString:@"connectByRemoteCode"] && args.count == 1) {
+        [normalizedArgs addObject:args[0]];
+        [normalizedArgs addObject:@""];
+    } else if (args.count == count.unsignedIntegerValue) {
+        [normalizedArgs addObjectsFromArray:args];
+    } else {
+        return;
+    }
+    for (NSUInteger i = 0; i < normalizedArgs.count; i++) {
+        id value = normalizedArgs[i];
+        if (value == NSNull.null) {
+            normalizedArgs[i] = @"";
+        } else if ([value isKindOfClass:NSString.class]) {
             if ([(NSString *)value length] > 16384) {
                 [self toast:@"请求参数过长，未执行该操作。"];
                 return;
@@ -336,7 +357,7 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
             return;
         }
     }
-    if (self.command) self.command(method, args);
+    if (self.command) self.command(method, [normalizedArgs copy]);
 }
 
 - (void)callPage:(NSString *)source arguments:(NSDictionary *)args {
@@ -345,11 +366,19 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
 }
 
 - (void)applyInsets {
+    UIEdgeInsets effective = _insets;
+    if (UIEdgeInsetsEqualToEdgeInsets(effective, UIEdgeInsetsZero)) {
+        UIEdgeInsets fallback = self.safeAreaInsets;
+        if (UIEdgeInsetsEqualToEdgeInsets(fallback, UIEdgeInsetsZero) && self.window) {
+            fallback = self.window.safeAreaInsets;
+        }
+        effective = fallback;
+    }
     [self callPage:@"window.onInsetsChanged(top, bottom); "
                    "document.documentElement.style.setProperty('--safe-left', left + 'px'); "
                    "document.documentElement.style.setProperty('--safe-right', right + 'px');" arguments:@{
-        @"top": @(MAX(0, _insets.top)), @"bottom": @(MAX(0, _insets.bottom)),
-        @"left": @(MAX(0, _insets.left)), @"right": @(MAX(0, _insets.right))}];
+        @"top": @(MAX(0, effective.top)), @"bottom": @(MAX(0, effective.bottom)),
+        @"left": @(MAX(0, effective.left)), @"right": @(MAX(0, effective.right))}];
 }
 
 - (void)updateSafeArea:(UIEdgeInsets)insets {

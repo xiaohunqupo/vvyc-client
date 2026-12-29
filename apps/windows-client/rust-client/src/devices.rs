@@ -15,6 +15,7 @@ use zeroize::Zeroizing;
 pub(crate) mod cli;
 mod network;
 mod repository;
+pub(crate) mod password_store;
 pub(crate) mod routes;
 pub(crate) mod unlock_store;
 
@@ -47,7 +48,10 @@ pub(crate) fn write_text_atomic(path: &std::path::Path, body: &str) -> std::io::
     write_res
 }
 
-pub(crate) use network::{is_local_approval_route, magic_packet, DirectInviteError, Invite};
+pub(crate) use network::{
+    is_local_approval_route, is_self_host_address, magic_packet, matches_self_host_address,
+    self_connect_allowed, DirectInviteError, Invite,
+};
 use repository::Repository;
 
 pub(crate) const DEFAULT_PORT: u16 = 58_989;
@@ -1451,6 +1455,22 @@ pub(crate) fn auto_rename_if_placeholder(
     })
 }
 
+pub(crate) fn profile_target_by_id(id: &str) -> String {
+    if let Ok(uuid) = id.parse::<Uuid>() {
+        if let Ok(profiles) = Repository::local().and_then(|repo| repo.load()) {
+            if let Some(target) = profiles
+                .into_iter()
+                .find(|profile| profile.id() == Some(uuid))
+                .and_then(|profile| profile.device().ok())
+                .map(|device| device.target().to_owned())
+            {
+                return target;
+            }
+        }
+    }
+    id.to_owned()
+}
+
 pub(crate) fn set_unlock_credential(
     id: &str,
     credential: Option<&str>,
@@ -1507,6 +1527,67 @@ pub(crate) fn validate_name(name: &str) -> Result<&str, String> {
     }
 }
 
+pub(crate) fn canonical_video_codec(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => Some("auto"),
+        "h264" | "h.264" | "avc" => Some("H.264"),
+        "hevc" | "h265" | "h.265" => Some("HEVC"),
+        "av1" => Some("AV1"),
+        _ => None,
+    }
+}
+
+pub(crate) fn canonical_display_mode(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "fullscreen" => Some("fullscreen"),
+        "windowed" => Some("windowed"),
+        "borderless" => Some("borderless"),
+        _ => None,
+    }
+}
+
+pub(crate) fn canonical_audio_configuration(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "stereo" => Some("stereo"),
+        "5.1" | "5.1-surround" => Some("5.1-surround"),
+        "7.1" | "7.1-surround" => Some("7.1-surround"),
+        _ => None,
+    }
+}
+
+pub(crate) fn canonical_auto_bitrate_preference(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "balanced" => Some("balanced"),
+        "stable" => Some("stable"),
+        "quality" => Some("quality"),
+        _ => None,
+    }
+}
+
+pub(crate) fn normalize_stream_settings(settings: &mut StreamSettings) {
+    if let Some(c) = canonical_video_codec(&settings.video_codec) {
+        settings.video_codec = c.into();
+    }
+    if let Some(m) = canonical_display_mode(&settings.display_mode) {
+        settings.display_mode = m.into();
+    }
+    if let Some(a) = canonical_audio_configuration(&settings.audio_configuration) {
+        settings.audio_configuration = a.into();
+    }
+    if let Some(p) = canonical_auto_bitrate_preference(&settings.auto_bitrate_preference) {
+        settings.auto_bitrate_preference = p.into();
+    }
+    let preset_trim = settings.key_map_preset.trim();
+    if !preset_trim.is_empty() {
+        settings.key_map_preset = crate::key_mapping::KeyMapPreset::parse(preset_trim)
+            .as_str()
+            .into();
+    }
+    settings
+        .key_mappings
+        .retain(|r| r.from != 0 && r.to != 0 && r.from != r.to);
+}
+
 pub(crate) fn validate_settings(settings: &StreamSettings) -> Result<(), String> {
     let valid_dimension = |value: &str, min: u32, max: u32| {
         value.bytes().all(|b| b.is_ascii_digit())
@@ -1532,21 +1613,26 @@ pub(crate) fn validate_settings(settings: &StreamSettings) -> Result<(), String>
     {
         return Err("帧率须为 15–480，码率须为 500–500000 Kbps。".into());
     }
-    let codec_lower = settings.video_codec.to_ascii_lowercase();
-    if !matches!(
-        settings.auto_bitrate_preference.as_str(),
-        "balanced" | "stable" | "quality"
-    ) || !matches!(
-        codec_lower.as_str(),
-        "auto" | "h.264" | "h264" | "hevc" | "av1"
-    ) || !matches!(
-        settings.display_mode.as_str(),
-        "fullscreen" | "windowed" | "borderless"
-    ) || !matches!(
-        settings.audio_configuration.as_str(),
-        "stereo" | "5.1-surround" | "7.1-surround"
-    ) {
+    if canonical_auto_bitrate_preference(&settings.auto_bitrate_preference).is_none()
+        || canonical_video_codec(&settings.video_codec).is_none()
+        || canonical_display_mode(&settings.display_mode).is_none()
+        || canonical_audio_configuration(&settings.audio_configuration).is_none()
+    {
         return Err("请检查串流编码、显示、声音和自动码率设置。".into());
+    }
+    let preset_norm = settings.key_map_preset.trim().to_ascii_lowercase();
+    if !matches!(
+        preset_norm.as_str(),
+        "" | "none" | "auto" | "auto_cross_os" | "auto-cross-os" | "swap" | "swap_ctrl_meta" | "swap-ctrl-meta" | "ctrl_cmd"
+    ) {
+        return Err("键盘映射预设值无效。".into());
+    }
+    if settings
+        .key_mappings
+        .iter()
+        .any(|r| r.from == 0 || r.to == 0 || r.from == r.to)
+    {
+        return Err("键盘映射规则包含无效按键或同键映射。".into());
     }
     Ok(())
 }

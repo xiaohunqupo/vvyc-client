@@ -63,8 +63,13 @@ pwsh ./tools/Bump-Version.ps1 -Version X.Y.Z
    python3 apps/macos-client/installers/build-bundle.py ~/piulink-build/out-mac --runtime osx-arm64
    ```
    完成后用 `scp` 拉回 `PiuLink-Mac-X.Y.Z-osx-arm64-unsigned.zip` 并按统一命名归集。如本机 Mac 暂不可用或需额外交叉构建 `x64`，再按需回退到 GitHub Actions `macos-preview.yml`。
-3. **iOS（优先本地构建，未接机时可跳过或按需走远端）**：
-   待本地 iOS 构建设备接入后同样优先在本地编译打包，减少远端 `ios-preview.yml` 队列等待与不稳定失败；若当期版本明确跳过 iOS，则在公告中说明即可。
+3. **iOS（本机 M4 Mac mini 本地构建，纳入常规发版）**：
+   M4 Mac mini（`ssh mac`，已装 Xcode 16.4 + iOS 18.5 SDK + `aarch64-apple-ios` / `aarch64-apple-ios-sim` / `x86_64-apple-ios` Rust 目标）直接本地编译并校验无签名 arm64 IPA（不依赖远端 `ios-preview.yml`）：
+   ```bash
+   cd ~/piulink-build
+   bash apps/ios-client/build-local-ipa.sh ~/piulink-build/out-ios
+   ```
+   完成后用 `scp` 拉回 `PiuLink-iOS-X.Y.Z-arm64-unsigned.ipa`，按统一命名 `PiuLink-vX.Y.Z-ios-arm64-unsigned.ipa` 归集并随同版本发布至 GitHub Release、更新索引、官网与夸克网盘。如本机 Mac 暂不可用，再按需回退到 GitHub Actions `ios-preview.yml`。
 4. **HarmonyOS 与远程诊断助手**：
    - 归集最新验证的 HarmonyOS `.hap`；
    - 如远程协助助手有更新，归集 `../piulink-support/assist/client-rust/target/release/piulink-remote-assist.exe`。
@@ -112,10 +117,24 @@ gh release create vX.Y.Z @files -R ATIpiu/PiuLink-Community --target main --titl
    git push origin HEAD:main
    git push community HEAD:main
    ```
-4. 线上回查软件内更新索引，确认本次发版通道均已返回 `X.Y.Z`：
+4. **双官方更新镜像节点即时同步**：`atipiu-vps`（`https://piulink.atipiu.org:8443/updates/`，源为 GitHub Raw）与 `ali-47`（`https://47.93.41.226:8443/updates/`，源为 `piulink.atipiu.org:8443`）均部署了 `piulink-update-mirror.timer`（每 5 分钟自动刷新）。推送 `updates/` 后可依次立即触发一次同步，使双节点与最新 `channels.json`、`channels.json.sig` 及分块索引即时生效：
    ```powershell
-   $c = Invoke-RestMethod -Uri 'https://raw.githubusercontent.com/ATIpiu/PiuLink-Community/main/updates/channels.json'
-   $c.'win-suite'.version, $c.'android-client'.version, $c.'mac-arm64'.version, $c.'linux-suite'.version
+   ssh -o BatchMode=yes atipiu-vps "systemctl start piulink-update-mirror.service"
+   ssh -o BatchMode=yes ali-47 "systemctl start piulink-update-mirror.service"
+   ```
+5. **三源回查与端内更新实测**：确认 GitHub Raw、`piulink.atipiu.org:8443`、`47.93.41.226:8443` 三处均已返回 `X.Y.Z` 且字节长度一致，双官方节点对 `/updates/channels.json` 与 `/updates/channels.json.sig` 均返回 `Access-Control-Allow-Origin: *`（供 macOS/iOS WebView 直接拉取），并用本机 `piulink-direct.exe update check` 实测各已发布渠道均能通过 Ed25519 验签并识别出 `X.Y.Z`：
+   ```powershell
+   foreach ($u in @(
+     'https://raw.githubusercontent.com/ATIpiu/PiuLink-Community/main/updates/channels.json',
+     'https://piulink.atipiu.org:8443/updates/channels.json',
+     'https://47.93.41.226:8443/updates/channels.json'
+   )) {
+     $c = Invoke-RestMethod -Uri $u
+     "$u => win=$($c.'win-suite'.version) android=$($c.'android-client'.version) mac=$($c.'mac-arm64'.version) linux=$($c.'linux-suite'.version)"
+   }
+   curl.exe -sS -I https://piulink.atipiu.org:8443/updates/channels.json | Select-String "HTTP/|Content-Length|Access-Control-Allow-Origin"
+   curl.exe -sS -I https://47.93.41.226:8443/updates/channels.json | Select-String "HTTP/|Content-Length|Access-Control-Allow-Origin"
+   & "C:\Program Files\ATIPiu Labs\PiuLink Client\piulink-direct.exe" update check win-suite 0.7.0
    ```
 
 ---
@@ -182,7 +201,36 @@ gh release create vX.Y.Z @files -R ATIpiu/PiuLink-Community --target main --titl
      ssh atipiu-home-lan 'sudo dpkg -i /tmp/PiuLink-vX.Y.Z-linux-amd64.deb && systemctl --user restart piulink-host.service'
      ```
    - 核对已安装 deb 包版本（`dpkg-query -W -f='${Version}\n' piulink-suite`）、可执行文件版本及 `piulink-host.service` 运行态均为 `X.Y.Z`。
-5. **iOS / HarmonyOS（当期已发版且设备或模拟器已接入时）**：
-   - 同样直接取用 `unified-vX.Y.Z/` 中的同源 `.ipa` / `.hap` 执行覆盖安装，并核验应用版本与启动状态。
-6. **签收核验**：
-   - 确认所有已接入端的运行态版本号与本次 Release 标签 `vX.Y.Z`、包内校验和（`SHA256SUMS.txt`）完全一致，并在发布结论中逐端列明实际安装的包名、版本号与运行状态。
+5. **iOS（本机 M4 Mac mini iOS 模拟器必验）**：
+   - 每次包含 iOS 发版时，除产出同源无签名 `PiuLink-vX.Y.Z-ios-arm64-unsigned.ipa` 外，**必须**使用同源准备好的 Xcode 工程（`~/piulink-build/out-ios/iphone/Moonlight.xcodeproj`）编译 `iphonesimulator` 版本并在 M4 Mac mini 的 iOS 模拟器（优先复用已启动 `(Booted)` 的 iPhone 模拟器，否则再从 `available` 中选取并启动）上实际安装、冷启动，脚本显式断言构建态与安装态 `CFBundleShortVersionString` 均等于 `EXPECTED_VERSION`、启动等待后在模拟器命名空间内断言进程存活，并截屏作为主界面渲染的辅助目视证据：
+     ```bash
+     ssh mac 'set -e
+     EXPECTED_VERSION="X.Y.Z"
+     SIM_UDID=$(xcrun simctl list devices available | grep -m1 -E "iPhone.*\(Booted\)" | sed -E "s/.*\(([0-9A-F-]+)\).*/\1/" || true)
+     if [ -z "$SIM_UDID" ]; then
+       SIM_UDID=$(xcrun simctl list devices available | grep -m1 "iPhone" | sed -E "s/.*\(([0-9A-F-]+)\).*/\1/")
+     fi
+     [ -n "$SIM_UDID" ] || { echo "No available iPhone simulator found" >&2; exit 1; }
+     xcrun simctl boot "$SIM_UDID" 2>/dev/null || true
+     cd ~/piulink-build/out-ios/iphone
+     xcodebuild -project Moonlight.xcodeproj -scheme Moonlight -configuration Release -sdk iphonesimulator -destination "id=$SIM_UDID" -derivedDataPath ~/piulink-build/out-ios/sim-derived CODE_SIGNING_ALLOWED=NO build
+     APP_PATH="$HOME/piulink-build/out-ios/sim-derived/Build/Products/Release-iphonesimulator/Moonlight.app"
+     BUNDLE_ID=$(plutil -extract CFBundleIdentifier raw "$APP_PATH/Info.plist")
+     BUILT_VERSION=$(plutil -extract CFBundleShortVersionString raw "$APP_PATH/Info.plist")
+     [ "$BUILT_VERSION" = "$EXPECTED_VERSION" ] || { echo "Built version mismatch: got $BUILT_VERSION, expected $EXPECTED_VERSION" >&2; exit 1; }
+     xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" 2>/dev/null || true
+     xcrun simctl install "$SIM_UDID" "$APP_PATH"
+     INSTALLED_APP_PATH=$(xcrun simctl get_app_container "$SIM_UDID" "$BUNDLE_ID" app)
+     INSTALLED_VERSION=$(plutil -extract CFBundleShortVersionString raw "$INSTALLED_APP_PATH/Info.plist")
+     [ "$INSTALLED_VERSION" = "$EXPECTED_VERSION" ] || { echo "Installed version mismatch: got $INSTALLED_VERSION, expected $EXPECTED_VERSION" >&2; exit 1; }
+     xcrun simctl launch "$SIM_UDID" "$BUNDLE_ID"
+     sleep 4
+     xcrun simctl spawn "$SIM_UDID" launchctl list | awk '$1 ~ /^[0-9]+$/ && $3 ~ /labs\.atipiu\.piulink\.ios/ { found=1 } END { exit !found }' || { echo "App process not alive in simulator (no active numeric PID)" >&2; exit 1; }
+     xcrun simctl io "$SIM_UDID" screenshot /tmp/ios-sim-verify.png'
+     ```
+   - 确认上述版本断言与进程存活断言（`xcrun simctl spawn "$SIM_UDID" launchctl list | awk '$1 ~ /^[0-9]+$/ && $3 ~ /labs\.atipiu\.piulink\.ios/ { found=1 } END { exit !found }'`，核验第 1 列为有效数字 PID 而非 `-`）均通过后，拉回 `/tmp/ios-sim-verify.png` 作为辅助目视证据确认主界面、九位远控码/记住密码等核心交互区域渲染正常，方可视为 iOS 验收通过。
+6. **HarmonyOS（当期已发版且设备或模拟器已接入时）**：
+   - 同样直接取用 `unified-vX.Y.Z/` 中的同源 `.hap` 执行覆盖安装，并核验应用版本与启动状态。
+7. **签收核验**：
+   - **正式安装包校验（Windows / Android / macOS / Linux / HarmonyOS 及 iOS 正式无签名 `iphoneos` IPA）**：确认各端实际安装或发布的正式包与本次 Release 标签 `vX.Y.Z` 及 `SHA256SUMS.txt` 校验和完全一致，并在发布结论中逐端列明包名、版本号与运行状态。
+   - **iOS 模拟器验收（独立于 IPA 哈希）**：因模拟器产物使用 `iphonesimulator` SDK 与架构，无法与正式 `iphoneos` IPA 的 `SHA256SUMS.txt` 校验和一致；需单独记录同源源码 commit、构建态与安装态版本号（`X.Y.Z`）、模拟器进程存活断言结果及主界面截图证据。

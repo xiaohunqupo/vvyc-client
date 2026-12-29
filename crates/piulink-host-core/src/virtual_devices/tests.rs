@@ -16,7 +16,14 @@ fn temp_dir(tag: &str) -> PathBuf {
 #[test]
 fn classifies_virtual_display_mic_and_speaker_names() {
     assert_eq!(classify_device_name("MttVDD Virtual Display"), Some("vdd"));
+    assert_eq!(classify_device_name("PiuLink Virtual Display"), Some("vdd"));
+    assert_eq!(classify_device_name("Virtual Display Driver"), Some("vdd"));
     assert_eq!(classify_device_name("IddSampleDriver"), Some("vdd"));
+    assert_eq!(
+        classify_device_name("GameViewer Virtual Display Adapter"),
+        None
+    );
+    assert_eq!(classify_device_name("Parsec Virtual Display"), None);
     assert_eq!(classify_device_name("PiuLinkMic Virtual Audio"), Some("mic"));
     assert_eq!(classify_device_name("CABLE Output (VB-Audio)"), Some("mic"));
     assert_eq!(
@@ -205,7 +212,7 @@ fn provision_vdd_settings_prunes_bloated_resolution_table_to_safe_cap() {
         let w = 1000 + i * 16;
         let h = 600 + i * 10;
         resolutions.push_str(&format!(
-            "  <resolution><width>{w}</width><height>{h}</height><refresh_rate>60</refresh_rate></resolution>\n"
+            "  <resolution><!-- piulink-dynamic-custom --><width>{w}</width><height>{h}</height><refresh_rate>60</refresh_rate></resolution>\n"
         ));
     }
     let bloated = format!(
@@ -434,17 +441,91 @@ fn vdd_instance_id_allowlist_accepts_display_and_mttvdd_roots() {
 #[test]
 fn vdd_release_download_urls_pin_official_release_and_reject_mirrors() {
     let x64_urls = vdd::vdd_release_download_urls(false);
-    assert_eq!(x64_urls.len(), 1);
+    assert_eq!(x64_urls.len(), 2);
     assert!(x64_urls[0].contains("releases/download/25.7.23/VirtualDisplayDriver-x64.Driver.Only.zip"));
-    assert!(vdd::is_allowed_vdd_download_url(&x64_urls[0]));
+    assert!(x64_urls[1].starts_with("https://piulink.atipiu.org/releases/drivers/vdd/25.7.23/"));
+    assert!(x64_urls.iter().all(|u| vdd::is_allowed_vdd_download_url(u)));
     assert!(!x64_urls.iter().any(|u| u.contains("gh-proxy.com") || u.contains("ghfast.top")));
     assert!(!vdd::is_allowed_vdd_download_url("https://gh-proxy.com/https://github.com/a/b.zip"));
     assert!(!vdd::is_allowed_vdd_download_url("http://github.com/VirtualDrivers/a.zip"));
 
     let arm64_urls = vdd::vdd_release_download_urls(true);
-    assert_eq!(arm64_urls.len(), 1);
+    assert_eq!(arm64_urls.len(), 2);
     assert!(arm64_urls[0].contains("releases/download/25.7.23/VirtualDisplayDriver-ARM64.Driver.Only.zip"));
-    assert!(vdd::is_allowed_vdd_download_url(&arm64_urls[0]));
+    assert!(arm64_urls[1].starts_with("https://piulink.atipiu.org/releases/drivers/vdd/25.7.23/"));
+    assert!(arm64_urls.iter().all(|u| vdd::is_allowed_vdd_download_url(u)));
+}
+
+#[test]
+fn download_vdd_archive_to_file_handles_success_redirect_and_http_error() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let dir = temp_dir("vdd-dl-http");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let payload = b"PK\x03\x04mock-vdd-zip-payload".to_vec();
+    let payload_srv = payload.clone();
+
+    let srv = std::thread::spawn(move || {
+        for _ in 0..3 {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let n = sock.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let first_line = req.lines().next().unwrap_or("");
+            if first_line.contains("/redirect") {
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://{addr}/ok\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = sock.write_all(resp.as_bytes());
+            } else if first_line.contains("/ok") {
+                assert!(req.to_ascii_lowercase().contains("user-agent: piulink-host/"));
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload_srv.len()
+                );
+                let _ = sock.write_all(resp.as_bytes());
+                let _ = sock.write_all(&payload_srv);
+            } else {
+                let body = "not found";
+                let resp = format!(
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes());
+            }
+            let _ = sock.flush();
+        }
+    });
+
+    let dest = dir.join("vdd.zip");
+    let allow_local = |u: &str| u.starts_with(&format!("http://{addr}/"));
+    let written = vdd::download_vdd_archive_to_file_checked(
+        &format!("http://{addr}/redirect"),
+        &dest,
+        allow_local,
+    )
+    .unwrap();
+    assert_eq!(written as usize, payload.len());
+    assert_eq!(fs::read(&dest).unwrap(), payload);
+
+    let err = vdd::download_vdd_archive_to_file_checked(
+        &format!("http://{addr}/missing"),
+        &dest,
+        allow_local,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("404"), "expected HTTP 404 detail, got: {err}");
+
+    let rejected = vdd::download_vdd_archive_to_file("http://evil.example/vdd.zip", &dest)
+        .unwrap_err()
+        .to_string();
+    assert!(rejected.contains("拒绝非官方允许"));
+
+    srv.join().unwrap();
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -494,12 +575,13 @@ fn refresh_and_verify_vdd_mode_distinguishes_verified_vs_xml_only_vs_skipped() {
     let skipped = refresh_and_verify_vdd_mode_with(
         1720,
         1080,
+        Some(120),
         || Some(0),
         |c| {
             sent.push(c);
             Ok(())
         },
-        |_, _| true,
+        |_, _, _| true,
         3,
         std::time::Duration::ZERO,
     )
@@ -509,18 +591,19 @@ fn refresh_and_verify_vdd_mode_distinguishes_verified_vs_xml_only_vs_skipped() {
     assert_eq!(skipped.as_str(), "skipped_no_active_monitor");
     assert!(sent.is_empty());
 
-    // Mode appears on 2nd poll -> VerifiedInModeTable.
+    // Mode appears on 2nd poll -> VerifiedInModeTable (with fps threaded through).
     let mut polls = 0usize;
     let verified = refresh_and_verify_vdd_mode_with(
         1721,
         1081,
+        Some(120),
         || Some(1),
         |c| {
             sent.push(c);
             Ok(())
         },
-        |w, h| {
-            assert_eq!((w, h), (1720, 1080));
+        |w, h, hz| {
+            assert_eq!((w, h, hz), (1720, 1080, Some(120)));
             polls += 1;
             polls >= 2
         },
@@ -534,16 +617,34 @@ fn refresh_and_verify_vdd_mode_distinguishes_verified_vs_xml_only_vs_skipped() {
     assert_eq!(sent, vec![1]);
     assert_eq!(polls, 2);
 
+    // Same (w,h) at wrong Hz never verifies -> XmlUpdatedOnly.
+    let wrong_hz = refresh_and_verify_vdd_mode_with(
+        1720,
+        1080,
+        Some(120),
+        || Some(1),
+        |c| {
+            sent.push(c);
+            Ok(())
+        },
+        |w, h, hz| w == 1720 && h == 1080 && hz == Some(60),
+        3,
+        std::time::Duration::ZERO,
+    )
+    .unwrap();
+    assert_eq!(wrong_hz, VddModeRefreshStatus::XmlUpdatedOnly);
+
     // Mode never appears in live table -> XmlUpdatedOnly.
     let xml_only = refresh_and_verify_vdd_mode_with(
         1720,
         1080,
+        None,
         || Some(2),
         |c| {
             sent.push(c);
             Ok(())
         },
-        |_, _| false,
+        |_, _, _| false,
         3,
         std::time::Duration::ZERO,
     )
@@ -551,7 +652,7 @@ fn refresh_and_verify_vdd_mode_distinguishes_verified_vs_xml_only_vs_skipped() {
     assert_eq!(xml_only, VddModeRefreshStatus::XmlUpdatedOnly);
     assert!(!xml_only.is_verified());
     assert_eq!(xml_only.as_str(), "xml_updated_only");
-    assert_eq!(sent, vec![1, 2]);
+    assert_eq!(sent, vec![1, 1, 2]);
 
     // XML verification helper confirms injected dynamic mode presence.
     let dir = temp_dir("vdd-verify-xml");
@@ -618,5 +719,70 @@ fn cached_vdd_verification_rejects_untrusted_directory_and_unsigned_devcon() {
 
     let pnputil = vdd::resolve_pnputil_path();
     assert!(pnputil.is_absolute(), "pnputil path must never be bare relative: {}", pnputil.display());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn prune_evicts_dynamic_then_curated_and_preserves_unmarked_user_entries() {
+    let dir = temp_dir("vdd-prune-priority");
+    let xml_path = dir.join("vdd_settings.xml");
+
+    // 10 unmarked user entries + 3 curated + 2 dynamic = 15 entries (cap = 12).
+    // Pruning should remove the 2 dynamic entries first, then 1 curated entry,
+    // leaving all 10 unmarked user entries intact.
+    let mut resolutions = String::new();
+    for i in 0..10 {
+        let w = 1100 + i * 20;
+        let h = 700 + i * 10;
+        resolutions.push_str(&format!(
+            "  <resolution><width>{w}</width><height>{h}</height><refresh_rate>60</refresh_rate></resolution>\n"
+        ));
+    }
+    resolutions.push_str(
+        "  <resolution><width>1280</width><height>720</height><refresh_rate>60</refresh_rate></resolution>\n",
+    );
+    resolutions.push_str(
+        "  <resolution><width>1920</width><height>1080</height><refresh_rate>60</refresh_rate></resolution>\n",
+    );
+    resolutions.push_str(
+        "  <resolution><width>2560</width><height>1440</height><refresh_rate>60</refresh_rate></resolution>\n",
+    );
+    resolutions.push_str(
+        "  <resolution><!-- piulink-dynamic-custom --><width>1720</width><height>1080</height><refresh_rate>60</refresh_rate></resolution>\n",
+    );
+    resolutions.push_str(
+        "  <resolution><!-- piulink-dynamic-custom --><width>1820</width><height>1080</height><refresh_rate>60</refresh_rate></resolution>\n",
+    );
+    let xml = format!(
+        "<vdd_settings><monitors><count>1</count></monitors><global></global><resolutions>\n{resolutions}</resolutions></vdd_settings>"
+    );
+    fs::write(&xml_path, xml).unwrap();
+
+    // Calling ensure_vdd_resolution_in_xml with a new entry triggers pruning and stays <= 12.
+    assert!(ensure_vdd_resolution_in_xml(&xml_path, 3000, 2000, Some(60)).unwrap());
+    let after = fs::read_to_string(&xml_path).unwrap();
+    assert_eq!(after.matches("<resolution>").count(), 12);
+    assert!(!after.contains("piulink-dynamic-custom"));
+    assert!(after.contains("<width>1100</width>"));
+    assert!(after.contains("<width>3000</width>"));
+
+    // All-unmarked user entries above cap must NOT be silently deleted.
+    let mut user_only = String::new();
+    for i in 0..14 {
+        let w = 1020 + i * 20;
+        let h = 720 + i * 10;
+        user_only.push_str(&format!(
+            "  <resolution><width>{w}</width><height>{h}</height><refresh_rate>60</refresh_rate></resolution>\n"
+        ));
+    }
+    let user_xml = format!(
+        "<vdd_settings><monitors><count>1</count></monitors><global><g_refresh_rate>60</g_refresh_rate></global><resolutions>\n{user_only}</resolutions></vdd_settings>"
+    );
+    fs::write(&xml_path, user_xml).unwrap();
+    assert!(!ensure_vdd_resolution_in_xml(&xml_path, 3100, 2100, Some(60)).unwrap());
+    let preserved = fs::read_to_string(&xml_path).unwrap();
+    assert_eq!(preserved.matches("<resolution>").count(), 14);
+    assert!(!preserved.contains("<width>3100</width>"));
+
     let _ = fs::remove_dir_all(&dir);
 }

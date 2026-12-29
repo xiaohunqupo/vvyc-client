@@ -1,6 +1,7 @@
 //! Shared CLI dispatcher for `piulink-linux` and `piulink-linux-client`.
 
 use anyhow::{bail, Result};
+use piulink_client_app::key_mapping::{parse_key_mapping_spec_strict, KeyMapPreset};
 use piulink_client_app::{
     parse_mac_address, send_wol, AudioConfigPref, FramePacingPref, StreamPrefs, VideoCodecPref,
     DEFAULT_WOL_PORT,
@@ -45,7 +46,7 @@ pub fn print_help(bin_name: &str) {
            pair <uuid>               Alias for authorize-connect\n\
            remove-host <uuid>        Remove a saved host by UUID\n\
            apps <uuid>               Fetch remote app list from an authorized host\n\
-           launch <uuid> <app-id>    Negotiate and launch stream via piulink-linux-player ([--title <t>] [--password-stdin] or PIULINK_ACCESS_PASSWORD)\n\
+           launch <uuid> <app-id>    Negotiate and launch stream via piulink-linux-player ([--title <t>] [--key-map <spec>] [--key-map-preset <none|auto|swap>] [--password-stdin] or PIULINK_ACCESS_PASSWORD)\n\
            stream <uuid> <app-id>    Alias for launch\n\
            quit <uuid>               Quit the currently running app on a paired host\n\
            wake <uuid-or-mac>        Send Wake-on-LAN magic packet ([--address <255.255.255.255>] [--port <9>])\n\
@@ -100,6 +101,14 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
     if cmd.is_empty() {
         if default_to_gui {
             let paths = ClientPaths::resolve(opts.data_dir);
+            // Auto-start local Linux host service in the background if installed and not yet running.
+            std::thread::spawn(|| {
+                let status = crate::local_host::inspect_local_host();
+                if status.host_binary_found && !status.service_active && !status.companion_reachable
+                {
+                    let _ = crate::local_host::start_local_host_service();
+                }
+            });
             let _ = launch_gui(paths, None, None, false)?;
             return Ok(());
         }
@@ -183,7 +192,7 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
             } else {
                 for h in list {
                     let action = match host_primary_action(h) {
-                        HostPrimaryAction::AuthorizeAndConnect => "authorize-connect",
+                        HostPrimaryAction::AuthorizeAndConnect => "pair",
                         HostPrimaryAction::FetchAppsOrConnect => "ready",
                     };
                     println!(
@@ -329,6 +338,8 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
             let mut title = "Desktop".to_string();
             let mut headless_frames: Option<u32> = None;
             let mut password_from_stdin = false;
+            let mut cli_key_map: Option<String> = None;
+            let mut cli_key_map_preset: Option<KeyMapPreset> = None;
             let mut i = 0;
             while i < rest.len() {
                 match rest[i] {
@@ -339,6 +350,20 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
                     "--headless-frames" => {
                         i += 1;
                         headless_frames = Some(next_arg(rest, i, "--headless-frames")?.parse()?);
+                    }
+                    "--key-map" => {
+                        i += 1;
+                        let raw = next_arg(rest, i, "--key-map")?;
+                        parse_key_mapping_spec_strict(raw)
+                            .map_err(|e| anyhow::anyhow!("Invalid --key-map: {e}"))?;
+                        cli_key_map = Some(raw.to_string());
+                    }
+                    "--key-map-preset" => {
+                        i += 1;
+                        cli_key_map_preset = Some(
+                            KeyMapPreset::parse_strict(next_arg(rest, i, "--key-map-preset")?)
+                                .map_err(|e| anyhow::anyhow!("Invalid --key-map-preset: {e}"))?,
+                        );
                     }
                     "--password-stdin" => {
                         password_from_stdin = true;
@@ -380,7 +405,7 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
                 password.as_deref(),
                 Duration::from_secs(10),
             )?;
-            let cfg = gamestream::negotiate_stream_launch(
+            let mut cfg = gamestream::negotiate_stream_launch(
                 host,
                 rec.http_port,
                 rec.https_port,
@@ -393,21 +418,31 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
                 Duration::from_secs(8),
             )
             .map_err(|e| anyhow::anyhow!("negotiate_stream_launch failed for {host}: {e:#}"))?;
+            let remote_is_macos = crate::infer_remote_is_macos(&rec.name, cfg.app_version.as_deref());
+            cfg.key_map = crate::resolve_effective_key_map_spec(
+                &ui_prefs,
+                Some(uuid),
+                remote_is_macos,
+                cli_key_map_preset,
+                cli_key_map.as_deref(),
+            );
             if let Some(frames) = headless_frames {
                 let bin = crate::player::resolve_linux_player_binary()
                     .ok_or_else(|| anyhow::anyhow!("piulink-linux-player binary not found"))?;
-                let mut child = std::process::Command::new(&bin)
-                    .args([
-                        "--stdin-config",
-                        "--headless",
-                        "--headless-frames",
-                        &frames.to_string(),
-                        "--timeout-secs",
-                        "20",
-                        "--json-stats",
-                    ])
-                    .stdin(std::process::Stdio::piped())
-                    .spawn()?;
+                let mut cmd = std::process::Command::new(&bin);
+                cmd.args([
+                    "--stdin-config",
+                    "--headless",
+                    "--headless-frames",
+                    &frames.to_string(),
+                    "--timeout-secs",
+                    "20",
+                    "--json-stats",
+                ]);
+                if let Some(spec) = cfg.key_map.as_deref().filter(|s| !s.is_empty()) {
+                    cmd.arg("--key-map").arg(spec);
+                }
+                let mut child = cmd.stdin(std::process::Stdio::piped()).spawn()?;
                 if let Some(mut stdin) = child.stdin.take() {
                     use std::io::Write as _;
                     let json = serde_json::to_string(&cfg)?;
@@ -538,6 +573,11 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
         }
         ["prefs", "set", rest @ ..] => {
             let mut prefs = load_prefs(&paths)?;
+            let mut ui_prefs = crate::load_ui_prefs(&paths);
+            let mut ui_dirty = false;
+            let mut host_scope: Option<String> = None;
+            let mut key_map_preset_update: Option<KeyMapPreset> = None;
+            let mut key_map_rules_update: Option<Vec<piulink_client_app::key_mapping::KeyMappingRule>> = None;
             let mut i = 0;
             while i < rest.len() {
                 match rest[i] {
@@ -592,14 +632,66 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
                             other => bail!("Unsupported frame pacing: {other}"),
                         };
                     }
+                    "--host" => {
+                        i += 1;
+                        host_scope = Some(next_arg(rest, i, "--host")?.trim().to_ascii_lowercase());
+                    }
+                    "--key-map-preset" => {
+                        i += 1;
+                        key_map_preset_update = Some(
+                            KeyMapPreset::parse_strict(next_arg(rest, i, "--key-map-preset")?)
+                                .map_err(|e| anyhow::anyhow!("Invalid --key-map-preset: {e}"))?,
+                        );
+                        ui_dirty = true;
+                    }
+                    "--key-map" => {
+                        i += 1;
+                        key_map_rules_update = Some(
+                            parse_key_mapping_spec_strict(next_arg(rest, i, "--key-map")?)
+                                .map_err(|e| anyhow::anyhow!("Invalid --key-map: {e}"))?,
+                        );
+                        ui_dirty = true;
+                    }
                     flag => bail!("Unknown prefs set option: {flag}"),
                 }
                 i += 1;
+            }
+            if ui_dirty {
+                if let Some(host_uuid) = host_scope.filter(|s| !s.is_empty()) {
+                    let entry = ui_prefs.host_key_maps.entry(host_uuid).or_default();
+                    if let Some(p) = key_map_preset_update {
+                        entry.key_map_preset = Some(p);
+                    }
+                    if let Some(r) = key_map_rules_update {
+                        entry.key_mappings = Some(r);
+                    }
+                } else {
+                    if let Some(p) = key_map_preset_update {
+                        ui_prefs.key_map_preset = p;
+                    }
+                    if let Some(r) = key_map_rules_update {
+                        ui_prefs.key_mappings = r;
+                    }
+                }
+                crate::save_ui_prefs(&paths, &ui_prefs)?;
             }
             save_prefs(&paths, &prefs)?;
             print_json(&prefs)?;
         }
         ["local-host"] | ["local-host", "status"] => {
+            let mut status = local_host::inspect_local_host();
+            if let Some(inv) = status.invite_status.as_mut() {
+                if let Some(link) = inv.get("link").and_then(|v| v.as_str()).map(str::to_string) {
+                    let redacted = link
+                        .split_once('#')
+                        .map(|(base, _)| format!("{base}#<redacted>"))
+                        .unwrap_or(link);
+                    inv["link"] = serde_json::Value::String(redacted);
+                }
+            }
+            print_json(&status)?;
+        }
+        ["local-host", "status", "--show-secret"] => {
             print_json(&local_host::inspect_local_host())?;
         }
         ["local-host", "start"] => {
@@ -616,6 +708,9 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
         }
         ["local-host", "invite", action, arg] => {
             print_json(&local_host::local_host_invite_action(action, Some(arg))?)?;
+        }
+        ["local-host", "rotate-temp-password"] => {
+            print_json(&local_host::rotate_local_host_temp_password()?)?;
         }
         ["ssh"] | ["ssh", "list"] => {
             print_json(&ssh::SshStore::load(&paths.ssh_file())?)?;
@@ -706,7 +801,18 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
             crate::mcp::run_stdio_server(&paths)?;
         }
         ["parse-invite", url] => {
-            let parsed = parse_invite_link(url)?;
+            let effective_url = if let Some(code) =
+                piulink_tunnel::mobile_compat::normalize_remote_code(url)
+            {
+                let configured_servers = crate::load_rendezvous_servers(&paths);
+                let resolved =
+                    piulink_tunnel::mobile_compat::resolve_remote_code(&configured_servers, &code)
+                        .map_err(|e| anyhow::anyhow!(e))?;
+                resolved.invite_url
+            } else {
+                (*url).to_string()
+            };
+            let parsed = parse_invite_link(&effective_url)?;
             print_json(&parsed)?;
         }
         ["p2p-stream", url, rest @ ..] => {
@@ -714,6 +820,8 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
             let mut password_from_stdin = false;
             let mut app_id_override: Option<u32> = None;
             let mut headless_frames: Option<u32> = None;
+            let mut cli_key_map: Option<String> = None;
+            let mut cli_key_map_preset: Option<KeyMapPreset> = None;
             let mut i = 0;
             while i < rest.len() {
                 match rest[i] {
@@ -737,12 +845,37 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
                         i += 1;
                         headless_frames = Some(next_arg(rest, i, "--headless-frames")?.parse()?);
                     }
+                    "--key-map" => {
+                        i += 1;
+                        let raw = next_arg(rest, i, "--key-map")?;
+                        parse_key_mapping_spec_strict(raw)
+                            .map_err(|e| anyhow::anyhow!("Invalid --key-map: {e}"))?;
+                        cli_key_map = Some(raw.to_string());
+                    }
+                    "--key-map-preset" => {
+                        i += 1;
+                        cli_key_map_preset = Some(
+                            KeyMapPreset::parse_strict(next_arg(rest, i, "--key-map-preset")?)
+                                .map_err(|e| anyhow::anyhow!("Invalid --key-map-preset: {e}"))?,
+                        );
+                    }
                     flag => bail!("Unknown p2p-stream option: {flag}"),
                 }
                 i += 1;
             }
             let password = resolve_cli_access_password(password_from_stdin)?;
-            let parsed = parse_invite_link(url)?;
+            let configured_servers = crate::load_rendezvous_servers(&paths);
+            let effective_url = if let Some(code) =
+                piulink_tunnel::mobile_compat::normalize_remote_code(url)
+            {
+                let resolved =
+                    piulink_tunnel::mobile_compat::resolve_remote_code(&configured_servers, &code)
+                        .map_err(|e| anyhow::anyhow!(e))?;
+                resolved.invite_url
+            } else {
+                (*url).to_string()
+            };
+            let parsed = parse_invite_link(&effective_url)?;
             let http_port = http_port
                 .or_else(|| crate::invite::best_local_hint(&parsed).and_then(|(_, hint_port)| hint_port))
                 .unwrap_or(piulink_client_core::GAMESTREAM_PORT);
@@ -750,22 +883,24 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
             let identity = gamestream::ClientIdentity::load_or_create(&paths.identity_dir())?;
             let dev_key = crate::device_access::DeviceKey::load_or_create(&paths.identity_dir())?;
 
-            let configured_servers = crate::load_rendezvous_servers(&paths);
             let tunnel = crate::p2p_tunnel::connect_p2p_invite_with_servers(
                 &parsed,
                 &identity,
                 &configured_servers,
             )?;
             let addr = tunnel.local_address.to_string();
+            let mapped_companion = tunnel.session.local_tcp_port(DEFAULT_COMPANION_PORT);
+            let mapped_http = tunnel.session.local_tcp_port(http_port);
+            let mapped_https = tunnel.session.local_tcp_port(https_port);
             eprintln!(
-                "P2P tunnel established via {}: local={addr} lease={} alive={}",
+                "P2P tunnel established via {}: local={addr} lease={} alive={} ports=({mapped_http},{mapped_https},{mapped_companion})",
                 tunnel.service_base,
                 tunnel.lease_id,
                 tunnel.session.alive()
             );
 
             // 1. Companion 0x02 fingerprint probe over the encrypted P2P tunnel (authenticated by invite.host_key)
-            let probe = probe_companion_fingerprint(&addr, DEFAULT_COMPANION_PORT, Duration::from_secs(8))?;
+            let probe = probe_companion_fingerprint(&addr, mapped_companion, Duration::from_secs(8))?;
             let p2p_pinned_fp = access_pin_from_probe_or_invite(&probe.fingerprint, parsed.host_key.as_deref())?;
             // 2. Marker 0x01 device access over P2P tunnel (password or invite accessSecret)
             let invite_secret_b64 = parsed.access_secret.as_deref().and_then(|hex| {
@@ -780,7 +915,7 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
             });
             let access = crate::device_access::exchange_device_access(
                 &addr,
-                DEFAULT_COMPANION_PORT,
+                mapped_companion,
                 &probe.fingerprint,
                 &identity,
                 &dev_key,
@@ -796,8 +931,8 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
             // 3. Fetch displays & app list over P2P tunnel using pinned TLS
             let apps = gamestream::fetch_app_list(
                 &addr,
-                http_port,
-                https_port,
+                mapped_http,
+                mapped_https,
                 &identity,
                 Some(p2p_pinned_fp),
                 Duration::from_secs(8),
@@ -812,7 +947,7 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
             let ui_prefs = crate::load_ui_prefs(&paths);
             let prepared_id = crate::companion::prepare_host_display_select(
                 &addr,
-                DEFAULT_COMPANION_PORT,
+                mapped_companion,
                 &identity,
                 p2p_pinned_fp,
                 &dev_key,
@@ -822,10 +957,10 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
                 Duration::from_secs(10),
             )?;
 
-            let cfg = gamestream::negotiate_stream_launch(
+            let mut cfg = gamestream::negotiate_stream_launch(
                 &addr,
-                http_port,
-                https_port,
+                mapped_http,
+                mapped_https,
                 chosen_app.id,
                 &chosen_app.title,
                 &prefs,
@@ -834,22 +969,33 @@ pub fn run_cli(bin_name: &str, raw: &[String], default_to_gui: bool) -> Result<(
                 prepared_id.as_deref(),
                 Duration::from_secs(10),
             )?;
+            let remote_is_macos =
+                crate::infer_remote_is_macos(&parsed.host_id, cfg.app_version.as_deref());
+            cfg.key_map = crate::resolve_effective_key_map_spec(
+                &ui_prefs,
+                Some(&parsed.host_id),
+                remote_is_macos,
+                cli_key_map_preset,
+                cli_key_map.as_deref(),
+            );
 
             if let Some(frames) = headless_frames {
                 let bin = crate::player::resolve_linux_player_binary()
                     .ok_or_else(|| anyhow::anyhow!("piulink-linux-player binary not found"))?;
-                let mut child = std::process::Command::new(&bin)
-                    .args([
-                        "--stdin-config",
-                        "--headless",
-                        "--headless-frames",
-                        &frames.to_string(),
-                        "--timeout-secs",
-                        "25",
-                        "--json-stats",
-                    ])
-                    .stdin(std::process::Stdio::piped())
-                    .spawn()?;
+                let mut cmd = std::process::Command::new(&bin);
+                cmd.args([
+                    "--stdin-config",
+                    "--headless",
+                    "--headless-frames",
+                    &frames.to_string(),
+                    "--timeout-secs",
+                    "25",
+                    "--json-stats",
+                ]);
+                if let Some(spec) = cfg.key_map.as_deref().filter(|s| !s.is_empty()) {
+                    cmd.arg("--key-map").arg(spec);
+                }
+                let mut child = cmd.stdin(std::process::Stdio::piped()).spawn()?;
                 if let Some(mut stdin) = child.stdin.take() {
                     use std::io::Write as _;
                     let json = serde_json::to_string(&cfg)?;
@@ -1141,5 +1287,50 @@ mod tests {
         assert!(msg.contains("HTTP mTLS"), "missing HTTP mTLS context: {msg}");
         assert!(msg.contains("certificate fingerprint mismatch"), "swallowed HTTP mTLS error: {msg}");
         assert!(msg.contains("connection reset by peer"), "missing fallback error: {msg}");
+    }
+
+    #[test]
+    fn cli_rejects_invalid_key_map_preset_and_spec_loudly() {
+        for cmd in [
+            vec![
+                "prefs".to_string(),
+                "set".to_string(),
+                "--key-map-preset".to_string(),
+                "swpa".to_string(),
+            ],
+            vec![
+                "launch".to_string(),
+                "host-1".to_string(),
+                "1".to_string(),
+                "--key-map-preset".to_string(),
+                "auto_typo".to_string(),
+            ],
+            vec![
+                "launch".to_string(),
+                "host-1".to_string(),
+                "1".to_string(),
+                "--key-map".to_string(),
+                "not_a_rule".to_string(),
+            ],
+            vec![
+                "p2p-stream".to_string(),
+                "https://atipiu.org:8443/piulink/join#test".to_string(),
+                "--key-map-preset".to_string(),
+                "invalid_preset".to_string(),
+            ],
+            vec![
+                "p2p-stream".to_string(),
+                "https://atipiu.org:8443/piulink/join#test".to_string(),
+                "--key-map".to_string(),
+                "999=1".to_string(),
+            ],
+        ] {
+            let err = run_cli("piulink-linux", &cmd, false).unwrap_err();
+            let msg = err.to_string();
+            assert!(
+                msg.contains("Invalid --key-map"),
+                "expected strict key-map error for {cmd:?}, got: {msg}"
+            );
+        }
     }
 }

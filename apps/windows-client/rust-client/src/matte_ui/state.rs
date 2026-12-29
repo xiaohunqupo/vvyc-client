@@ -61,6 +61,19 @@ pub(super) struct MatteUiState {
     pub(super) route_op_serial: u64,
     pub(super) route_op_cancel: Option<Arc<AtomicBool>>,
 
+    // Home Hero 9-digit remote control inputs
+    pub(super) hero_code_input: String,
+    pub(super) hero_pwd_input: String,
+    pub(super) hero_pwd_visible: bool,
+    pub(super) hero_remember_password: bool,
+    pub(super) hero_auto_connect_after_save: bool,
+    pub(super) hero_pending_password: Option<Zeroizing<String>>,
+    pub(super) hero_pending_target: Option<String>,
+    pub(super) pending_remember_password: Option<(String, Zeroizing<String>)>,
+    pub(super) auto_tried_remembered_serial: Option<u64>,
+    pub(super) host_temp_pwd_editing: bool,
+    pub(super) host_temp_pwd_draft: String,
+
     // Add / Edit inputs
     pub(super) new_conn_tab: NewConnTab,
     pub(super) new_invite_input: String,
@@ -156,6 +169,9 @@ pub(super) struct MatteUiState {
     pub(super) draft_display: Option<String>,
     pub(super) draft_dirty: bool,
     pub(super) draft_scope_device_id: Option<String>,
+    pub(super) settings_use_global_default: bool,
+    pub(super) advanced_network_open: bool,
+    pub(super) device_online: std::collections::HashMap<String, bool>,
     pub(super) privacy_target: Option<String>,
     pub(super) host_codec_modes: std::collections::HashMap<String, u32>,
     pub(super) host_gamepad_modes: std::collections::HashMap<String, Vec<&'static str>>,
@@ -361,6 +377,17 @@ impl MatteUiState {
             route_op_busy: false,
             route_op_serial: 0,
             route_op_cancel: None,
+            hero_code_input: String::new(),
+            hero_pwd_input: String::new(),
+            hero_pwd_visible: false,
+            hero_remember_password: false,
+            hero_auto_connect_after_save: false,
+            hero_pending_password: None,
+            hero_pending_target: None,
+            pending_remember_password: None,
+            auto_tried_remembered_serial: None,
+            host_temp_pwd_editing: false,
+            host_temp_pwd_draft: String::new(),
             new_conn_tab: NewConnTab::Invite,
             new_invite_input: String::new(),
             new_manual_port: String::new(),
@@ -462,6 +489,9 @@ impl MatteUiState {
             draft_display: None,
             draft_dirty: false,
             draft_scope_device_id: None,
+            settings_use_global_default: false,
+            advanced_network_open: false,
+            device_online: std::collections::HashMap::new(),
             privacy_target: None,
             host_codec_modes: std::collections::HashMap::new(),
             host_gamepad_modes: std::collections::HashMap::new(),
@@ -518,9 +548,17 @@ impl MatteUiState {
             .or_else(|| self.devices.first())
     }
 
+    pub(super) fn settings_target_device(&self) -> Option<&Device> {
+        if self.settings_use_global_default {
+            None
+        } else {
+            self.selected_device()
+        }
+    }
+
     pub(super) fn sync_draft_from_selected(&mut self) {
         self.sync_active_stream_displays();
-        if let Some(d) = self.selected_device().cloned() {
+        if let Some(d) = self.settings_target_device().cloned() {
             self.draft_scope_device_id = d.id.clone();
             self.draft_settings = d
                 .stream_settings
@@ -535,14 +573,23 @@ impl MatteUiState {
     }
 
     pub(super) fn sync_draft_if_clean_or_device_changed(&mut self) {
-        let current_id = self.selected_device().and_then(|d| d.id.clone());
+        let current_id = self.settings_target_device().and_then(|d| d.id.clone());
         if !self.draft_dirty || self.draft_scope_device_id != current_id {
             self.sync_draft_from_selected();
         }
     }
 
     pub(super) fn pending_for_current_work(&self, serial: u64, prompt: Prompt, tx: std_mpsc::Sender<Answer>) -> Option<PendingPrompt> {
-        let mut pending = PendingPrompt { serial, prompt, reply: Some(tx), password_input: Zeroizing::default() };
+        let remember_password = crate::devices::password_store::PasswordStore::local()
+            .ok()
+            .is_some_and(|store| store.has(&prompt.host));
+        let mut pending = PendingPrompt {
+            serial,
+            prompt,
+            reply: Some(tx),
+            password_input: Zeroizing::default(),
+            remember_password,
+        };
         let matches_connecting = self.busy && serial == self.connect_serial;
         let matches_live = self
             .live_streams
@@ -582,6 +629,7 @@ impl MatteUiState {
             | ModalKind::UnlockCredential
             | ModalKind::HostPassword
             | ModalKind::RemoveDeviceConfirm
+            | ModalKind::SelfStreamConfirm { .. }
             | ModalKind::AuthPrompt
             | ModalKind::DeviceRoutes
             | ModalKind::HistoryRoutes { .. } => 2,
@@ -620,9 +668,18 @@ impl MatteUiState {
     }
 
     pub(super) fn navigate_to_modal(&mut self, next: ModalKind) {
+        self.menu_open = false;
         self.settings_menu_open = false;
         if self.modal == next {
             return;
+        }
+        if next == ModalKind::NewConnection && self.modal != ModalKind::Discovered {
+            self.new_invite_input.clear();
+            self.new_addr_input.clear();
+            self.new_manual_port.clear();
+            self.new_name_input.clear();
+            self.new_addr_error.clear();
+            self.new_advanced_open = false;
         }
         if self.modal == ModalKind::DeviceRoutes {
             self.cancel_route_op();
@@ -905,9 +962,20 @@ impl MatteUiState {
         }
     }
 
+    pub(super) fn displays_for_settings_target(&self) -> &[Display] {
+        if self.settings_use_global_default {
+            &[]
+        } else {
+            self.displays_for_selected()
+        }
+    }
+
     pub(super) fn begin_reconfigure_save(
         &mut self,
     ) -> Option<(String, StreamSettings, Option<String>, Arc<AtomicBool>)> {
+        if self.settings_use_global_default || self.settings_target_device().is_none() {
+            return None;
+        }
         if !self.can_reconfigure_active_stream() {
             return None;
         }
@@ -1029,6 +1097,17 @@ impl MatteUiState {
         Some((dest, settings, display))
     }
 
+    pub(super) fn clear_hero_connect_state(&mut self) {
+        self.hero_auto_connect_after_save = false;
+        self.hero_pending_target = None;
+        if let Some(mut pwd) = self.hero_pending_password.take() {
+            pwd.zeroize();
+        }
+        if let Some((_, mut pwd)) = self.pending_remember_password.take() {
+            pwd.zeroize();
+        }
+    }
+
     pub(super) fn cancel_active_work(&mut self) {
         self.cancel_route_op();
         self.connect_serial = self.connect_serial.wrapping_add(1);
@@ -1044,6 +1123,7 @@ impl MatteUiState {
         self.active_reconfigure = None;
         self.active_stream_dest = None;
         self.pending_prompt = None;
+        self.clear_hero_connect_state();
         self.connecting = false;
         self.busy = false;
         self.progress = 0.0;

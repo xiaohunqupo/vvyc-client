@@ -16,16 +16,18 @@ use crate::state::AppleAppState;
 use host_ipc::HostShared;
 use std::io::Write;
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 pub use discovery::{
-    discover_lan_hosts, extract_host_from_target, format_host_port, is_self_host_address,
-    local_host_uniqueid, parse_serverinfo_xml, ServerInfo,
+    discover_lan_hosts, discover_lan_hosts_with_port, extract_host_from_target, format_host_port,
+    is_self_host_address, local_host_uniqueid, parse_serverinfo_xml, ServerInfo,
 };
+pub(crate) use host_ipc::append_disk_log;
+pub use host_lifecycle::installed_app_version;
 pub use paths::{
     app_support_dir, file_inbox_dir, host_profile_dir, hosts_json_path, local_machine_name,
     local_rfc1918_ipv4s, rendezvous_servers_json_path, HelperPaths,
@@ -155,10 +157,16 @@ impl MacRuntime {
             let port = state.host_settings.port;
             state.host_settings.addresses = local_ips.iter().map(|ip| format!("{ip}:{port}")).collect();
         }
+        if !state.host_settings.running && state.host_summary.can_start {
+            let port = state.host_settings.port;
+            let machine_name = state.machine_name.clone();
+            if self.start_host(port, &machine_name).is_ok() {
+                state.host_settings.running = true;
+                state.host_summary.error = None;
+            }
+        }
         if state.host_settings.running {
-            let _ = self.refresh_device_access(state);
-            let _ = self.refresh_invite_state(state);
-            let _ = self.list_host_virtual_displays(state);
+            self.restore_host_access_and_p2p(state);
         }
     }
 }

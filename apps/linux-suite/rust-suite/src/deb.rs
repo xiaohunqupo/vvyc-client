@@ -263,15 +263,16 @@ pub fn stage_deb_tree(opts: &PackageDebOptions, stage_root: &Path) -> Result<Sta
         0o644,
     )?;
 
-    // Brand icon if available
+    // Brand icon: prefer explicit --icon or repo icon, falling back to embedded 512x512 PNG
+    // so Icon=piulink in piulink.desktop always resolves even when packaged outside repo root.
+    let dst_icon = stage_root
+        .join("usr/share/icons/hicolor/512x512/apps")
+        .join(ICON_FILENAME);
+    if let Some(parent) = dst_icon.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create '{}': {e}", parent.display()))?;
+    }
     if let Some(src_icon) = resolve_icon(opts.icon_path.as_deref(), repo_root.as_deref()) {
-        let dst_icon = stage_root
-            .join("usr/share/icons/hicolor/512x512/apps")
-            .join(ICON_FILENAME);
-        if let Some(parent) = dst_icon.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("failed to create '{}': {e}", parent.display()))?;
-        }
         fs::copy(&src_icon, &dst_icon).map_err(|e| {
             format!(
                 "failed to copy icon '{}' to '{}': {e}",
@@ -279,8 +280,12 @@ pub fn stage_deb_tree(opts: &PackageDebOptions, stage_root: &Path) -> Result<Sta
                 dst_icon.display()
             )
         })?;
-        set_mode(&dst_icon, 0o644)?;
+    } else {
+        const EMBEDDED_ICON_PNG: &[u8] = include_bytes!("../assets/piulink.png");
+        fs::write(&dst_icon, EMBEDDED_ICON_PNG)
+            .map_err(|e| format!("failed to write embedded icon '{}': {e}", dst_icon.display()))?;
     }
+    set_mode(&dst_icon, 0o644)?;
 
     // Suite version marker
     write_text(
@@ -405,6 +410,9 @@ pub fn stage_deb_tree(opts: &PackageDebOptions, stage_root: &Path) -> Result<Sta
             "  if command -v udevadm >/dev/null 2>&1; then\n",
             "    udevadm control --reload-rules >/dev/null 2>&1 || true\n",
             "    udevadm trigger /dev/uinput >/dev/null 2>&1 || true\n",
+            "  fi\n",
+            "  if command -v setcap >/dev/null 2>&1 && [ -x /usr/bin/piulink-stream-host ]; then\n",
+            "    setcap cap_sys_admin+p /usr/bin/piulink-stream-host >/dev/null 2>&1 || true\n",
             "  fi\n",
             "  if command -v gtk-update-icon-cache >/dev/null 2>&1; then\n",
             "    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || true\n",

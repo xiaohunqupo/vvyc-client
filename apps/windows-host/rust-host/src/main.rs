@@ -662,6 +662,7 @@ fn run() -> Result<()> {
         terminal::RemoteTerminalManager::new(terminal_history_dir, real_host_mode);
 
     let mut companion_ctx = CompanionContext::new(host_fingerprint.clone())
+        .with_host_version(env!("CARGO_PKG_VERSION"))
         .with_identity_dir(config.root_dir.clone())
         .with_authority(shared_authority.clone())
         .with_approval_wait_timeout(std::time::Duration::from_secs(120))
@@ -784,6 +785,35 @@ fn run() -> Result<()> {
     // Enable real shell launches and HKCU\...\Run startup registration only for non-isolated runs.
     runtime.allow_shell_launch = real_host_mode;
     runtime.allow_registry_autostart = real_host_mode;
+    if real_host_mode {
+        // Keep P2P direct-connect enabled by default once the host environment is ready.
+        if !runtime.preferences.public_enabled {
+            runtime.preferences.public_enabled = true;
+            if let Err(err) = runtime.config.save_preferences(&runtime.preferences) {
+                eprintln!("PiuLink Host: failed to persist default public_enabled=true: {err}");
+            }
+        }
+        // If any host password (permanent or auto-generated temp password) is configured,
+        // auto-enable remote invite so the 9-digit remote code, P2P & QR are ready.
+        let enabled_invite_now = shared_authority
+            .lock()
+            .ok()
+            .map(|mut auth| {
+                if auth.has_any_password() && !auth.invite_enabled() {
+                    auth.enable_invite().is_ok()
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
+        if enabled_invite_now {
+            runtime.sync_invite_bridge();
+        }
+        // Always ensure the Windows streaming service is running when PiuLink Host starts.
+        if let Err(err) = start_service(RUST_STREAM_SERVICE_NAME) {
+            eprintln!("PiuLink Host: failed to auto-start streaming service: {err}");
+        }
+    }
     if real_host_mode && runtime.preferences.auto_start {
         let startup_cmd = autostart_command_line();
         // Only register or repair the HKCU Run entry when absent or pointing elsewhere,
@@ -1174,6 +1204,7 @@ fn run_prelogin_bridge(config: &HostConfig, args: &HostArgs) -> Result<()> {
     };
     let bind_addr: SocketAddr = (bind_ip, companion_port).into();
     let mut companion_ctx = CompanionContext::new(host_fingerprint)
+        .with_host_version(env!("CARGO_PKG_VERSION"))
         .with_identity_dir(config.root_dir.clone())
         .with_authority(shared_authority.clone())
         .with_paired_state_path(config.root_dir.join("state.json"))

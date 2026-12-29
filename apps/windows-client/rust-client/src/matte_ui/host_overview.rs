@@ -80,7 +80,7 @@ pub(super) fn InWindowSettingsCockpit(mut state: Signal<MatteUiState>) -> Elemen
     let busy = s.local_host_busy;
     let local_host_err = s.local_host_error.clone();
     let public_rev = s.public_toggle_rev;
-    let selected_dev_name = s.selected_device().map(|d| d.name.clone());
+    let selected_dev_name = s.settings_target_device().map(|d| d.name.clone());
     drop(s);
 
     let is_remote_role = scope == SettingsScope::Client
@@ -319,7 +319,7 @@ pub(super) fn InWindowSettingsCockpit(mut state: Signal<MatteUiState>) -> Elemen
                             if host.ready {
                                 span { "被控服务运行中 · {primary_ip}:{port_now}" }
                             } else if !host.installed {
-                                span { "未检测到本机被控组件 · :{port_now}" }
+                                span { "未安装本机接收组件" }
                             } else if host.stream_service_state.as_deref() == Some("NotInstalled") {
                                 span { "系统服务 vvyc-host 未注册 · :{port_now}" }
                             } else if host.service_stopped {
@@ -381,7 +381,8 @@ pub(super) fn InWindowSettingsCockpit(mut state: Signal<MatteUiState>) -> Elemen
                             r#type: "button",
                             class: "p-host-pill-primary",
                             "data-act": "bento-copy-invite",
-                            disabled: busy,
+                            disabled: busy || !host.installed,
+                            title: String::from(if !host.installed { "未安装本机接收组件" } else { "复制本机邀请链接" }),
                             onclick: move |_| {
                                 if let Some(link) = link_text.clone() {
                                     if copy_text(&link) {
@@ -423,6 +424,8 @@ pub(super) fn InWindowSettingsCockpit(mut state: Signal<MatteUiState>) -> Elemen
                             r#type: "button",
                             class: "p-host-pill-glass",
                             "data-act": "bento-qr",
+                            disabled: busy || !host.installed,
+                            title: String::from(if !host.installed { "未安装本机接收组件" } else { "查看邀请二维码" }),
                             onclick: move |_| {
                                 let (should_enable, needs_start) = {
                                     let mut st = state.write();
@@ -480,65 +483,21 @@ pub(super) fn InWindowSettingsCockpit(mut state: Signal<MatteUiState>) -> Elemen
                             Icon { kind: IconKind::QrCode, size: 14 }
                             span { "二维码" }
                         }
-                        label { class: "p-host-service-toggle",
-                            for _k in [format!("bento-svc-{}-{}", public_rev, service_on)] {
-                                {
-                                    let exe_toggle = exe_toggle.clone();
-                                    rsx! {
-                                        input {
-                                            key: "{_k}",
-                                            class: "p-switch",
-                                            r#type: "checkbox",
-                                            "data-act": "bento-service-toggle",
-                                            "aria-label": "服务开启",
-                                            disabled: busy || !host.installed,
-                                            checked: service_on,
-                                            onchange: move |e| {
-                                                let turn_on = e.checked();
-                                                let exe = exe_toggle.clone();
-                                                if turn_on {
-                                                    run_with_ready_host_password(state, exe.clone(), false, move |mut state| {
-                                                        {
-                                                            let mut st = state.write();
-                                                            st.local_host_prev_enabled = Some(st.local_host.enabled);
-                                                            st.local_host.enabled = true;
-                                                            st.local_host_busy = true;
-                                                            st.invite_copied = false;
-                                                        }
-                                                        let tx = state.read().tx.clone();
-                                                        std::thread::spawn(move || {
-                                                            let stop = AtomicBool::new(false);
-                                                            let result = settings::enable_local_invite(&exe, &stop);
-                                                            let _ = tx.send(UiEvent::LocalInviteUpdated {
-                                                                result,
-                                                                notice: "已开启被控服务与邀请",
-                                                            });
-                                                        });
-                                                    });
-                                                } else {
-                                                    {
-                                                        let mut st = state.write();
-                                                        st.local_host_prev_enabled = Some(st.local_host.enabled);
-                                                        st.local_host.enabled = false;
-                                                        st.local_host_busy = true;
-                                                        st.invite_copied = false;
-                                                    }
-                                                    let tx = state.read().tx.clone();
-                                                    std::thread::spawn(move || {
-                                                        let stop = AtomicBool::new(false);
-                                                        let result = settings::disable_local_invite(&exe, &stop);
-                                                        let _ = tx.send(UiEvent::LocalInviteUpdated {
-                                                            result,
-                                                            notice: "已暂停本机邀请服务",
-                                                        });
-                                                    });
-                                                }
-                                            },
-                                        }
-                                    }
+                        span {
+                            class: "p-host-service-toggle",
+                            "data-act": "bento-service-status",
+                            title: "环境与密码就绪后默认常驻开启远程连接与邀请",
+                            span {
+                                if !host.installed {
+                                    "未安装"
+                                } else if !host.ready {
+                                    "服务待就绪"
+                                } else if service_on {
+                                    "远程邀请 · 默认开启"
+                                } else {
+                                    "需设置连接密码"
                                 }
                             }
-                            span { "服务开启" }
                         }
                     }
                 }
@@ -587,8 +546,6 @@ pub(super) fn render_host_overview_bento(mut state: Signal<MatteUiState>) -> Ele
             enc.to_string()
         }
     };
-    let host_output_name = s.host_engine_cfg.output_name.clone();
-    let displays = s.displays_for_selected().to_vec();
     let stream_audio_on = s.host_engine_cfg.stream_audio;
     let upd_busy = s.update_busy;
     let upd_status = s.update_status.clone();
@@ -603,18 +560,6 @@ pub(super) fn render_host_overview_bento(mut state: Signal<MatteUiState>) -> Ele
     let exe_upd = exe_path;
     let tx_p2p = tx;
 
-    let display_options: Vec<(String, String)> = {
-        let mut opts = vec![(String::new(), "自动选择默认显示器".to_string())];
-        for d in &displays {
-            let res = match (d.width, d.height) {
-                (Some(w), Some(h)) => format!("{} · {w}×{h}", d.name),
-                _ => d.name.clone(),
-            };
-            opts.push((d.device_id.clone(), res));
-        }
-        opts
-    };
-
     rsx! {
         div { class: "p-bento-grid p-bento-span-2",
             // Left Tall Card (48%): 显示与超级屏
@@ -627,7 +572,10 @@ pub(super) fn render_host_overview_bento(mut state: Signal<MatteUiState>) -> Ele
                 div { class: "p-bento-toggle-pair",
                     label { class: "p-bento-toggle-item",
                         title: "串流时优先切至虚拟屏并临时屏蔽物理显示器输出",
-                        span { "超级屏隔离" }
+                        span { class: "p-bento-label-col",
+                            span { "超级屏隔离" }
+                            small { "串流时自动熄灭物理屏，仅在虚拟屏显示" }
+                        }
                         for _k in [format!("bento-vdd-{}-{}", public_rev, host.exclusive_display)] {
                             input {
                                 key: "{_k}",
@@ -647,7 +595,10 @@ pub(super) fn render_host_overview_bento(mut state: Signal<MatteUiState>) -> Ele
                     }
                     span { class: "p-bento-vdiv", "aria-hidden": "true" }
                     label { class: "p-bento-toggle-item",
-                        span { "静态 10Hz 降载" }
+                        span { class: "p-bento-label-col",
+                            span { "静态 10Hz 降载" }
+                            small { "画面静止时自动降帧，节省电量和显卡占用" }
+                        }
                         for _k in [format!("bento-10hz-{}-{}", public_rev, host.static_low_hz)] {
                             input {
                                 key: "{_k}",
@@ -663,41 +614,6 @@ pub(super) fn render_host_overview_bento(mut state: Signal<MatteUiState>) -> Ele
                                     spawn_host_pref(state, "staticLowHz", on, "已更新静态 10Hz 降载策略");
                                 },
                             }
-                        }
-                    }
-                }
-                div { class: "p-bento-control-row",
-                    span { "默认显示器" }
-                    select {
-                        class: "p-bento-select",
-                        "data-act": "bento-default-display",
-                        "aria-label": "默认显示器",
-                        value: "{host_output_name}",
-                        onchange: move |e| {
-                            let val = e.value();
-                            let prev = {
-                                let mut st = state.write();
-                                let prev = st.host_engine_cfg.output_name.clone();
-                                st.host_engine_cfg.output_name = val;
-                                prev
-                            };
-                            let cfg = state.read().host_engine_cfg.clone();
-                            match settings::save_host_engine_config(&cfg) {
-                                Ok(()) => {
-                                    state.write().host_engine_error.clear();
-                                    announce(state, "已保存被控端默认显示器（重启串流引擎后生效）");
-                                }
-                                Err(err) => {
-                                    let mut st = state.write();
-                                    st.host_engine_cfg.output_name = prev;
-                                    st.host_engine_error = err.clone();
-                                    drop(st);
-                                    announce(state, err);
-                                }
-                            }
-                        },
-                        for (id, label) in display_options.iter() {
-                            option { value: "{id}", selected: host_output_name == *id, "{label}" }
                         }
                     }
                 }
@@ -1011,7 +927,10 @@ pub(super) fn render_host_overview_bento(mut state: Signal<MatteUiState>) -> Ele
                         }
                     }
                     div { class: "p-bento-control-row",
-                        span { "虚拟手柄" }
+                        span { class: "p-bento-label-col",
+                            span { "虚拟手柄" }
+                            small { "让远端游戏手柄在本机被识别为标准手柄" }
+                        }
                         {
                             let (vigem_dot_cls, vigem_label) = match host.vigembus_installed {
                                 Some(true) => ("p-dot online", "ViGEm 已安装"),
@@ -1037,75 +956,18 @@ pub(super) fn render_host_overview_bento(mut state: Signal<MatteUiState>) -> Ele
                         }
                     }
                     div { class: "p-bento-engine-footer",
-                        label { class: "p-bento-inline-switch",
-                            span { "P2P 直连穿透" }
-                            for _k in [format!("bento-p2p-{}-{}", public_rev, host.public_enabled)] {
-                                {
-                                    let exe_p2p = exe_p2p.clone();
-                                    let tx_p2p = tx_p2p.clone();
-                                    rsx! {
-                                        input {
-                                            key: "{_k}",
-                                            class: "p-switch",
-                                            r#type: "checkbox",
-                                            "data-act": "bento-p2p",
-                                            "aria-label": "P2P 直连穿透",
-                                            disabled: local_host_busy,
-                                            checked: host.public_enabled,
-                                            onchange: move |e| {
-                                                let desired = e.checked();
-                                                let exe = exe_p2p.clone();
-                                                let tx = tx_p2p.clone();
-                                                if desired {
-                                                    run_with_ready_host_password(state, exe.clone(), false, move |mut state| {
-                                                        let pwd = effective_host_action_password(&state.read());
-                                                        {
-                                                            let mut st = state.write();
-                                                            st.local_host.public_enabled = true;
-                                                            st.local_host_busy = true;
-                                                        }
-                                                        std::thread::spawn(move || {
-                                                            let stop = AtomicBool::new(false);
-                                                            let result = settings::set_local_public(
-                                                                &exe,
-                                                                true,
-                                                                if pwd.is_empty() { None } else { Some(&pwd) },
-                                                                &stop,
-                                                            );
-                                                            let _ = tx.send(UiEvent::LocalHostSettingsUpdated {
-                                                                kind: HostUpdateKind::Public,
-                                                                result,
-                                                                notice: "已开启 P2P 直连穿透",
-                                                                clear_passwords: false,
-                                                            });
-                                                        });
-                                                    });
-                                                } else {
-                                                    let pwd = effective_host_action_password(&state.read());
-                                                    {
-                                                        let mut st = state.write();
-                                                        st.local_host.public_enabled = false;
-                                                        st.local_host_busy = true;
-                                                    }
-                                                    std::thread::spawn(move || {
-                                                        let stop = AtomicBool::new(false);
-                                                        let result = settings::set_local_public(
-                                                            &exe,
-                                                            false,
-                                                            if pwd.is_empty() { None } else { Some(&pwd) },
-                                                            &stop,
-                                                        );
-                                                        let _ = tx.send(UiEvent::LocalHostSettingsUpdated {
-                                                            kind: HostUpdateKind::Public,
-                                                            result,
-                                                            notice: "已关闭 P2P 直连穿透",
-                                                            clear_passwords: false,
-                                                        });
-                                                    });
-                                                }
-                                            },
-                                        }
-                                    }
+                        div { class: "p-bento-inline-switch",
+                            span { class: "p-bento-label-col",
+                                span { "P2P 直连穿透" }
+                                small { "不同网络下自动建立加密直连，无需公网 IP" }
+                            }
+                            span {
+                                class: "p-badge",
+                                "data-act": "bento-p2p-status",
+                                if host.has_password {
+                                    "默认已开启"
+                                } else {
+                                    "设密码后自动开启"
                                 }
                             }
                         }

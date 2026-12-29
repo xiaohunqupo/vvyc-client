@@ -8,7 +8,6 @@ use crate::{
     compact::CompactWindow,
     ipc::MicrophoneStatus,
     loading::Phase as WaitPhase,
-    mappings::KeyMap,
     mouse::{AbsoluteClip, RelativeMouse},
     performance::Performance,
     shell::PlayerShell,
@@ -582,7 +581,7 @@ pub(super) struct State {
     pub(super) keys: RefCell<BTreeSet<u8>>,
     pub(super) shortcut_keys: RefCell<BTreeSet<u8>>,
     pub(super) hotkey_keys: RefCell<BTreeMap<u8, HotkeyAction>>,
-    pub(super) mapping: RefCell<KeyMap>,
+    pub(super) key_mapping: RefCell<piulink_client_app::key_mapping::KeyMappingTable>,
     pub(super) buttons: RefCell<BTreeSet<u8>>,
     pub(super) mouse: Cell<Option<(i32, i32)>>,
     pub(super) relative_mouse: RelativeMouse,
@@ -600,7 +599,9 @@ pub(super) struct State {
     pub(super) borderless_window: Cell<Option<BorderlessWindowState>>,
     pub(super) compact: Cell<Option<CompactWindow>>,
     pub(super) zoom_percent: Cell<u16>,
+    pub(super) remote_scale_percent: Cell<u16>,
     pub(super) controls: Arc<Controls>,
+    pub(super) host_name: Option<String>,
     pub(super) chrome: RefCell<Option<std::rc::Rc<dyn PlayerShell>>>,
     pub(super) show_toolbar: Cell<bool>,
     pub(super) show_guide: Cell<bool>,
@@ -668,12 +669,14 @@ pub(super) struct Controls {
     pub(super) microphone: Option<Mutex<MicrophoneStatus>>,
     pub(super) microphone_intent: AtomicI32,
     pub(super) file_transfer_intent: AtomicBool,
+    pub(super) unlock_screen_intent: AtomicBool,
     pub(super) codec_switch_intent: AtomicU8, // 0=none, 1=H.264, 2=HEVC, 3=AV1
     pub(super) can_switch_codec: bool,
     pub(super) active_codec: u8, // 0=H.264, 1=HEVC, 2=AV1
     pub(super) hevc_supported: bool,
     pub(super) av1_supported: bool,
     pub(super) auto_fit_intent: Mutex<Option<piulink_client_app::AutoFitTarget>>,
+    pub(super) remote_scale_intent: AtomicU16,
     pub(super) pending_drops: Mutex<VecDeque<DroppedFilesEvent>>,
     pub(super) drag_out_intent: AtomicBool,
     pub(super) virtual_file_drag: bool,
@@ -828,7 +831,7 @@ pub(super) fn cursor_ack_wait_decision(
 pub(super) fn new_state(
     config: &Config,
     input: mpsc::Sender<Input>,
-    mapping: KeyMap,
+    key_mapping: piulink_client_app::key_mapping::KeyMappingTable,
     has_bridge: bool,
 ) -> Box<State> {
     let initial_hud_mode = config.initial_hud_mode();
@@ -864,19 +867,7 @@ pub(super) fn new_state(
         config.gfe_version.as_deref(),
         config.app_version.as_deref(),
     );
-    let hevc_hw = piulink_windows_player::Decoder::supports_hardware(
-        piulink_windows_player::Codec::Hevc,
-        config.width,
-        config.height,
-        config.fps,
-    );
-    let active_codec = match super::config::resolve_video_codec(
-        &config.codec,
-        config.server_codec_modes,
-        config.hdr,
-        config.enable_yuv444,
-        hevc_hw,
-    ) {
+    let active_codec = match config.resolve_codec() {
         Ok(piulink_windows_player::Codec::Hevc) => crate::stream_panel::CODEC_HEVC,
         Ok(piulink_windows_player::Codec::Av1) => crate::stream_panel::CODEC_AV1,
         _ => crate::stream_panel::CODEC_H264,
@@ -926,12 +917,14 @@ pub(super) fn new_state(
         .then(Mutex::default),
         microphone_intent: AtomicI32::new(0),
         file_transfer_intent: AtomicBool::new(false),
+        unlock_screen_intent: AtomicBool::new(false),
         codec_switch_intent: AtomicU8::new(0),
         can_switch_codec: has_bridge,
         active_codec,
         hevc_supported,
         av1_supported,
         auto_fit_intent: Mutex::new(None),
+        remote_scale_intent: AtomicU16::new(0),
         pending_drops: Mutex::new(VecDeque::new()),
         drag_out_intent: AtomicBool::new(false),
         virtual_file_drag: !std::env::var_os("PIULINK_VIRTUAL_FILE_DRAG")
@@ -947,7 +940,7 @@ pub(super) fn new_state(
         keys: RefCell::new(BTreeSet::new()),
         shortcut_keys: RefCell::new(BTreeSet::new()),
         hotkey_keys: RefCell::new(BTreeMap::new()),
-        mapping: RefCell::new(mapping),
+        key_mapping: RefCell::new(key_mapping),
         buttons: RefCell::new(BTreeSet::new()),
         mouse: Cell::new(None),
         relative_mouse: RelativeMouse::default(),
@@ -969,7 +962,14 @@ pub(super) fn new_state(
         borderless_window: Cell::new(None),
         compact: Cell::new(None),
         zoom_percent: Cell::new(100),
+        remote_scale_percent: Cell::new(0),
         controls,
+        host_name: config
+            .host_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
         chrome: RefCell::new(None),
         show_toolbar: Cell::new(false),
         show_guide: Cell::new(false),
@@ -993,7 +993,7 @@ pub(super) fn new_state(
         last_chrome_layout: Cell::new(None),
         paint_buffer: RefCell::new(PaintBuffer::default()),
         full_color_range: config.color_range == "full",
-        enable_vsync: config.enable_vsync.unwrap_or(true),
+        enable_vsync: resolve_enable_vsync(config.enable_vsync),
         key_policy: Cell::new(SystemKeyPolicy::from_setting(&config.capture_system_keys)),
         prev_active_key_policy: Cell::new({
             let parsed = SystemKeyPolicy::from_setting(&config.capture_system_keys);
@@ -1017,16 +1017,27 @@ pub(super) fn new_state(
     })
 }
 
+pub(super) fn resolve_enable_vsync(configured: Option<bool>) -> bool {
+    configured.unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        detect_macos_host, load_bool_setting_at, save_bool_setting_at,
+        detect_macos_host, load_bool_setting_at, resolve_enable_vsync, save_bool_setting_at,
         save_default_hud_mode_to_path, save_display_mode_preference_to_path,
         save_profile_display_mode_to_path, save_profile_hud_mode_to_path, HOST_SCREEN_OFF_VALUE,
         LOCK_ON_DISCONNECT_VALUE,
     };
     use piulink_client_app::HudMode;
     use windows_sys::Win32::System::Registry::{RegDeleteKeyW, HKEY_CURRENT_USER};
+
+    #[test]
+    fn enable_vsync_defaults_to_false_for_low_latency_streaming() {
+        assert!(!resolve_enable_vsync(None));
+        assert!(!resolve_enable_vsync(Some(false)));
+        assert!(resolve_enable_vsync(Some(true)));
+    }
 
     #[test]
     fn save_display_mode_preference_creates_missing_file_and_preserves_existing_keys() {

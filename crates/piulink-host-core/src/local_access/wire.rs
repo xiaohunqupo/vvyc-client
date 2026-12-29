@@ -178,6 +178,10 @@ pub struct WireState {
     /// Punch servers whose latest host poll succeeded recently.
     #[serde(default)]
     pub registered_rendezvous: Vec<String>,
+    #[serde(default)]
+    pub remote_code: String,
+    #[serde(default)]
+    pub temp_password: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -137,7 +137,9 @@ impl Host {
                     | "device-access-verify-password"
                     | "device-access-decide"
                     | "device-access-grant-trust"
-                    | "device-access-revoke-trust"),
+                    | "device-access-revoke-trust"
+                    | "rotate-temp-password"
+                    | "set-temp-password"),
                 ) => {
                     if let Some(request) = parts.next().filter(|id| valid_command_id(id)) {
                         let payload = command_payload(&line, command, request);
@@ -308,12 +310,27 @@ impl Host {
                 "enabled": true,
                 "hasPassword": self.authority.has_password(),
                 "hostFingerprint": self.authority.host_pin(),
+                "remoteCode": derive_remote_code(&self.identity.id),
+                "tempPassword": self.authority.temp_password().as_str(),
                 "trustedDevices": self.authority.trusted_devices(),
             }));
         }
         let mut access = self.access.lock().unwrap_or_else(|e| e.into_inner());
         match command {
             "device-access" if payload.is_empty() => (),
+            "rotate-temp-password" if payload.is_empty() => {
+                let _ = self.authority.rotate_temp_password();
+            }
+            "set-temp-password" => {
+                ensure!(payload.len() <= 512, "Invalid temp password payload");
+                #[derive(Deserialize)]
+                struct TempPwPayload {
+                    password: String,
+                }
+                let parsed: TempPwPayload = serde_json::from_str(payload)
+                    .map_err(|_| anyhow::anyhow!("Invalid temp password payload"))?;
+                let _ = self.authority.set_temp_password(&parsed.password)?;
+            }
             "device-access-reveal-password" if payload.is_empty() => {
                 let current = self.authority.current_password();
                 return Ok(json!({"currentPassword": current.as_deref()}));
@@ -399,6 +416,8 @@ impl Host {
             "enabled": true,
             "hasPassword": self.authority.has_password(),
             "hostFingerprint": self.authority.host_pin(),
+            "remoteCode": derive_remote_code(&self.identity.id),
+            "tempPassword": self.authority.temp_password().as_str(),
             "trustedDevices": self.authority.trusted_devices(),
         }))
     }
@@ -578,12 +597,14 @@ impl Host {
                 .context("Invalid session ID")
                 .and_then(|id| {
                     ensure!(self.sessions.disconnect(id), "Session is no longer active");
+                    self.remote_scale_percent.store(0, Ordering::Release);
                     Ok(())
                 }),
             ("release-session", Some(id), None) if valid_command_id(id) => Uuid::parse_str(id)
                 .context("Invalid session ID")
                 .and_then(|id| {
                     ensure!(self.sessions.release_retained(id), "retained_session_changed");
+                    self.remote_scale_percent.store(0, Ordering::Release);
                     Ok(())
                 }),
             _ => Err(anyhow::anyhow!("Invalid session command")),
@@ -697,6 +718,20 @@ impl Host {
             _ => bail!("Invalid paired device command"),
         }
     }
+}
+
+pub(super) fn derive_remote_code(host_id: &str) -> String {
+    let digest = Sha256::digest(
+        format!(
+            "piulink-remote-code-v1\n{}",
+            host_id.trim().to_ascii_lowercase()
+        )
+        .as_bytes(),
+    );
+    let mut buf = [0u8; 8];
+    buf.copy_from_slice(&digest[..8]);
+    let val = u64::from_be_bytes(buf);
+    format!("{:09}", 100_000_000u64 + (val % 900_000_000u64))
 }
 
 pub(super) fn active_invitation<'a>(

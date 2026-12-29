@@ -1,16 +1,22 @@
-use super::discovery::{extract_host_from_target, format_host_port, is_self_host_address};
+use super::discovery::{
+    extract_host_from_target, format_host_port, is_self_host_address, parse_serverinfo_xml,
+};
 use super::host_ipc::append_disk_log;
 use super::paths::{app_support_dir, file_inbox_dir};
 use super::MacRuntime;
 use crate::client_companion::{
-    self, active_p2p_host_pin, call_companion_session_display, companion_transfer_download,
-    companion_transfer_list, companion_transfer_roots, companion_transfer_upload,
-    fetch_applist_via_stream_pinned, fetch_companion_displays, query_companion_display_tabs,
-    request_companion_lease, switch_companion_display_and_build_tabs, sync_companion_clipboard,
+    self, active_p2p_companion_port, active_p2p_host_pin, call_companion_session_display,
+    companion_transfer_download, companion_transfer_list, companion_transfer_roots,
+    companion_transfer_upload, fetch_applist_via_stream_pinned, fetch_companion_displays,
+    query_companion_display_tabs, request_companion_lease,
+    switch_companion_display_and_build_tabs, sync_companion_clipboard,
     sync_companion_display_tabs_with_session, CompanionDisplayItem, LiveStreamIpc,
     LiveStreamIpcSender,
 };
-use crate::state::{extract_invite_host_pin_and_id, DeviceEntry, LiveTelemetry, StreamSettingsState};
+use crate::state::{
+    extract_invite_host_pin_and_id, format_spec, resolve_effective_rules,
+    DeviceEntry, KeyMapPreset, LiveTelemetry, StreamSettingsState,
+};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -29,6 +35,63 @@ static NEXT_EXTERNAL_DISPLAY_SWITCH_REQ_ID: AtomicU64 = AtomicU64::new((1u64 << 
 
 fn next_external_display_switch_req_id() -> u64 {
     NEXT_EXTERNAL_DISPLAY_SWITCH_REQ_ID.fetch_add(1, Ordering::AcqRel)
+}
+
+fn parse_target_host_and_http_port(target: &str) -> (String, u16) {
+    let trimmed = target.trim();
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some((host, after)) = rest.split_once(']') {
+            let port = after
+                .strip_prefix(':')
+                .and_then(|p| p.parse::<u16>().ok())
+                .filter(|&p| p > 0)
+                .unwrap_or(58989);
+            return (host.to_owned(), port);
+        }
+    }
+    if let Some((host, port_str)) = trimmed.rsplit_once(':') {
+        if !host.contains(':') {
+            if let Ok(port) = port_str.parse::<u16>() {
+                if port > 0 {
+                    return (host.to_owned(), port);
+                }
+            }
+        }
+    }
+    (extract_host_from_target(trimmed).to_owned(), 58989)
+}
+
+fn resolve_companion_port_for_target(target: &str) -> u16 {
+    if let Some(port) = active_p2p_companion_port(target) {
+        if port > 0 {
+            return port;
+        }
+    }
+    let (host, http_port) = parse_target_host_and_http_port(target);
+    let authority = format_host_port(&host, http_port);
+    let Some(addr) = authority.to_socket_addrs().ok().and_then(|mut it| it.next()) else {
+        return 58011;
+    };
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(800)) else {
+        return 58011;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    let req = format!("GET /serverinfo HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n");
+    if stream.write_all(req.as_bytes()).is_err() {
+        return 58011;
+    }
+    let mut buf = Vec::with_capacity(4096);
+    let _ = stream.take(16384).read_to_end(&mut buf);
+    let text = String::from_utf8_lossy(&buf);
+    if !text.starts_with("HTTP/") {
+        return 58011;
+    }
+    let body = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or(&text);
+    parse_serverinfo_xml(body)
+        .and_then(|info| info.companion_port)
+        .filter(|&port| port > 0)
+        .unwrap_or(58011)
 }
 
 pub struct AccessAuthOutcome {
@@ -196,32 +259,46 @@ impl MacRuntime {
         Ok(String::from_utf8_lossy(&buf).to_string())
     }
 
-    pub fn check_updates(&self, installed: &str) -> Result<String, String> {
-        let (ver, _name) = self.check_updates_json(installed)?;
-        if ver != installed {
-            return Ok(format!("发现新版本 {ver}（当前 {installed}）。"));
-        }
-        Ok(format!("当前已是最新版本（{installed}）。"))
-    }
-
-    pub fn check_updates_json(&self, installed: &str) -> Result<(String, String), String> {
+    pub fn check_updates_release(
+        &self,
+        installed: &str,
+    ) -> Result<Option<crate::state::UpdateReleaseInfo>, String> {
         let Some(ref bin) = self.paths.direct_bin else {
             return Err("未找到更新组件 piulink-direct。".into());
         };
-        let channel = if cfg!(target_arch = "aarch64") { "mac-arm64" } else { "mac-x64" };
+        let channel = if cfg!(target_arch = "aarch64") {
+            "mac-arm64"
+        } else {
+            "mac-x64"
+        };
         let out = Command::new(bin)
             .args(["update", "check", channel, installed])
             .output()
             .map_err(|e| format!("执行更新检查失败：{e}"))?;
         let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
         if !out.status.success() {
-            return Err(format!("检查更新返回退出码 {}", out.status));
+            let detail = stderr.trim();
+            if detail.is_empty() {
+                return Err(format!("检查更新失败（退出码 {}）。", out.status));
+            }
+            return Err(format!("检查更新失败：{detail}"));
         }
-        let val: Value = serde_json::from_str(stdout.trim())
-            .map_err(|e| format!("解析更新响应失败：{e}"))?;
-        let ver = val.get("version").and_then(Value::as_str).unwrap_or(installed).to_owned();
-        let name = val.get("name").and_then(Value::as_str).unwrap_or("").to_owned();
-        Ok((ver, name))
+        crate::state::parse_direct_update_check_json(&stdout, installed)
+    }
+
+    pub fn check_updates(&self, installed: &str) -> Result<String, String> {
+        if let Some(rel) = self.check_updates_release(installed)? {
+            return Ok(format!("发现新版本 v{}（当前 v{}）。", rel.version, installed));
+        }
+        Ok(format!("当前已是最新版本（v{installed}）。"))
+    }
+
+    pub fn check_updates_json(&self, installed: &str) -> Result<(String, String), String> {
+        match self.check_updates_release(installed)? {
+            Some(rel) => Ok((rel.version, rel.name)),
+            None => Ok((installed.to_owned(), String::new())),
+        }
     }
 
     pub fn prepare_update(&self, installed: &str, version: &str, sha256: &str) -> Result<String, String> {
@@ -245,7 +322,22 @@ impl MacRuntime {
             .output()
             .map_err(|e| format!("下载更新失败：{e}"))?;
         if !out.status.success() {
-            return Err("准备安装包失败。".into());
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let detail = stderr.trim();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let fallback = stdout.trim();
+            let hint = if !detail.is_empty() {
+                detail
+            } else if !fallback.is_empty() {
+                fallback
+            } else {
+                ""
+            };
+            return Err(if hint.is_empty() {
+                format!("准备安装包失败（退出码 {}）。", out.status)
+            } else {
+                format!("准备安装包失败：{hint}")
+            });
         }
         let val: Value = serde_json::from_slice(&out.stdout)
             .map_err(|e| format!("解析下载结果失败：{e}"))?;
@@ -303,7 +395,7 @@ impl MacRuntime {
             cmd.arg("--host-pin")
                 .arg(pin)
                 .env("PIULINK_HOST_PIN", pin);
-        } else if !device.paired || request_approval || password.is_some() {
+        } else if password.is_none() && (!device.paired || request_approval) {
             cmd.env("PIULINK_TRUST_FIRST_USE", "1");
         }
         if let Some(ref id) = host_id {
@@ -541,6 +633,7 @@ impl MacRuntime {
         let (known_pin, host_id) = resolve_device_pin_context(device, Some(&target));
 
         let host_only = extract_host_from_target(&target).to_owned();
+        let companion_port = resolve_companion_port_for_target(&target);
         let (req_w, req_h) = stream
             .resolution
             .split_once('x')
@@ -551,7 +644,7 @@ impl MacRuntime {
         let req_disp = (!stream.display_id.is_empty()).then_some(stream.display_id.as_str());
         let lease = request_companion_lease(
             &host_only,
-            58011,
+            companion_port,
             req_disp,
             req_w,
             req_h,
@@ -635,7 +728,7 @@ impl MacRuntime {
                         thread::spawn(move || {
                             let result = switch_companion_display_and_build_tabs(
                                 &host_sw,
-                                58011,
+                                companion_port,
                                 session_id.as_deref(),
                                 disp_idx,
                                 &disp_id,
@@ -683,6 +776,13 @@ impl MacRuntime {
 
         let is_fixed_bitrate =
             stream.bitrate_mode == "fixed" || stream.bitrate_mode == "manual";
+        let cross_non_macos = !crate::state::is_likely_macos_host_with_os(None, &device.host_name, &device.name);
+        let effective_key_rules = resolve_effective_rules(
+            KeyMapPreset::parse(&stream.key_map_preset),
+            cross_non_macos,
+            &stream.key_mappings,
+        );
+        let key_map_spec = format_spec(&effective_key_rules);
 
         let mut args: Vec<String> = vec![
             "stream".into(),
@@ -719,6 +819,10 @@ impl MacRuntime {
             if stream.hdr { "--hdr" } else { "--no-hdr" }.into(),
             if stream.desktop_mouse { "--absolute-mouse" } else { "--no-absolute-mouse" }.into(),
         ];
+        if !key_map_spec.is_empty() {
+            args.push("--key-map".into());
+            args.push(key_map_spec.clone());
+        }
         if let Some(ref pin) = known_pin {
             args.push("--host-pin".into());
             args.push(pin.clone());
@@ -771,6 +875,9 @@ impl MacRuntime {
             );
         if let Some(ref sock) = ipc_path {
             cmd.env("PIULINK_STREAM_IPC", sock);
+        }
+        if !key_map_spec.is_empty() {
+            cmd.env("PIULINK_KEY_MAP", &key_map_spec);
         }
         if let Some(ref l) = lease {
             cmd.env("PIULINK_DISPLAY_LEASE", l);
@@ -854,7 +961,7 @@ impl MacRuntime {
                     .clone();
                 if let Ok(tabs) = query_companion_display_tabs(
                     &host_init,
-                    58011,
+                    companion_port,
                     sid.as_deref(),
                     initial_pref.as_deref(),
                 ) {
@@ -872,8 +979,16 @@ impl MacRuntime {
             let cancel = Arc::new(AtomicBool::new(false));
             self.clipboard_cancel = Arc::clone(&cancel);
             let clip_host = host_only;
+            let clip_session_id = lease.clone();
+            let privacy_filter = stream.clipboard_privacy_filter;
             thread::spawn(move || {
-                sync_companion_clipboard(&clip_host, 58011, cancel);
+                sync_companion_clipboard(
+                    &clip_host,
+                    companion_port,
+                    clip_session_id.as_deref(),
+                    privacy_filter,
+                    cancel,
+                );
             });
         }
         Ok(())

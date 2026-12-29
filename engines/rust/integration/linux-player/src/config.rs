@@ -88,6 +88,8 @@ pub struct PlayerConfig {
     pub packet_size: Option<i32>,
     #[serde(default)]
     pub streaming_remotely: i32,
+    #[serde(default)]
+    pub key_map: Option<String>,
 }
 
 fn default_width() -> u32 {
@@ -163,6 +165,7 @@ impl Default for PlayerConfig {
             ipc_socket: None,
             packet_size: None,
             streaming_remotely: 2, // auto-detect LAN/WAN
+            key_map: None,
         }
     }
 }
@@ -190,6 +193,14 @@ pub fn decode_hex_key(hex: &str) -> Result<[u8; 16], String> {
             .map_err(|_| format!("invalid hex byte '{s}' at index {idx}"))?;
     }
     Ok(out)
+}
+
+fn normalize_codec_name(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| !matches!(c, '.' | '-' | '_' | ' ' | '\t'))
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
 }
 
 impl PlayerConfig {
@@ -261,6 +272,22 @@ impl PlayerConfig {
                 }
             }
         }
+        if let Some(ref mut spec) = self.key_map {
+            let trimmed = spec.trim().to_string();
+            if trimmed.is_empty() {
+                self.key_map = None;
+            } else {
+                *spec = trimmed;
+            }
+        }
+        if self.key_map.is_none() {
+            if let Ok(env_spec) = std::env::var("PIULINK_KEY_MAP") {
+                let trimmed = env_spec.trim();
+                if !trimmed.is_empty() {
+                    self.key_map = Some(trimmed.to_string());
+                }
+            }
+        }
         if self.color_range.trim().is_empty() || self.color_range.trim().eq_ignore_ascii_case("auto") {
             if let Ok(env_range) = std::env::var("PIULINK_COLOR_RANGE") {
                 let normalized = env_range.trim().to_ascii_lowercase();
@@ -322,10 +349,10 @@ impl PlayerConfig {
     }
 
     pub fn supported_video_formats(&self) -> u32 {
-        let codec = self.codec.trim().to_ascii_lowercase();
+        let codec = normalize_codec_name(&self.codec);
         let mut mask = match codec.as_str() {
-            "h264" | "h.264" | "avc" => VIDEO_FORMAT_H264,
-            "hevc" | "h265" | "h.265" => {
+            "h264" | "avc" => VIDEO_FORMAT_H264,
+            "hevc" | "h265" => {
                 let mut m = VIDEO_FORMAT_H265;
                 if self.hdr {
                     m |= VIDEO_FORMAT_H265_MAIN10;
@@ -580,6 +607,14 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliAction, String> {
                         .map_err(|_| "--packet-size must be an integer")?,
                 );
             }
+            "--key-map" => {
+                i += 1;
+                cfg.key_map = Some(
+                    args.get(i)
+                        .ok_or("--key-map requires a mapping spec")?
+                        .to_string(),
+                );
+            }
             other => return Err(format!("unknown argument: {other}")),
         }
         i += 1;
@@ -600,6 +635,9 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliAction, String> {
         }
         if let Some(sock) = cfg.ipc_socket {
             stdin_cfg.ipc_socket = Some(sock);
+        }
+        if let Some(key_map) = cfg.key_map {
+            stdin_cfg.key_map = Some(key_map);
         }
         if has_endpoint_override {
             stdin_cfg.endpoint = cfg.endpoint;
@@ -744,5 +782,61 @@ mod tests {
         assert!(!defaults.privacy_screen);
         assert!(!defaults.lock_on_disconnect);
         assert!(defaults.capture_system_keys);
+    }
+
+    #[test]
+    fn parses_key_map_from_cli_and_json() {
+        let args: Vec<String> = [
+            "--endpoint",
+            "127.0.0.1:47989",
+            "--key-map",
+            "162=91,91=162",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+
+        let CliAction::Run(cfg) = parse_cli_args(&args).expect("parse") else {
+            panic!("expected Run");
+        };
+        assert_eq!(cfg.key_map.as_deref(), Some("162=91,91=162"));
+
+        let raw = br#"{
+            "endpoint": "192.168.1.30:47989",
+            "keyMap": "20=162,65=66,66=65"
+        }"#;
+        let json_cfg = PlayerConfig::from_json_slice(raw).expect("json");
+        assert_eq!(json_cfg.key_map.as_deref(), Some("20=162,65=66,66=65"));
+    }
+
+    #[test]
+    fn codec_normalization_handles_ui_dotted_and_spaced_variants() {
+        for raw in ["H.264", "h.264", "h264", "H-264", "H 264", "h_264", "AVC", " avc "] {
+            let mut cfg = PlayerConfig::default();
+            cfg.codec = raw.into();
+            assert_eq!(
+                cfg.supported_video_formats(),
+                VIDEO_FORMAT_H264,
+                "expected strict H.264 mask for codec '{raw}'"
+            );
+        }
+        for raw in ["H.265", "h.265", "h265", "H-265", "H 265", "h_265", "HEVC", " hevc "] {
+            let mut cfg = PlayerConfig::default();
+            cfg.codec = raw.into();
+            assert_eq!(
+                cfg.supported_video_formats(),
+                VIDEO_FORMAT_H265,
+                "expected HEVC mask for codec '{raw}'"
+            );
+        }
+        for raw in ["AV1", "av1", "av-1", "av_1", "av 1"] {
+            let mut cfg = PlayerConfig::default();
+            cfg.codec = raw.into();
+            assert_eq!(
+                cfg.supported_video_formats(),
+                VIDEO_FORMAT_AV1_MAIN8,
+                "expected AV1 mask for codec '{raw}'"
+            );
+        }
     }
 }

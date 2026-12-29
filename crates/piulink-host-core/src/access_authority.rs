@@ -23,9 +23,47 @@ use zeroize::Zeroizing;
 
 pub const MAX_AUTHORIZED_DEVICES: usize = 128;
 pub const PBKDF2_ITERATIONS: u32 = 100_000;
+const TEMP_PASSWORD_ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+const TEMP_PASSWORD_LEN: usize = 6;
 const PASSWORD_RATE_LIMIT_MAX_FAILURES: usize = 12;
 const PASSWORD_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
 const PASSWORD_RATE_LIMIT_MAX_PEERS: usize = 1024;
+
+/// Deterministically derives a 9-digit remote control code (`100000000..=999999999`)
+/// from a host UUID.
+pub fn derive_remote_code(host_id: Uuid) -> String {
+    let digest = Sha256::digest(
+        format!(
+            "piulink-remote-code-v1\n{}",
+            host_id.to_string().to_ascii_lowercase()
+        )
+        .as_bytes(),
+    );
+    let val = u64::from_be_bytes([
+        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+    ]);
+    format!("{:09}", 100_000_000u64 + (val % 900_000_000u64))
+}
+
+/// Formats a 9-digit remote control code as `"123 456 789"`.
+pub fn format_remote_code(code: &str) -> String {
+    let digits: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() == 9 {
+        format!("{} {} {}", &digits[0..3], &digits[3..6], &digits[6..9])
+    } else {
+        code.trim().to_string()
+    }
+}
+
+fn generate_temp_password() -> Zeroizing<String> {
+    let mut rng = rand::thread_rng();
+    let mut out = String::with_capacity(TEMP_PASSWORD_LEN);
+    for _ in 0..TEMP_PASSWORD_LEN {
+        let idx = rand::Rng::gen_range(&mut rng, 0..TEMP_PASSWORD_ALPHABET.len());
+        out.push(TEMP_PASSWORD_ALPHABET[idx] as char);
+    }
+    Zeroizing::new(out)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PasswordVerifyError {
@@ -185,6 +223,8 @@ struct PersistedAuthorityState {
     password_salt: Option<String>,
     password_hash: Option<String>,
     #[serde(default)]
+    temp_password: Option<String>,
+    #[serde(default)]
     invite_enabled: bool,
     #[serde(default)]
     invite_link: Option<String>,
@@ -202,6 +242,7 @@ pub struct DeviceAccessAuthority {
     path: PathBuf,
     state: PersistedAuthorityState,
     session_password: Option<Zeroizing<String>>,
+    temp_password: Zeroizing<String>,
     failed_attempts: Mutex<HashMap<String, VecDeque<Instant>>>,
     pending_approval: Option<ApprovalRequest>,
     pending_approval_fingerprint: Option<String>,
@@ -276,10 +317,27 @@ impl DeviceAccessAuthority {
             atomic_write(&path, &serde_json::to_vec_pretty(&fresh)?)?;
             fresh
         };
+        let mut state = state;
+        let mut need_persist_temp = false;
+        let temp_password = match state
+            .temp_password
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(existing) => Zeroizing::new(existing.to_string()),
+            None => {
+                let generated = generate_temp_password();
+                state.temp_password = Some((*generated).clone());
+                need_persist_temp = true;
+                generated
+            }
+        };
         let mut authority = Self {
             path,
             state,
             session_password: None,
+            temp_password,
             failed_attempts: Mutex::new(HashMap::new()),
             pending_approval: None,
             pending_approval_fingerprint: None,
@@ -287,6 +345,9 @@ impl DeviceAccessAuthority {
             revocation_epoch: Arc::new(AtomicU64::new(0)),
             password_epoch: Arc::new(AtomicU64::new(0)),
         };
+        if need_persist_temp {
+            let _ = authority.persist();
+        }
         let _ = authority.sync_runtime_host_identity();
         Ok(authority)
     }
@@ -350,6 +411,7 @@ impl DeviceAccessAuthority {
             host_fingerprint: fp,
             password_salt: None,
             password_hash: None,
+            temp_password: Some((*generate_temp_password()).clone()),
             invite_enabled: false,
             invite_link: None,
             owner_token: None,
@@ -378,6 +440,39 @@ impl DeviceAccessAuthority {
         self.state.host_id
     }
 
+    pub fn remote_code(&self) -> String {
+        derive_remote_code(self.state.host_id)
+    }
+
+    pub fn temp_password(&self) -> String {
+        (*self.temp_password).clone()
+    }
+
+    pub fn rotate_temp_password(&mut self) -> String {
+        let mut next = generate_temp_password();
+        if next.as_str() == self.temp_password.as_str() {
+            next = generate_temp_password();
+        }
+        self.temp_password = next;
+        self.state.temp_password = Some((*self.temp_password).clone());
+        let _ = self.persist();
+        (*self.temp_password).clone()
+    }
+
+    pub fn set_temp_password(&mut self, custom: &str) -> Result<String> {
+        let trimmed = custom.trim();
+        if trimmed.len() < 4 || trimmed.len() > 32 {
+            bail!("临时密码长度需在 4 到 32 个字符之间。");
+        }
+        if trimmed.chars().any(|c| c.is_control()) {
+            bail!("临时密码不能包含控制字符。");
+        }
+        self.temp_password = Zeroizing::new(trimmed.to_string());
+        self.state.temp_password = Some(trimmed.to_string());
+        self.persist()?;
+        Ok(trimmed.to_string())
+    }
+
     pub fn host_fingerprint(&self) -> &str {
         &self.state.host_fingerprint
     }
@@ -398,11 +493,23 @@ impl DeviceAccessAuthority {
         self.state.password_hash.is_some()
     }
 
+    pub fn has_any_password(&self) -> bool {
+        self.has_password() || !self.temp_password.is_empty()
+    }
+
     /// Reload persisted authority state from disk so `DisplayCompanionServer`,
     /// `LocalAccessServer`, and CLI processes always share the latest password and devices.
     pub fn reload_from_disk(&mut self) {
         if let Ok(raw) = fs::read_to_string(&self.path) {
             if let Ok(parsed) = serde_json::from_str::<PersistedAuthorityState>(&raw) {
+                if let Some(tp) = parsed
+                    .temp_password
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.temp_password = Zeroizing::new(tp.to_string());
+                }
                 self.state = parsed;
             }
         }
@@ -414,10 +521,12 @@ impl DeviceAccessAuthority {
         peer_key: &str,
         candidate: &str,
     ) -> std::result::Result<(), PasswordVerifyError> {
-        let (Some(salt), Some(expected)) = (&self.state.password_salt, &self.state.password_hash)
-        else {
+        let has_permanent =
+            self.state.password_salt.is_some() && self.state.password_hash.is_some();
+        let has_temp = !self.temp_password.is_empty();
+        if !has_permanent && !has_temp {
             return Err(PasswordVerifyError::NotConfigured);
-        };
+        }
         let key = {
             let trimmed = peer_key.trim();
             if trimmed.is_empty() {
@@ -460,11 +569,24 @@ impl DeviceAccessAuthority {
             attempts.push_back(now);
         }
 
-        let candidate_buf = Zeroizing::new(candidate.to_string());
-        let actual = hash_password(salt, &candidate_buf);
-        let matched: bool = actual.as_bytes().ct_eq(expected.as_bytes()).into();
+        let perm_matched: bool = match (&self.state.password_salt, &self.state.password_hash) {
+            (Some(salt), Some(expected)) => {
+                let candidate_buf = Zeroizing::new(candidate.to_string());
+                let actual = hash_password(salt, &candidate_buf);
+                actual.as_bytes().ct_eq(expected.as_bytes()).into()
+            }
+            _ => false,
+        };
 
-        if matched {
+        let temp_matched: bool = if has_temp {
+            let normalized = Zeroizing::new(candidate.trim().to_ascii_lowercase());
+            let expected = Zeroizing::new(self.temp_password.trim().to_ascii_lowercase());
+            normalized.as_bytes().ct_eq(expected.as_bytes()).into()
+        } else {
+            false
+        };
+
+        if perm_matched || temp_matched {
             let mut map = self
                 .failed_attempts
                 .lock()
@@ -479,6 +601,45 @@ impl DeviceAccessAuthority {
     pub fn verify_password_checked(&self, candidate: &str) -> std::result::Result<(), String> {
         self.verify_password_for_peer("local", candidate)
             .map_err(|e| e.to_string())
+    }
+
+    /// Verifies `candidate` strictly against the persisted permanent password (never accepts the
+    /// in-memory temporary password), used when modifying or clearing the permanent password.
+    fn verify_permanent_password_checked(&self, candidate: &str) -> std::result::Result<(), String> {
+        let (Some(salt), Some(expected)) = (&self.state.password_salt, &self.state.password_hash)
+        else {
+            return Err(PasswordVerifyError::NotConfigured.to_string());
+        };
+        let key = "local".to_string();
+        let now = Instant::now();
+        {
+            let mut map = self
+                .failed_attempts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(attempts) = map.get_mut(&key) {
+                prune_expired_attempts(attempts, now);
+                if attempts.len() >= PASSWORD_RATE_LIMIT_MAX_FAILURES {
+                    return Err(PasswordVerifyError::RateLimited.to_string());
+                }
+            }
+            let attempts = map.entry(key.clone()).or_default();
+            prune_expired_attempts(attempts, now);
+            attempts.push_back(now);
+        }
+        let candidate_buf = Zeroizing::new(candidate.to_string());
+        let actual = hash_password(salt, &candidate_buf);
+        let matched: bool = actual.as_bytes().ct_eq(expected.as_bytes()).into();
+        if matched {
+            let mut map = self
+                .failed_attempts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            map.remove(&key);
+            Ok(())
+        } else {
+            Err(PasswordVerifyError::PasswordRejected.to_string())
+        }
     }
 
     pub fn verify_password(&self, candidate: &str) -> bool {
@@ -506,7 +667,7 @@ impl DeviceAccessAuthority {
         }
         if self.has_password() {
             if let Some(current) = current_password.filter(|p| !p.is_empty()) {
-                if let Err(msg) = self.verify_password_checked(current) {
+                if let Err(msg) = self.verify_permanent_password_checked(current) {
                     bail!("{msg}");
                 }
             } else {
@@ -560,7 +721,7 @@ impl DeviceAccessAuthority {
             let Some(current) = current_password.filter(|p| !p.is_empty()) else {
                 bail!("Current password is required.");
             };
-            if let Err(msg) = self.verify_password_checked(current) {
+            if let Err(msg) = self.verify_permanent_password_checked(current) {
                 bail!("{msg}");
             }
         }
@@ -664,6 +825,14 @@ impl DeviceAccessAuthority {
 
     pub fn rotate_invite(&mut self) -> Result<String> {
         let _ = self.sync_runtime_host_identity();
+        let prev_revoke = if self.state.invite_enabled {
+            self.state
+                .owner_token
+                .clone()
+                .map(|old_owner| (old_owner, self.state.host_id, self.rendezvous_servers()))
+        } else {
+            None
+        };
         let mut owner_bytes = Zeroizing::new([0u8; 32]);
         rand::thread_rng().fill_bytes(&mut *owner_bytes);
         let owner_hex = hex_lower(&*owner_bytes);
@@ -681,14 +850,43 @@ impl DeviceAccessAuthority {
         self.state.invite_link = Some(link.clone());
         self.state.invitation_presentations = self.state.invitation_presentations.saturating_add(1);
         self.persist()?;
+        #[cfg(not(test))]
+        if let Some((old_owner, old_host_id, servers)) = prev_revoke {
+            crate::direct_invite::spawn_revoke_presence_on_servers(
+                servers,
+                old_owner,
+                old_host_id,
+            );
+        }
+        #[cfg(test)]
+        let _ = prev_revoke;
         Ok(link)
     }
 
     pub fn disable_invite(&mut self) -> Result<()> {
+        let prev_revoke = if self.state.invite_enabled {
+            self.state
+                .owner_token
+                .clone()
+                .map(|old_owner| (old_owner, self.state.host_id, self.rendezvous_servers()))
+        } else {
+            None
+        };
         self.state.invite_enabled = false;
         self.state.invite_link = None;
         self.state.owner_token = None;
-        self.persist()
+        self.persist()?;
+        #[cfg(not(test))]
+        if let Some((old_owner, old_host_id, servers)) = prev_revoke {
+            crate::direct_invite::spawn_revoke_presence_on_servers(
+                servers,
+                old_owner,
+                old_host_id,
+            );
+        }
+        #[cfg(test)]
+        let _ = prev_revoke;
+        Ok(())
     }
 
     pub fn pending_approval(&self) -> Option<ApprovalRequest> {
@@ -1641,6 +1839,153 @@ mod tests {
         assert!(!is_trusted(&auth, &fp_a));
         let reloaded2 = DeviceAccessAuthority::open(path.clone()).unwrap();
         assert!(!is_trusted(&reloaded2, &fp_a));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn derive_remote_code_is_deterministic_and_formatted() {
+        let id = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
+        let code1 = derive_remote_code(id);
+        let code2 = derive_remote_code(id);
+        assert_eq!(code1, code2);
+        assert_eq!(code1.len(), 9);
+        assert!(code1.bytes().all(|b| b.is_ascii_digit()));
+        let numeric: u64 = code1.parse().unwrap();
+        assert!((100_000_000..=999_999_999).contains(&numeric));
+
+        let formatted = format_remote_code(&code1);
+        assert_eq!(formatted.len(), 11);
+        assert_eq!(
+            formatted,
+            format!("{} {} {}", &code1[0..3], &code1[3..6], &code1[6..9])
+        );
+        assert_eq!(format_remote_code("123456789"), "123 456 789");
+
+        let other_id = Uuid::parse_str("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").unwrap();
+        assert_ne!(derive_remote_code(other_id), code1);
+    }
+
+    #[test]
+    fn temp_password_verification_is_case_insensitive_and_rotation_invalidates_old() {
+        let path = temp_path("temp-pwd");
+        let dir = path.parent().unwrap();
+        let mut auth = DeviceAccessAuthority::open(path.clone()).unwrap();
+
+        assert!(!auth.has_password());
+        assert!(auth.has_any_password());
+
+        let old_temp = auth.temp_password();
+        assert_eq!(old_temp.len(), TEMP_PASSWORD_LEN);
+        assert!(old_temp
+            .bytes()
+            .all(|b| TEMP_PASSWORD_ALPHABET.contains(&b)));
+
+        // Exact, uppercase, and whitespace-padded variants all match.
+        assert_eq!(
+            auth.verify_password_for_peer("peer-temp", &old_temp),
+            Ok(())
+        );
+        assert_eq!(
+            auth.verify_password_for_peer("peer-temp", &old_temp.to_ascii_uppercase()),
+            Ok(())
+        );
+        assert_eq!(
+            auth.verify_password_for_peer("peer-temp", &format!("  {}  ", old_temp.to_ascii_uppercase())),
+            Ok(())
+        );
+        assert_eq!(
+            auth.verify_password_for_peer("peer-temp", "wrong1"),
+            Err(PasswordVerifyError::PasswordRejected)
+        );
+
+        // Rotate until different (probabilistically 1st try, loop guards 1-in-31^6 collision).
+        let mut new_temp = auth.rotate_temp_password();
+        while new_temp == old_temp {
+            new_temp = auth.rotate_temp_password();
+        }
+        assert_eq!(auth.temp_password(), new_temp);
+        assert_eq!(
+            auth.verify_password_for_peer("peer-temp", &old_temp),
+            Err(PasswordVerifyError::PasswordRejected)
+        );
+        assert_eq!(
+            auth.verify_password_for_peer("peer-temp", &new_temp),
+            Ok(())
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn permanent_and_temp_passwords_share_same_rate_limiter() {
+        let path = temp_path("dual-pwd-rl");
+        let dir = path.parent().unwrap();
+        let mut auth = DeviceAccessAuthority::open(path.clone()).unwrap();
+        auth.set_password(None, "PermanentPass99").unwrap();
+        let temp = auth.temp_password();
+
+        assert!(auth.has_password());
+        assert!(auth.has_any_password());
+        assert_eq!(
+            auth.verify_password_for_peer("peer-dual", "PermanentPass99"),
+            Ok(())
+        );
+        assert_eq!(
+            auth.verify_password_for_peer("peer-dual", &temp.to_ascii_uppercase()),
+            Ok(())
+        );
+
+        // Exhaust rate limit with wrong attempts; both permanent and temp must then be rate-limited.
+        for _ in 0..PASSWORD_RATE_LIMIT_MAX_FAILURES {
+            assert_eq!(
+                auth.verify_password_for_peer("peer-dual", "WrongAttempt99"),
+                Err(PasswordVerifyError::PasswordRejected)
+            );
+        }
+        assert_eq!(
+            auth.verify_password_for_peer("peer-dual", "PermanentPass99"),
+            Err(PasswordVerifyError::RateLimited)
+        );
+        assert_eq!(
+            auth.verify_password_for_peer("peer-dual", &temp),
+            Err(PasswordVerifyError::RateLimited)
+        );
+        // Another peer is unaffected and can use either password.
+        assert_eq!(
+            auth.verify_password_for_peer("peer-other", &temp),
+            Ok(())
+        );
+        assert_eq!(
+            auth.verify_password_for_peer("peer-other", "PermanentPass99"),
+            Ok(())
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn temp_password_rotation_and_set_preserve_rate_limit_lockout() {
+        let path = temp_path("temp-pwd-rl-preserve");
+        let dir = path.parent().unwrap();
+        let mut auth = DeviceAccessAuthority::open(path.clone()).unwrap();
+
+        for _ in 0..PASSWORD_RATE_LIMIT_MAX_FAILURES {
+            assert_eq!(
+                auth.verify_password_for_peer("peer-locked", "wrong99"),
+                Err(PasswordVerifyError::PasswordRejected)
+            );
+        }
+        let rotated = auth.rotate_temp_password();
+        assert_eq!(
+            auth.verify_password_for_peer("peer-locked", &rotated),
+            Err(PasswordVerifyError::RateLimited)
+        );
+        let custom = auth.set_temp_password("abcd12").unwrap();
+        assert_eq!(
+            auth.verify_password_for_peer("peer-locked", &custom),
+            Err(PasswordVerifyError::RateLimited)
+        );
 
         let _ = fs::remove_dir_all(dir);
     }

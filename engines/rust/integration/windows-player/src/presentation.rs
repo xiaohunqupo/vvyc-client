@@ -34,7 +34,7 @@ pub(crate) fn frame_latency_timeout_ms_for_fps(fps: u16) -> u32 {
 }
 
 fn format_dxgi_present_result(hr: HRESULT, blit_duration: Duration) -> Result<PresentOutcome> {
-    if hr == DXGI_STATUS_OCCLUDED_HR {
+    if hr == DXGI_STATUS_OCCLUDED_HR || hr == DXGI_ERROR_WAS_STILL_DRAWING {
         Ok(PresentOutcome::Skipped)
     } else {
         hr.ok()?;
@@ -247,12 +247,53 @@ impl Drop for PresenterInner {
     }
 }
 
-fn swap_chain_flags(allow_tearing: bool) -> DXGI_SWAP_CHAIN_FLAG {
+pub(crate) fn swap_chain_flags(allow_tearing: bool) -> DXGI_SWAP_CHAIN_FLAG {
     let mut flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0;
     if allow_tearing {
         flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING.0;
     }
     DXGI_SWAP_CHAIN_FLAG(flags)
+}
+
+pub(crate) fn present_sync_and_flags(vsync: bool, allow_tearing: bool) -> (u32, DXGI_PRESENT) {
+    if vsync {
+        (1, DXGI_PRESENT(0))
+    } else if allow_tearing {
+        (0, DXGI_PRESENT_ALLOW_TEARING)
+    } else {
+        (0, DXGI_PRESENT(0))
+    }
+}
+
+const MIN_VSYNC_FRAME_LATENCY_WAIT_MS: u32 = 50;
+const MAX_VSYNC_FRAME_LATENCY_WAIT_MS: u32 = 100;
+
+/// Wait budget for `GetFrameLatencyWaitableObject()` before touching the shared
+/// D3D11 immediate context.
+/// - With VSync enabled, `present_*` runs on the dedicated present worker thread
+///   outside any D3D11 lock. Wait long enough to cover a full display VBlank
+///   (e.g. 59.94Hz = 16.683ms, 30Hz = 33.33ms, 24Hz = 41.7ms) even when the
+///   stream FPS exceeds the monitor refresh rate (e.g. 90fps/144fps on 59.94Hz).
+/// - With VSync disabled, poll non-blockingly (`0 ms`) so low-latency tearing
+///   presents never stall behind display scanout.
+pub(crate) fn frame_latency_wait_ms(vsync: bool, fps_timeout_ms: u32) -> u32 {
+    if vsync {
+        fps_timeout_ms
+            .saturating_add(2)
+            .clamp(MIN_VSYNC_FRAME_LATENCY_WAIT_MS, MAX_VSYNC_FRAME_LATENCY_WAIT_MS)
+    } else {
+        0
+    }
+}
+
+/// Decide whether to skip presenting after waiting on the swap-chain frame
+/// latency waitable object.
+/// With VSync enabled, only proceed when `WaitForSingleObjectEx` returned
+/// `WAIT_OBJECT_0`; on `WAIT_TIMEOUT` (or any wait failure) skip `Present(1, 0)`
+/// so we never block into a full flip queue while holding D3D11/DXGI internal
+/// device locks shared with the hardware video decoder.
+pub(crate) fn should_skip_present_after_latency_wait(vsync: bool, wait_status: u32) -> bool {
+    vsync && wait_status != windows_sys::Win32::Foundation::WAIT_OBJECT_0
 }
 
 impl D3dPresenter {
@@ -403,17 +444,17 @@ impl D3dPresenter {
             if !inner.frame_latency_waitable.is_invalid()
                 && !inner.frame_latency_waitable.0.is_null()
             {
-                let _ = windows_sys::Win32::System::Threading::WaitForSingleObjectEx(
+                let wait_ms = frame_latency_wait_ms(vsync, latency_timeout);
+                let wait_status = windows_sys::Win32::System::Threading::WaitForSingleObjectEx(
                     inner.frame_latency_waitable.0,
-                    latency_timeout,
+                    wait_ms,
                     0,
                 );
+                if should_skip_present_after_latency_wait(vsync, wait_status) {
+                    return Ok(PresentOutcome::Skipped);
+                }
             }
-            let present_flags = if !vsync && inner.allow_tearing {
-                DXGI_PRESENT_ALLOW_TEARING
-            } else {
-                DXGI_PRESENT(0)
-            };
+            let (sync_interval, present_flags) = present_sync_and_flags(vsync, inner.allow_tearing);
             let blit_started = Instant::now();
             {
                 let back_buffer: ID3D11Texture2D = inner.chain.GetBuffer(0)?;
@@ -422,7 +463,7 @@ impl D3dPresenter {
                     .blit_gpu(frame, target, draw_viewport, &back_buffer)?;
             }
             let blit_duration = blit_started.elapsed();
-            let present_hr = inner.chain.Present(u32::from(vsync), present_flags);
+            let present_hr = inner.chain.Present(sync_interval, present_flags);
             format_dxgi_present_result(present_hr, blit_duration)
         }
     }
@@ -526,17 +567,17 @@ impl D3dPresenter {
             if !inner.frame_latency_waitable.is_invalid()
                 && !inner.frame_latency_waitable.0.is_null()
             {
-                let _ = windows_sys::Win32::System::Threading::WaitForSingleObjectEx(
+                let wait_ms = frame_latency_wait_ms(vsync, latency_timeout);
+                let wait_status = windows_sys::Win32::System::Threading::WaitForSingleObjectEx(
                     inner.frame_latency_waitable.0,
-                    latency_timeout,
+                    wait_ms,
                     0,
                 );
+                if should_skip_present_after_latency_wait(vsync, wait_status) {
+                    return Ok(PresentOutcome::Skipped);
+                }
             }
-            let present_flags = if !vsync && inner.allow_tearing {
-                DXGI_PRESENT_ALLOW_TEARING
-            } else {
-                DXGI_PRESENT(0)
-            };
+            let (sync_interval, present_flags) = present_sync_and_flags(vsync, inner.allow_tearing);
             let blit_started = Instant::now();
             {
                 let back_buffer: ID3D11Texture2D = inner.chain.GetBuffer(0)?;
@@ -545,7 +586,7 @@ impl D3dPresenter {
                     .blit(data, source, target, draw_viewport, &back_buffer)?;
             }
             let blit_duration = blit_started.elapsed();
-            let present_hr = inner.chain.Present(u32::from(vsync), present_flags);
+            let present_hr = inner.chain.Present(sync_interval, present_flags);
             format_dxgi_present_result(present_hr, blit_duration)
         }
     }
@@ -1631,6 +1672,83 @@ mod tests {
             format_dxgi_present_result(HRESULT(0), Duration::from_millis(2)).unwrap(),
             PresentOutcome::Presented(Duration::from_millis(2))
         );
+    }
+
+    #[test]
+    fn format_dxgi_present_result_skips_occluded_and_was_still_drawing() {
+        assert_eq!(
+            format_dxgi_present_result(DXGI_STATUS_OCCLUDED_HR, Duration::from_millis(2)).unwrap(),
+            PresentOutcome::Skipped
+        );
+        assert_eq!(
+            format_dxgi_present_result(DXGI_ERROR_WAS_STILL_DRAWING, Duration::from_millis(2))
+                .unwrap(),
+            PresentOutcome::Skipped
+        );
+        assert_eq!(
+            format_dxgi_present_result(HRESULT(0), Duration::from_millis(3)).unwrap(),
+            PresentOutcome::Presented(Duration::from_millis(3))
+        );
+        assert!(format_dxgi_present_result(DXGI_ERROR_DEVICE_REMOVED, Duration::ZERO).is_err());
+    }
+
+    #[test]
+    fn swap_chain_tearing_and_waitable_flags_match_vsync_mode() {
+        let with_tearing = swap_chain_flags(true);
+        assert_ne!(
+            with_tearing.0 & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0,
+            0
+        );
+        assert_ne!(with_tearing.0 & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING.0, 0);
+
+        let without_tearing = swap_chain_flags(false);
+        assert_ne!(
+            without_tearing.0 & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0,
+            0
+        );
+        assert_eq!(without_tearing.0 & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING.0, 0);
+
+        assert_eq!(
+            present_sync_and_flags(false, true),
+            (0, DXGI_PRESENT_ALLOW_TEARING)
+        );
+        assert_eq!(present_sync_and_flags(false, false), (0, DXGI_PRESENT(0)));
+        assert_eq!(present_sync_and_flags(true, true), (1, DXGI_PRESENT(0)));
+        assert_eq!(present_sync_and_flags(true, false), (1, DXGI_PRESENT(0)));
+
+        // VSync off must never block on the frame-latency waitable handle.
+        assert_eq!(frame_latency_wait_ms(false, 16), 0);
+        // VSync on waits at least 50ms outside the D3D11 lock so 59.94Hz/30Hz/24Hz
+        // displays never spuriously time out even when stream FPS is 90/144/240.
+        assert_eq!(frame_latency_wait_ms(true, 16), 50);
+        assert_eq!(frame_latency_wait_ms(true, 4), 50);
+        assert_eq!(frame_latency_wait_ms(true, 60), 62);
+        assert_eq!(frame_latency_wait_ms(true, 120), 100);
+    }
+
+    #[test]
+    fn vsync_waitable_timeout_skips_present_and_90fps_on_60hz_budget_covers_vblank() {
+        use windows_sys::Win32::Foundation::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+
+        // 90fps stream on a 59.94Hz/60Hz monitor (16.683ms VBlank):
+        // wait budget must exceed a full VBlank period to avoid spurious timeouts.
+        let fps90_period_ms = frame_latency_timeout_ms_for_fps(90);
+        assert_eq!(fps90_period_ms, 11);
+        let vsync_wait_ms = frame_latency_wait_ms(true, fps90_period_ms);
+        assert!(
+            vsync_wait_ms >= 50,
+            "90fps VSync wait budget ({vsync_wait_ms}ms) must cover >=1 full 59.94Hz/30Hz/24Hz VBlank"
+        );
+        assert_eq!(frame_latency_wait_ms(false, fps90_period_ms), 0);
+
+        // With VSync enabled, only WAIT_OBJECT_0 allows calling Present(1, 0).
+        assert!(!should_skip_present_after_latency_wait(true, WAIT_OBJECT_0));
+        assert!(should_skip_present_after_latency_wait(true, WAIT_TIMEOUT));
+        assert!(should_skip_present_after_latency_wait(true, WAIT_FAILED));
+
+        // With VSync disabled, non-blocking tearing/immediate present never skips on timeout.
+        assert!(!should_skip_present_after_latency_wait(false, WAIT_OBJECT_0));
+        assert!(!should_skip_present_after_latency_wait(false, WAIT_TIMEOUT));
     }
 
     #[test]

@@ -39,11 +39,11 @@ mod state;
 mod wndproc;
 
 #[cfg(test)]
-use config::Config;
+use config::{parse_key_map_from_args, Config};
 #[cfg(test)]
 use input::physical_virtual_key;
 #[cfg(test)]
-use mappings::KeyMap;
+use piulink_client_app::key_mapping::KeyMappingTable;
 #[cfg(test)]
 use state::{new_state, Picture, PictureFormat, State};
 #[cfg(test)]
@@ -70,7 +70,7 @@ const FINISH_FOR_RECONNECT: usize = 2;
 const GUIDE_HIDE: usize = 3;
 const AUTO_FIT_DEBOUNCE: usize = 4;
 const AUTO_FIT_DEBOUNCE_MS: u32 = 300;
-const GUIDE_DURATION_MS: u32 = 6000;
+const GUIDE_DURATION_MS: u32 = 9000;
 const MOUSE_LEAVE: u32 = 0x02a3;
 
 #[link(name = "imm32")]
@@ -137,12 +137,21 @@ pub fn run() -> io::Result<()> {
             && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
     });
     let (sender, inbox) = mpsc::channel();
-    let state = create_state(
-        &config,
-        sender,
-        mappings::load().unwrap_or_default(),
-        name.is_some(),
-    );
+    let cli_key_map = config::parse_key_map_from_args(std::env::args().skip(1));
+    let env_key_map = std::env::var("PIULINK_KEY_MAP").ok();
+    let key_mapping = match config.resolve_key_map_spec(
+        cli_key_map.as_deref(),
+        env_key_map.as_deref(),
+    ) {
+        Some(spec) if spec.eq_ignore_ascii_case("none") => {
+            piulink_client_app::key_mapping::KeyMappingTable::new()
+        }
+        Some(spec) => piulink_client_app::key_mapping::KeyMappingTable::from_spec(&spec),
+        None => mappings::load_rules()
+            .map(|rules| piulink_client_app::key_mapping::KeyMappingTable::from_rules(&rules))
+            .unwrap_or_default(),
+    };
+    let state = create_state(&config, sender, key_mapping, name.is_some());
     let controls = state.controls.clone();
     let ceiling = controls.bitrate_ceiling as u32;
     let _ole_guard = drop_target::OleGuard::initialize();
@@ -178,10 +187,17 @@ pub fn run() -> io::Result<()> {
             return Err(io::Error::last_os_error());
         }
         let (width, height) = initial_size(config.width, config.height);
+        let window_title = config
+            .host_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(|name| format!("PiuLink · {name}"))
+            .unwrap_or_else(|| "PiuLink 串流".to_string());
         let window = CreateWindowExW(
             WS_EX_APPWINDOW,
             class_name.as_ptr(),
-            wide("PiuLink 串流").as_ptr(),
+            wide(&window_title).as_ptr(),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

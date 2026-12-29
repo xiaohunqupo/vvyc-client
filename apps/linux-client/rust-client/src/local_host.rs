@@ -23,6 +23,8 @@ pub struct LocalHostStatus {
     pub companion_fingerprint: Option<String>,
     pub raw_status: Option<serde_json::Value>,
     pub invite_status: Option<serde_json::Value>,
+    pub remote_code: Option<String>,
+    pub temp_password: Option<String>,
     pub access_password_configured: bool,
     pub pending_approvals: Vec<serde_json::Value>,
     pub peers: Vec<serde_json::Value>,
@@ -128,7 +130,10 @@ pub fn resolve_linux_host_binary() -> Option<PathBuf> {
 
 fn format_host_cli_args_redacted(args: &[&str]) -> String {
     let mut redacted: Vec<&str> = args.to_vec();
-    if redacted.len() >= 3 && redacted[0] == "access-password" && redacted[1] == "set" {
+    let is_secret_cmd = redacted.len() >= 3
+        && ((redacted[0] == "access-password" && matches!(redacted[1], "set" | "set-temp"))
+            || (redacted[0] == "password" && redacted[1] == "set-temp"));
+    if is_secret_cmd && redacted[2] != "--stdin" {
         redacted[2] = "<redacted>";
     }
     format!("{redacted:?}")
@@ -263,6 +268,15 @@ pub fn inspect_local_host() -> LocalHostStatus {
         Vec::new()
     };
 
+    let remote_code = raw_status
+        .as_ref()
+        .and_then(|v| v.get("remoteCode").and_then(|s| s.as_str()))
+        .map(str::to_string);
+    let temp_password = raw_status
+        .as_ref()
+        .and_then(|v| v.get("tempPassword").and_then(|s| s.as_str()))
+        .map(str::to_string);
+
     LocalHostStatus {
         host_binary_found,
         host_binary_path,
@@ -271,6 +285,8 @@ pub fn inspect_local_host() -> LocalHostStatus {
         companion_fingerprint,
         raw_status,
         invite_status,
+        remote_code,
+        temp_password,
         access_password_configured,
         pending_approvals,
         peers,
@@ -437,6 +453,19 @@ pub fn local_host_access_password(action: &str, password: Option<&str>) -> Resul
     }
 }
 
+pub fn rotate_local_host_temp_password() -> Result<serde_json::Value> {
+    run_host_cli(&["password", "rotate-temp"])
+}
+
+pub fn set_local_host_temp_password(password: &str) -> Result<serde_json::Value> {
+    let trimmed = password.trim();
+    if trimmed.is_empty() {
+        bail!("请输入新的临时密码（4-32 位）。");
+    }
+    // Pass secret via stdin pipe so it never appears in process argv (/proc/<pid>/cmdline).
+    run_host_cli_with_stdin(&["password", "set-temp", "--stdin"], trimmed)
+}
+
 pub fn local_host_approve_ssh(request_id: &str, fingerprint: &str) -> Result<serde_json::Value> {
     run_host_cli(&["ssh-approve", request_id, fingerprint])
 }
@@ -524,4 +553,29 @@ pub fn is_self_host_address(raw_target: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_host_cli_args_redacted;
+
+    #[test]
+    fn format_host_cli_args_redacts_password_arguments() {
+        assert_eq!(
+            format_host_cli_args_redacted(&["access-password", "set", "SuperSecret123"]),
+            "[\"access-password\", \"set\", \"<redacted>\"]"
+        );
+        assert_eq!(
+            format_host_cli_args_redacted(&["password", "set-temp", "TempPass99"]),
+            "[\"password\", \"set-temp\", \"<redacted>\"]"
+        );
+        assert_eq!(
+            format_host_cli_args_redacted(&["access-password", "set-temp", "TempPass99"]),
+            "[\"access-password\", \"set-temp\", \"<redacted>\"]"
+        );
+        assert_eq!(
+            format_host_cli_args_redacted(&["password", "set-temp", "--stdin"]),
+            "[\"password\", \"set-temp\", \"--stdin\"]"
+        );
+    }
 }

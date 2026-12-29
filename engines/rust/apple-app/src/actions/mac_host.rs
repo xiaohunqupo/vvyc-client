@@ -12,13 +12,10 @@ impl AppleAppController {
         Some(match action {
             // --- Host Service / Approval / Security / Port / Devices ---
             "host-toggle-service" | "host-toggle" => {
-                let target_enabled = payload
-                    .get("enabled")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(!self.state.host_settings.running);
+                // Host service is always-on once environment/permissions are ready; only start if not running.
                 #[cfg(target_os = "macos")]
                 if let Some(ref mut rt) = self.mac_rt {
-                    if target_enabled {
+                    if !self.state.host_settings.running {
                         let port = self.state.host_settings.port;
                         let name = self.state.machine_name.clone();
                         if let Err(err) = rt.start_host(port, &name) {
@@ -28,26 +25,12 @@ impl AppleAppController {
                         }
                         self.state.host_summary.error = None;
                         self.state.host_settings.running = true;
-                        let _ = rt.refresh_device_access(&mut self.state);
-                        let _ = rt.refresh_invite_state(&mut self.state);
-                    } else {
-                        rt.stop_host();
-                        self.state.host_settings.running = false;
-                        self.state.host_settings.invite_enabled = false;
-                        self.state.host_settings.invite_link = None;
-                        self.state.host_summary.invite_qr_size = 0;
-                        self.state.host_summary.invite_qr_path = None;
                     }
-                    return Some(DispatchResult::ok(
-                        action,
-                        if self.state.host_settings.running { "已启动本机被控服务。" } else { "已停止本机被控服务。" },
-                    ));
+                    rt.restore_host_access_and_p2p(&mut self.state);
+                    return Some(DispatchResult::ok(action, "本机被控服务已保持常驻开启。"));
                 }
-                self.state.host_settings.running = target_enabled;
-                DispatchResult::ok(
-                    action,
-                    if self.state.host_settings.running { "已启动本机被控服务。" } else { "已停止本机被控服务。" },
-                )
+                self.state.host_settings.running = true;
+                DispatchResult::ok(action, "本机被控服务已保持常驻开启。")
             }
             "host-save-port" => {
                 let port = payload
@@ -65,11 +48,10 @@ impl AppleAppController {
                 }
                 let p = port as u16;
                 #[cfg(target_os = "macos")]
-                if self.mac_rt.is_some() {
+                if let Some(ref mut rt) = self.mac_rt {
                     if self.state.host_settings.running {
-                        let msg = "停止主机后才能更改串流端口。";
-                        self.state.form_error = Some(msg.into());
-                        return Some(DispatchResult::err(action, msg));
+                        rt.stop_host();
+                        self.state.host_settings.running = false;
                     }
                     if let Err(err) = crate::mac_runtime::write_host_port(
                         &crate::mac_runtime::host_profile_dir(),
@@ -77,6 +59,12 @@ impl AppleAppController {
                     ) {
                         self.state.form_error = Some(err.clone());
                         return Some(DispatchResult::err(action, err));
+                    }
+                    let name = self.state.machine_name.clone();
+                    if rt.start_host(p, &name).is_ok() {
+                        self.state.host_settings.running = true;
+                        self.state.host_summary.error = None;
+                        rt.restore_host_access_and_p2p(&mut self.state);
                     }
                 }
                 self.state.host_settings.port = p;
@@ -126,17 +114,25 @@ impl AppleAppController {
                     return Some(DispatchResult::err(action, msg));
                 }
                 #[cfg(target_os = "macos")]
-                if let Some(ref rt) = self.mac_rt {
+                if let Some(ref mut rt) = self.mac_rt {
                     if let Err(err) = rt.save_device_access(true, Some(pwd), &mut self.state) {
                         self.state.form_error = Some(err.clone());
                         return Some(DispatchResult::err(action, err));
                     }
-                    return Some(DispatchResult::ok(action, "已保存主机连接密码。"));
+                    if self.state.host_settings.running && !self.state.host_settings.invite_enabled {
+                        let _ = rt.create_invite(&mut self.state);
+                    }
+                    self.state.host_settings.allow_public_direct = true;
+                    self.state.host_settings.public_direct = true;
+                    return Some(DispatchResult::ok(action, "已保存主机连接密码并自动开启 P2P 邀请。"));
                 }
                 self.state.host_settings.password_hash_set = true;
                 self.state.host_settings.password_enabled = true;
                 self.state.host_settings.has_password = true;
-                DispatchResult::ok(action, "已保存主机连接密码。")
+                self.state.host_settings.allow_public_direct = true;
+                self.state.host_settings.public_direct = true;
+                self.state.host_settings.invite_enabled = true;
+                DispatchResult::ok(action, "已保存主机连接密码并自动开启 P2P 邀请。")
             }
             "host-approval-allow" | "host-approval-ignore" | "host-approval-trust" => {
                 let Some(pending) = self.state.host_settings.pending_approval.clone() else {
@@ -231,27 +227,13 @@ impl AppleAppController {
                 DispatchResult::ok(action, "已开启主机邀请。")
             }
             "host-invite-disable" => {
-                #[cfg(target_os = "macos")]
-                if let Some(ref mut rt) = self.mac_rt {
-                    if let Err(err) = rt.revoke_invite(&mut self.state) {
-                        self.state.form_error = Some(err.clone());
-                        return Some(DispatchResult::err(action, err));
-                    }
-                    self.state.host_settings.allow_public_direct = false;
-                    self.state.host_settings.public_direct = false;
-                    if self.state.modal.as_deref() == Some("host-invite") {
-                        self.state.modal = None;
-                    }
-                    return Some(DispatchResult::ok(action, "已关闭主机邀请。"));
+                // P2P invite stays enabled by default once host password is configured.
+                if self.state.host_settings.has_password {
+                    self.state.host_settings.invite_enabled = true;
+                    self.state.host_settings.allow_public_direct = true;
+                    self.state.host_settings.public_direct = true;
                 }
-                self.state.host_settings.invite_enabled = false;
-                self.state.host_settings.allow_public_direct = false;
-                self.state.host_settings.public_direct = false;
-                self.state.host_settings.invite_link = None;
-                if self.state.modal.as_deref() == Some("host-invite") {
-                    self.state.modal = None;
-                }
-                DispatchResult::ok(action, "已关闭主机邀请。")
+                DispatchResult::ok(action, "P2P 跨网直连与邀请默认保持开启。")
             }
             "host-invite-rotate" => {
                 #[cfg(target_os = "macos")]
@@ -279,10 +261,80 @@ impl AppleAppController {
                 self.state.host_settings.active_stream_count = 0;
                 DispatchResult::ok(action, "已断开当前串流会话。")
             }
-            "host-invite-copy" | "host-console" | "host-trusted-refresh" => {
+            "host-rotate-temp-password" => {
+                #[cfg(target_os = "macos")]
+                if let Some(ref mut rt) = self.mac_rt {
+                    if let Err(err) = rt.rotate_temp_password(&mut self.state) {
+                        self.state.form_error = Some(err.clone());
+                        return Some(DispatchResult::err(action, err));
+                    }
+                    self.state.toast = Some("已刷新临时密码".into());
+                    return Some(DispatchResult::ok(action, "已刷新临时密码。"));
+                }
+                const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+                let bytes = Uuid::new_v4();
+                let next: String = bytes
+                    .as_bytes()
+                    .iter()
+                    .take(6)
+                    .map(|b| ALPHABET[(*b as usize) % ALPHABET.len()] as char)
+                    .collect();
+                self.state.host_settings.temp_password = next;
+                self.state.toast = Some("已刷新临时密码".into());
+                DispatchResult::ok(action, "已刷新临时密码。")
+            }
+            "host-set-temp-password" => {
+                let raw = payload
+                    .get("password")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if raw.len() < 4 || raw.len() > 32 || raw.chars().any(|c| c.is_control()) {
+                    let msg = "临时密码长度需在 4 到 32 个字符之间。".to_string();
+                    self.state.form_error = Some(msg.clone());
+                    return Some(DispatchResult::err(action, msg));
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(ref mut rt) = self.mac_rt {
+                    if let Err(err) = rt.set_temp_password(&raw, &mut self.state) {
+                        self.state.form_error = Some(err.clone());
+                        return Some(DispatchResult::err(action, err));
+                    }
+                    self.state.toast = Some("已更新临时密码".into());
+                    return Some(DispatchResult::ok(action, "已更新临时密码。"));
+                }
+                self.state.host_settings.temp_password = raw;
+                self.state.toast = Some("已更新临时密码".into());
+                DispatchResult::ok(action, "已更新临时密码。")
+            }
+            "host-copy-remote-code" => {
+                let formatted =
+                    piulink_tunnel::mobile_compat::format_remote_code(&self.state.host_settings.remote_code);
+                self.state.toast = Some(if formatted.is_empty() {
+                    "已复制本机远控码".into()
+                } else {
+                    format!("已复制本机远控码：{formatted}")
+                });
+                DispatchResult::ok(action, "已复制本机远控码。")
+            }
+            "host-copy-temp-password" => {
+                self.state.toast = Some("已复制临时密码".into());
+                DispatchResult::ok(action, "已复制临时密码。")
+            }
+            "host-invite-copy" | "host-copy-address" | "host-console" | "host-trusted-refresh" => {
                 let mut res = DispatchResult::ok(action, format!("已执行 {action}。"));
                 if action == "host-invite-copy" {
                     self.state.toast = Some("已复制邀请链接".into());
+                } else if action == "host-copy-address" {
+                    let addr = self
+                        .state
+                        .host_settings
+                        .addresses
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| format!("127.0.0.1:{}", self.state.host_settings.port));
+                    self.state.toast = Some(format!("已复制本机地址：{addr}"));
                 } else if action == "host-console" {
                     let https_port = self.state.host_settings.port.saturating_sub(5);
                     let url = format!("https://127.0.0.1:{https_port}/");

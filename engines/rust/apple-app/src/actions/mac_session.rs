@@ -1,6 +1,50 @@
 use super::{AppleAppController, DispatchResult};
-use crate::state::{default_rendezvous_servers, DisplayOption, HistoryItem, PromptState};
+use crate::state::{
+    default_rendezvous_servers, DisplayOption, HistoryItem, KeyMapPreset, KeyMappingRule,
+    PromptState,
+};
 use serde_json::Value;
+
+const SELF_CONNECT_ERROR_MSG: &str =
+    "这是当前这台 Mac 本机，不能自己连接自己；如需远程控制本机，请在另一台设备上使用「远程邀请」连接。";
+
+fn is_loopback_target(raw_target: &str) -> bool {
+    let trimmed = raw_target.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+    {
+        return false;
+    }
+    let host_part = if let Some(rest) = trimmed.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(rest)
+    } else if trimmed.matches(':').count() == 1 {
+        trimmed.rsplit_once(':').map(|(h, _)| h).unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    let host_no_zone = host_part.split('%').next().unwrap_or(host_part);
+    if host_no_zone.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host_no_zone
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+}
+
+fn should_block_self_connect(target: &str) -> bool {
+    if std::env::var("PIULINK_ALLOW_SELF_CONNECT").as_deref() == Ok("1") {
+        return false;
+    }
+    if is_loopback_target(target) {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    if crate::mac_runtime::is_self_host_address(target) {
+        return true;
+    }
+    false
+}
 
 impl AppleAppController {
     pub(super) fn try_dispatch_mac_session(
@@ -20,26 +64,97 @@ impl AppleAppController {
                 let Some(dev_clone) = self.selected_device_mut().cloned() else {
                     return Some(DispatchResult::err(action, "请先选择要连接的设备。"));
                 };
+                let check_target = dev_clone
+                    .routes
+                    .iter()
+                    .find(|r| r.active)
+                    .map(|r| r.address.as_str())
+                    .unwrap_or(dev_clone.address.as_str());
+                if should_block_self_connect(check_target) {
+                    let msg = SELF_CONNECT_ERROR_MSG.to_owned();
+                    self.state.form_error = Some(msg.clone());
+                    self.state.status = msg.clone();
+                    return Some(DispatchResult::err(action, msg));
+                }
                 #[cfg(target_os = "macos")]
                 let effective_stream = self.effective_stream_for(&dev_clone.id);
                 #[cfg(target_os = "macos")]
+                let initial_password = payload
+                    .get("password")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                #[cfg(target_os = "macos")]
+                let initial_remember = payload.get("remember").and_then(Value::as_bool).unwrap_or(false);
+                #[cfg(target_os = "macos")]
+                let remembered_password = if initial_password.is_none() {
+                    crate::remembered_passwords::load_password(&dev_clone.id)
+                } else {
+                    None
+                };
+                #[cfg(target_os = "macos")]
+                let effective_initial_password = initial_password.or(remembered_password.as_deref());
+                #[cfg(target_os = "macos")]
                 if let Some(ref mut rt) = self.mac_rt {
-                    let check_target = dev_clone
-                        .routes
-                        .iter()
-                        .find(|r| r.active)
-                        .map(|r| r.address.as_str())
-                        .unwrap_or(dev_clone.address.as_str());
-                    if crate::mac_runtime::is_self_host_address(check_target) {
-                        let msg = "不能连接本机作为远程主机。".to_owned();
-                        self.state.form_error = Some(msg.clone());
-                        self.state.status = msg.clone();
-                        return Some(DispatchResult::err(action, msg));
-                    }
-                    let permit: Option<String> = match rt.authorize_stream_host(&dev_clone, None, false) {
+                    let permit: Option<String> = match rt.authorize_stream_host(&dev_clone, effective_initial_password, false) {
                         Ok(auth) => match auth.status.as_str() {
-                            "Authorized" => auth.launch_permit,
-                            "PasswordRequired" | "ApprovalRequired" | "InvalidPassword" => {
+                            "Authorized" => {
+                                if let Some(pwd) = initial_password {
+                                    if initial_remember {
+                                        crate::remembered_passwords::save_password(&dev_clone.id, pwd);
+                                    } else {
+                                        crate::remembered_passwords::remove_password(&dev_clone.id);
+                                    }
+                                }
+                                auth.launch_permit
+                            }
+                            "InvalidPassword" | "PasswordRejected" => {
+                                crate::remembered_passwords::remove_password(&dev_clone.id);
+                                if initial_password.is_none() && remembered_password.is_some() {
+                                    // Stale remembered password was cleared; fall through cleanly to interactive prompt.
+                                    self.pending_connect_app = Some(app_name.clone());
+                                    self.pending_connect_device_id = Some(dev_clone.id.clone());
+                                    self.state.awaiting_access = true;
+                                    self.state.connecting = false;
+                                    self.state.form_error = None;
+                                    self.state.modal = Some("authorization".into());
+                                    self.state.prompt = Some(PromptState {
+                                        title: "连接授权".into(),
+                                        waiting: true,
+                                        host: dev_clone.name.clone(),
+                                        fingerprint: auth.host_fingerprint,
+                                        message: "已记住的连接密码已失效，请重新输入主机连接密码或等待主机确认。".into(),
+                                        can_request_owner: true,
+                                        confirm: "确认".into(),
+                                        error: Some("已记住的密码已失效，请重新输入。".into()),
+                                        remaining_attempts: None,
+                                    });
+                                    rt.start_background_approval(&dev_clone);
+                                    self.state.status = "已记住的密码已失效，请输入新密码或等待主机确认。".into();
+                                    return Some(DispatchResult::ok(action, "已记住的密码已失效，请输入新密码。"));
+                                }
+                                let msg = "主机连接密码错误，请重新输入。".to_owned();
+                                self.pending_connect_app = Some(app_name.clone());
+                                self.pending_connect_device_id = Some(dev_clone.id.clone());
+                                self.state.awaiting_access = true;
+                                self.state.connecting = false;
+                                self.state.form_error = Some(msg.clone());
+                                self.state.modal = Some("authorization".into());
+                                self.state.prompt = Some(PromptState {
+                                    title: "连接授权".into(),
+                                    waiting: false,
+                                    host: dev_clone.name.clone(),
+                                    fingerprint: auth.host_fingerprint,
+                                    message: "请输入正确的主机连接密码，或向主机发起确认请求。".into(),
+                                    can_request_owner: true,
+                                    confirm: "确认".into(),
+                                    error: Some(msg.clone()),
+                                    remaining_attempts: None,
+                                });
+                                self.state.status = msg.clone();
+                                return Some(DispatchResult::err(action, msg));
+                            }
+                            "PasswordRequired" | "ApprovalRequired" => {
                                 self.pending_connect_app = Some(app_name.clone());
                                 self.pending_connect_device_id = Some(dev_clone.id.clone());
                                 self.state.awaiting_access = true;
@@ -190,6 +305,10 @@ impl AppleAppController {
                         .pending_connect_app
                         .clone()
                         .unwrap_or_else(|| "Desktop".into());
+                    let remember_password = payload
+                        .get("remember")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     let auth_res = self
                         .mac_rt
                         .as_ref()
@@ -197,6 +316,11 @@ impl AppleAppController {
                         .authorize_stream_host(&dev_clone, Some(pwd), false);
                     match auth_res {
                         Ok(auth) if auth.status == "Authorized" => {
+                            if remember_password {
+                                crate::remembered_passwords::save_password(&dev_clone.id, pwd);
+                            } else {
+                                crate::remembered_passwords::remove_password(&dev_clone.id);
+                            }
                             if let Some(ref mut rt) = self.mac_rt {
                                 rt.cancel_background_approval();
                             }
@@ -228,6 +352,9 @@ impl AppleAppController {
                             return Some(DispatchResult::ok(action, "授权通过，正在连接串流。"));
                         }
                         Ok(auth) => {
+                            if matches!(auth.status.as_str(), "InvalidPassword" | "PasswordRejected") {
+                                crate::remembered_passwords::remove_password(&dev_clone.id);
+                            }
                             let msg = match auth.status.as_str() {
                                 "InvalidPassword" => "主机连接密码错误，请重试。",
                                 "RateLimited" => "密码尝试次数过多，请稍后再试。",
@@ -332,6 +459,9 @@ impl AppleAppController {
                             return Some(DispatchResult::ok(action, "正在等待主机确认。"));
                         }
                         Ok(auth) => {
+                            if matches!(auth.status.as_str(), "InvalidPassword" | "PasswordRejected") {
+                                crate::remembered_passwords::remove_password(&dev_clone.id);
+                            }
                             let msg = match auth.status.as_str() {
                                 "InvalidPassword" => "主机连接密码错误，请重试。",
                                 "RateLimited" => "密码尝试次数过多，请稍后再试。",
@@ -362,13 +492,23 @@ impl AppleAppController {
                 DispatchResult::ok(action, "已提交访问验证。")
             }
             "discover" => {
+                let from_modal = self.state.modal.is_some();
                 #[cfg(target_os = "macos")]
                 if self.mac_rt.is_some() {
-                    self.state.discovered = crate::mac_runtime::discover_lan_hosts();
+                    self.state.discovered =
+                        crate::mac_runtime::discover_lan_hosts_with_port(self.state.custom_port);
                 }
-                self.state.modal = Some("discovered".into());
-                self.state.status = "已完成局域网扫描。".into();
-                DispatchResult::ok(action, "已完成局域网扫描。")
+                self.state.modal = if from_modal || self.state.discovered.is_empty() {
+                    Some("discovered".into())
+                } else {
+                    None
+                };
+                self.state.status = if self.state.discovered.is_empty() {
+                    "已完成局域网扫描，未发现附近主机。".into()
+                } else {
+                    format!("已完成局域网扫描，发现 {} 台主机。", self.state.discovered.len())
+                };
+                DispatchResult::ok(action, self.state.status.clone())
             }
             "refresh-apps" => {
                 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
@@ -653,6 +793,42 @@ impl AppleAppController {
                     }
                     if let Some(v) = read_str("captureSystemKeys") {
                         working.capture_system_keys = v;
+                    }
+                    if let Some(v) = read_str("keyMapPreset").or_else(|| read_str("key_map_preset")) {
+                        working.key_map_preset = KeyMapPreset::parse(&v).as_str().to_owned();
+                    }
+                    if let Some(arr) = draft
+                        .get("keyMappings")
+                        .or_else(|| draft.get("key_mappings"))
+                        .and_then(Value::as_array)
+                    {
+                        let mut parsed: Vec<KeyMappingRule> = Vec::with_capacity(arr.len());
+                        for item in arr {
+                            let from = item
+                                .get("from")
+                                .and_then(|v| {
+                                    v.as_u64()
+                                        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+                                })
+                                .and_then(|n| u8::try_from(n).ok())
+                                .unwrap_or(0);
+                            let to = item
+                                .get("to")
+                                .and_then(|v| {
+                                    v.as_u64()
+                                        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+                                })
+                                .and_then(|n| u8::try_from(n).ok())
+                                .unwrap_or(0);
+                            if from != 0 && to != 0 && from != to {
+                                if let Some(existing) = parsed.iter_mut().find(|r| r.from == from) {
+                                    existing.to = to;
+                                } else {
+                                    parsed.push(KeyMappingRule { from, to });
+                                }
+                            }
+                        }
+                        working.key_mappings = parsed;
                     }
                     if let Some(v) = read_bool("autoMicrophoneOnDemand") {
                         working.auto_microphone_on_demand = v;
@@ -1061,35 +1237,92 @@ impl AppleAppController {
 
             // --- Logs / Updates / Community ---
             "refresh-logs" | "copy-logs" | "open-log-dir" | "export-skill"
-            | "export-diagnostics-report" | "open-updates"
+            | "export-diagnostics-report" | "updates" | "open-updates"
             | "check-updates" | "choose-update-base" | "open-website" => {
                 let mut res = DispatchResult::ok(action, format!("已执行 {action}。"));
-                if (action == "open-updates" || action == "check-updates") && !self.state.app_store {
+                if (action == "updates" || action == "open-updates" || action == "check-updates")
+                    && !self.state.app_store
+                {
                     self.state.modal = Some("settings".into());
                     self.state.settings_scope = "client".into();
                     self.state.settings_tab = "updates".into();
                     #[cfg(target_os = "macos")]
                     if let Some(rt) = self.mac_rt.as_ref() {
-                        let installed_ver = std::env::current_exe()
-                            .ok()
-                            .and_then(|p| p.parent()?.parent().map(|d| d.join("Info.plist")))
-                            .and_then(|plist| std::fs::read_to_string(plist).ok())
-                            .and_then(|text| {
-                                let key = "<key>CFBundleShortVersionString</key>";
-                                let after = text.split_once(key)?.1;
-                                let s = after.split_once("<string>")?.1;
-                                Some(s.split_once("</string>")?.0.trim().to_string())
-                            })
-                            .filter(|v| !v.is_empty())
-                            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
-                        match rt.check_updates(&installed_ver) {
-                            Ok(msg) => {
-                                self.state.status = msg.clone();
-                                res.message = msg;
+                        let installed_ver = crate::mac_runtime::installed_app_version();
+                        self.state.version = installed_ver.clone();
+                        if action == "updates" && self.state.updates.has_offered {
+                            if let (Some(ver), Some(sha)) = (
+                                self.state.updates.offered_version.clone(),
+                                self.state.updates.offered_sha256.clone().filter(|s| !s.is_empty()),
+                            ) {
+                                match rt.prepare_update(&installed_ver, &ver, &sha) {
+                                    Ok(path) => {
+                                        let msg = format!("已下载更新包 v{ver}：{path}");
+                                        self.state.updates.status = Some(msg.clone());
+                                        self.state.updates.error = None;
+                                        self.state.status = msg.clone();
+                                        self.state.toast = Some(msg.clone());
+                                        res.message = msg;
+                                        res.external_url = Some(format!("file://{path}"));
+                                    }
+                                    Err(err) => {
+                                        self.state.updates.error = Some(err.clone());
+                                        self.state.updates.status = Some(err.clone());
+                                        self.state.status = err.clone();
+                                        self.state.toast = Some(err.clone());
+                                        res.ok = false;
+                                        res.message = err;
+                                    }
+                                }
+                            } else {
+                                let url = self
+                                    .state
+                                    .updates
+                                    .offered_tag
+                                    .as_deref()
+                                    .map(|tag| format!("https://github.com/ATIpiu/PiuLink-Community/releases/tag/{tag}"))
+                                    .unwrap_or_else(|| "https://blog.atipiu.org/piulink/".into());
+                                self.state.last_external_url = Some(url.clone());
+                                res.external_url = Some(url);
                             }
-                            Err(err) => {
-                                self.state.status = err.clone();
-                                res.message = err;
+                        } else {
+                            match rt.check_updates_release(&installed_ver) {
+                                Ok(Some(rel)) => {
+                                    let msg = format!(
+                                        "发现新版本 v{}（当前 v{}）。",
+                                        rel.version, installed_ver
+                                    );
+                                    self.state.updates.has_offered = true;
+                                    self.state.updates.offered_version = Some(rel.version);
+                                    self.state.updates.offered_tag = Some(rel.tag);
+                                    self.state.updates.offered_sha256 =
+                                        (!rel.sha256.is_empty()).then_some(rel.sha256);
+                                    self.state.updates.status = Some(msg.clone());
+                                    self.state.updates.error = None;
+                                    self.state.status = msg.clone();
+                                    self.state.toast = Some(msg.clone());
+                                    res.message = msg;
+                                }
+                                Ok(None) => {
+                                    let msg = format!("当前已是最新版本（v{installed_ver}）。");
+                                    self.state.updates.has_offered = false;
+                                    self.state.updates.offered_version = None;
+                                    self.state.updates.offered_tag = None;
+                                    self.state.updates.offered_sha256 = None;
+                                    self.state.updates.status = Some(msg.clone());
+                                    self.state.updates.error = None;
+                                    self.state.status = msg.clone();
+                                    self.state.toast = Some(msg.clone());
+                                    res.message = msg;
+                                }
+                                Err(err) => {
+                                    self.state.updates.error = Some(err.clone());
+                                    self.state.updates.status = Some(err.clone());
+                                    self.state.status = err.clone();
+                                    self.state.toast = Some(err.clone());
+                                    res.ok = false;
+                                    res.message = err;
+                                }
                             }
                         }
                     }
@@ -1141,6 +1374,12 @@ impl AppleAppController {
                             }
                         }
                     }
+                } else if action == "choose-update-base" {
+                    let msg = "当前版本暂不支持手动选择旧安装包进行增量更新。".to_owned();
+                    self.state.updates.error = Some(msg.clone());
+                    self.state.status = msg.clone();
+                    self.state.toast = Some(msg.clone());
+                    return Some(DispatchResult::err(action, msg));
                 } else if action == "open-website" {
                     let url = "https://blog.atipiu.org/piulink/";
                     self.state.last_external_url = Some(url.into());
@@ -1488,6 +1727,49 @@ mod drop_tests {
     }
 
     #[test]
+    fn self_connect_guard_blocks_loopback_targets_with_novice_guidance() {
+        assert!(is_loopback_target("localhost"));
+        assert!(is_loopback_target("localhost:48989"));
+        assert!(is_loopback_target("127.0.0.1"));
+        assert!(is_loopback_target("127.0.0.1:48989"));
+        assert!(is_loopback_target("::1"));
+        assert!(is_loopback_target("[::1]:48989"));
+        assert!(!is_loopback_target("192.168.1.88:48989"));
+        assert!(!is_loopback_target("https://blog.atipiu.org/piulink/"));
+
+        if std::env::var("PIULINK_ALLOW_SELF_CONNECT").as_deref() != Ok("1") {
+            let mut controller = AppleAppController::new(false);
+            controller.state.devices.push(crate::state::DeviceEntry {
+                id: "self-loopback".into(),
+                name: "This Mac".into(),
+                host_name: "This Mac".into(),
+                remark: String::new(),
+                address: "127.0.0.1:48989".into(),
+                favorite: false,
+                paired: false,
+                recent: true,
+                authorization_required: false,
+                invite: false,
+                can_disconnect_p2p: false,
+                mac_address: None,
+                invite_link: None,
+                access_marker: false,
+                preferred_route_id: None,
+                routes: Vec::new(),
+                history: Vec::new(),
+                apps: vec!["Desktop".into()],
+                stream_override: None,
+            });
+            controller.state.selected_device_id = Some("self-loopback".into());
+            let res = controller
+                .try_dispatch_mac_session("connect", &serde_json::json!({ "app": "Desktop" }))
+                .expect("handled");
+            assert!(!res.ok);
+            assert!(res.message.contains("远程邀请"));
+        }
+    }
+
+    #[test]
     fn stream_fps_cap_is_consistent_at_360_across_settings_and_live_mode() {
         let mut controller = AppleAppController::new(false);
         let ok_360 = controller.dispatch_mac_action(
@@ -1508,5 +1790,35 @@ mod drop_tests {
             Some((1920, 1080, Some(360)))
         );
         assert_eq!(AppleAppController::parse_live_mode("1920x1080@361"), None);
+    }
+
+    #[test]
+    fn save_settings_persists_key_map_preset_and_custom_rules() {
+        let mut controller = AppleAppController::new(false);
+        let res = controller.dispatch_mac_action(
+            "save-settings",
+            &serde_json::json!({
+                "scope": "__global__",
+                "draft": {
+                    "keyMapPreset": "auto_cross_os",
+                    "keyMappings": [
+                        { "from": 20, "to": 162 },
+                        { "from": 65, "to": 66 },
+                        { "from": 66, "to": 65 },
+                        { "from": 67, "to": 67 }
+                    ]
+                }
+            }),
+        );
+        assert!(res.ok);
+        assert_eq!(controller.state.stream.key_map_preset, "auto_cross_os");
+        assert_eq!(
+            controller.state.stream.key_mappings,
+            vec![
+                crate::state::KeyMappingRule { from: 20, to: 162 },
+                crate::state::KeyMappingRule { from: 65, to: 66 },
+                crate::state::KeyMappingRule { from: 66, to: 65 },
+            ]
+        );
     }
 }

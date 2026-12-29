@@ -169,6 +169,10 @@ public class Game extends ThemedActivity implements SurfaceHolder.Callback,
     private final GameHudController hudController = new GameHudController(this);
     private VirtualController virtualController;
     private boolean keyboardInterceptorWarningShown;
+    private static final String PREF_ALT_SWITCH_ACCESSIBILITY_HINT_SHOWN = "alt_switch_accessibility_hint_shown";
+    private static final long ALT_SWITCH_WINDOW_MS = 2500L;
+    private long lastAltShortcutUptimeMs = 0L;
+    private boolean pendingAltSwitchAccessibilityHint = false;
 
     PreferenceConfiguration prefConfig;
     int initialPrefWidth;
@@ -231,6 +235,7 @@ public class Game extends ThemedActivity implements SurfaceHolder.Callback,
     private long lastAbsTouchDownTime = 0;
     private float lastAbsTouchUpX, lastAbsTouchUpY;
     private float lastAbsTouchDownX, lastAbsTouchDownY;
+    private boolean ignoringLetterboxGesture;
     private final StreamViewport viewport = new StreamViewport();
     private long lastLocalViewportMotion;
     private float captureFractionX = 1f, captureFractionY = 1f;
@@ -1100,7 +1105,7 @@ PerformanceOverlayView performanceOverlayView;
                                 drawTouchPointer();
                                 updatePointerTracking();
                             }
-                            if (pinching) return;
+                            if (pinching || threeFingerPanning) return;
                             if (!caret && requestedAt <= lastLocalViewportMotion) return;
                             viewport.position(0.5f + (x - 0.5f) * captureFractionX,
                                     0.5f + (y - 0.5f) * captureFractionY, caret);
@@ -1314,7 +1319,7 @@ PerformanceOverlayView performanceOverlayView;
                     virtualKeyOverlay.setHiddenForSystem(false);
                 }
 
-                if (hudMode != HUD_MODE_OFF && performanceOverlayView.hasRows()) {
+                if (hudMode != HUD_MODE_OFF && !streamMenuOpen && performanceOverlayView.hasRows()) {
                     performanceOverlayView.setVisibility(View.VISIBLE);
                     updatePerformanceOverlayGeometry();
                 }
@@ -1428,6 +1433,7 @@ PerformanceOverlayView performanceOverlayView;
     @Override
     public void onUserLeaveHint() {
         super.onUserLeaveHint();
+        maybeArmAltSwitchAccessibilityHint();
 
         if (prefConfig.enablePip && connected && !leavingStream && !micPermissionPending && suppressPipRefCount == 0 &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1954,14 +1960,76 @@ PerformanceOverlayView performanceOverlayView;
             Toast.makeText(this, "键盘拦截已开启，但系统无障碍服务未运行，请在系统无障碍设置中重新开启。", Toast.LENGTH_SHORT).show();
         }
 
+        if (pendingAltSwitchAccessibilityHint) {
+            pendingAltSwitchAccessibilityHint = false;
+            lastAltShortcutUptimeMs = 0L;
+            SharedPreferences defaultPrefs = android.preference.PreferenceManager.getDefaultSharedPreferences(this);
+            if (!television
+                    && !defaultPrefs.getBoolean(PREF_ALT_SWITCH_ACCESSIBILITY_HINT_SHOWN, false)
+                    && !KeyInterceptorService.isServiceRunning) {
+                showAltSwitchAccessibilityHintDialog(defaultPrefs);
+            }
+        }
+
         // Enable key filtering when stream begins
         if (prefConfig.keyboardInterceptor && KeyInterceptorService.instance != null) {
             syncKeyboardOwner();
         }
     }
 
+    private void noteAltShortcutKeyIfNeeded(int keyCode, KeyEvent event) {
+        if (television || event == null || prefConfig == null) return;
+        if (prefConfig.keyboardInterceptor && KeyInterceptorService.isServiceRunning) return;
+        if (keyCode == KeyEvent.KEYCODE_ALT_LEFT
+                || keyCode == KeyEvent.KEYCODE_ALT_RIGHT
+                || event.isAltPressed()) {
+            lastAltShortcutUptimeMs = SystemClock.uptimeMillis();
+        }
+    }
+
+    private void maybeArmAltSwitchAccessibilityHint() {
+        if (television || leavingStream || isFinishing() || prefConfig == null) return;
+        if (prefConfig.keyboardInterceptor && KeyInterceptorService.isServiceRunning) return;
+        if (lastAltShortcutUptimeMs > 0L
+                && (SystemClock.uptimeMillis() - lastAltShortcutUptimeMs) <= ALT_SWITCH_WINDOW_MS) {
+            pendingAltSwitchAccessibilityHint = true;
+        }
+    }
+
+    private void showAltSwitchAccessibilityHintDialog(SharedPreferences defaultPrefs) {
+        defaultPrefs.edit().putBoolean(PREF_ALT_SWITCH_ACCESSIBILITY_HINT_SHOWN, true).apply();
+        new com.limelight.utils.TouchDialog(this)
+                .setTitle(R.string.alt_switch_accessibility_title)
+                .setMessage(R.string.alt_switch_accessibility_message)
+                .setPositiveButton(R.string.accessibility_btn_open_settings, (d, w) -> {
+                    defaultPrefs.edit().putBoolean("checkbox_keyboard_interceptor", true).apply();
+                    if (prefConfig != null) {
+                        prefConfig.keyboardInterceptor = true;
+                    }
+                    try {
+                        startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                    } catch (Exception e) {
+                        Toast.makeText(this, R.string.accessibility_settings_unavailable,
+                                Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNeutralButton(R.string.accessibility_btn_open_app_info, (d, w) -> {
+                    try {
+                        Intent intent = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                android.net.Uri.fromParts("package", getPackageName(), null));
+                        startActivity(intent);
+                    } catch (Exception e) {
+                        Toast.makeText(this, R.string.accessibility_settings_unavailable,
+                                Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton(R.string.accessibility_btn_got_it, null)
+                .show();
+    }
+
     @Override
     protected void onPause() {
+        maybeArmAltSwitchAccessibilityHint();
         activityResumed = false;
         hidePcKeyboard();
         updateInputHints();
@@ -2286,6 +2354,12 @@ PerformanceOverlayView performanceOverlayView;
     }
 
     synchronized void sendOwnedKey(int device, int source, int target, short wire, boolean down, byte flags, KeyEvent event) {
+        if (device != BOTTOM_KEYS) {
+            flushPendingTouchChordRelease();
+        }
+        if (device != RAIL_KEYS && shortcutRailController != null) {
+            shortcutRailController.flushPendingRightDockChordRelease();
+        }
         byte mod = com.limelight.piulink.KeyboardCustomization.modifier(target);
         boolean send = down ? keyOwners.press(device, source, wire, mod) : keyOwners.release(device, source, wire);
         if (send) sendTrackedKeyboardInput(wire, down ? KeyboardPacket.KEY_DOWN : KeyboardPacket.KEY_UP,
@@ -2307,6 +2381,7 @@ PerformanceOverlayView performanceOverlayView;
     }
 
     synchronized void releaseForwardedKeys() {
+        cancelPendingTouchChordRelease();
         java.util.Map<Short, Byte> releases = forwardedKeys.releaseAll();
         if (conn != null && connected) {
             for (java.util.Map.Entry<Short, Byte> key : releases.entrySet())
@@ -2432,6 +2507,7 @@ PerformanceOverlayView performanceOverlayView;
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int keyCode = event.getKeyCode();
+        noteAltShortcutKeyIfNeeded(keyCode, event);
         if (handleTvMenuKey(event)) return true;
         if (television && dispatchTvStreamKey(event)) return true;
         // Some Android TV controller mappings expose the physical east button by its Linux
@@ -2569,6 +2645,7 @@ PerformanceOverlayView performanceOverlayView;
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         // A consumed accessibility event never reaches this callback. Events delivered here
         // belong to the Activity, including when filtering was refused or disconnected.
+        noteAltShortcutKeyIfNeeded(keyCode, event);
         return handleKeyDown(event) || super.onKeyDown(keyCode, event);
     }
 
@@ -2649,6 +2726,10 @@ PerformanceOverlayView performanceOverlayView;
             // The host handles normal repeats itself, but Alt+Tab is special: repeating Tab
             // while Alt remains down is what advances the Windows task switcher.
             if (event.getRepeatCount() > 0) {
+                flushPendingTouchChordRelease();
+                if (shortcutRailController != null) {
+                    shortcutRailController.flushPendingRightDockChordRelease();
+                }
                 byte modifiers = getModifierState(event);
                 if (target == KeyEvent.KEYCODE_TAB &&
                         (modifiers & KeyboardPacket.MODIFIER_ALT) != 0 &&
@@ -2759,13 +2840,51 @@ PerformanceOverlayView performanceOverlayView;
             return false;
         }
 
-        conn.sendUtf8Text(event.getCharacters());
+        handleTextInput(event.getCharacters());
         return true;
     }
 
     @Override
     public void handleTextInput(CharSequence text) {
-        if (canSendRemoteText() && text != null) conn.sendUtf8Text(text.toString());
+        if (!canSendRemoteText() || text == null) return;
+        String s = text.toString();
+        if (s.isEmpty()) return;
+        if (bottomStickyModifiers != 0 && s.length() == 1) {
+            int mapped = mapAsciiCharToKeyCode(s.charAt(0));
+            if (mapped != KeyEvent.KEYCODE_UNKNOWN) {
+                byte mods = bottomStickyModifiers;
+                clearBottomStickyModifiers();
+                sendTouchChord(mapped, mods);
+                return;
+            }
+        }
+        conn.sendUtf8Text(s);
+        if (bottomStickyModifiers != 0) {
+            clearBottomStickyModifiers();
+        }
+    }
+
+    private static int mapAsciiCharToKeyCode(char ch) {
+        if (ch >= 'a' && ch <= 'z') return KeyEvent.KEYCODE_A + (ch - 'a');
+        if (ch >= 'A' && ch <= 'Z') return KeyEvent.KEYCODE_A + (ch - 'A');
+        if (ch >= '0' && ch <= '9') return KeyEvent.KEYCODE_0 + (ch - '0');
+        switch (ch) {
+            case ' ': return KeyEvent.KEYCODE_SPACE;
+            case '\t': return KeyEvent.KEYCODE_TAB;
+            case '\n': case '\r': return KeyEvent.KEYCODE_ENTER;
+            case '-': return KeyEvent.KEYCODE_MINUS;
+            case '=': return KeyEvent.KEYCODE_EQUALS;
+            case '[': return KeyEvent.KEYCODE_LEFT_BRACKET;
+            case ']': return KeyEvent.KEYCODE_RIGHT_BRACKET;
+            case '\\': return KeyEvent.KEYCODE_BACKSLASH;
+            case ';': return KeyEvent.KEYCODE_SEMICOLON;
+            case '\'': return KeyEvent.KEYCODE_APOSTROPHE;
+            case ',': return KeyEvent.KEYCODE_COMMA;
+            case '.': return KeyEvent.KEYCODE_PERIOD;
+            case '/': return KeyEvent.KEYCODE_SLASH;
+            case '`': return KeyEvent.KEYCODE_GRAVE;
+            default: return KeyEvent.KEYCODE_UNKNOWN;
+        }
     }
 
     private TouchContext getTouchContext(int actionIndex)
@@ -2941,11 +3060,15 @@ PerformanceOverlayView performanceOverlayView;
 
     private void rebuildBottomShortcuts() {
         if (bottomShortcutBar == null) return;
+        boolean darkBar = UiHelper.isDarkThemeResolved(this);
+        bottomShortcutBar.setBackgroundResource(darkBar
+                ? R.drawable.bg_bottom_shortcut_bar_dark
+                : R.drawable.bg_bottom_shortcut_bar);
         boolean twoRows = layoutPrefs.getBoolean(StreamLayout.TWO_ROWS, false);
         bottomShortcutBar.removeAllViews();
         bottomModifierChips.clear();
 
-        // Single sleek Pearl Mist frosted row: sticky modifiers | shortcuts | custom + controls.
+        // Single sleek row: sticky modifiers | shortcuts | custom + controls.
         android.widget.HorizontalScrollView chipScroll = new android.widget.HorizontalScrollView(this);
         chipScroll.setHorizontalScrollBarEnabled(false);
         chipScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
@@ -2965,7 +3088,7 @@ PerformanceOverlayView performanceOverlayView;
         controlRow.addView(capsBtn);
 
         View divider = new View(this);
-        divider.setBackgroundColor(0x1F0F172A);
+        divider.setBackgroundColor(darkBar ? 0x2EFFFFFF : 0x1F0F172A);
         LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
                 Math.max(1, dpToPixels(1)), dpToPixels(18));
         divLp.setMargins(dpToPixels(4), 0, dpToPixels(6), 0);
@@ -3001,7 +3124,7 @@ PerformanceOverlayView performanceOverlayView;
         }
 
         View endDivider = new View(this);
-        endDivider.setBackgroundColor(0x1F0F172A);
+        endDivider.setBackgroundColor(darkBar ? 0x2EFFFFFF : 0x1F0F172A);
         LinearLayout.LayoutParams endDivLp = new LinearLayout.LayoutParams(
                 Math.max(1, dpToPixels(1)), dpToPixels(18));
         endDivLp.setMargins(dpToPixels(4), 0, dpToPixels(6), 0);
@@ -3046,6 +3169,7 @@ PerformanceOverlayView performanceOverlayView;
     }
 
     private android.widget.Button createBottomControlChip(String text, String desc) {
+        boolean darkBar = UiHelper.isDarkThemeResolved(this);
         android.widget.Button btn = new android.widget.Button(this);
         btn.setText(text);
         btn.setContentDescription(desc);
@@ -3053,7 +3177,7 @@ PerformanceOverlayView performanceOverlayView;
         btn.setTextSize(12f);
         btn.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
         btn.setLetterSpacing(0f);
-        btn.setTextColor(0xFF1E293B);
+        btn.setTextColor(darkBar ? 0xFFE2E8F0 : 0xFF1E293B);
         btn.setSingleLine(true);
         btn.setMinWidth(0);
         btn.setMinimumWidth(0);
@@ -3064,7 +3188,9 @@ PerformanceOverlayView performanceOverlayView;
         btn.setStateListAnimator(null);
         btn.setElevation(0f);
         btn.setBackgroundTintList(null);
-        btn.setBackgroundResource(R.drawable.bg_bottom_shortcut_key);
+        btn.setBackgroundResource(darkBar
+                ? R.drawable.bg_bottom_shortcut_key_dark
+                : R.drawable.bg_bottom_shortcut_key);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, dpToPixels(30));
         lp.setMarginEnd(dpToPixels(5));
@@ -3084,12 +3210,13 @@ PerformanceOverlayView performanceOverlayView;
     }
 
     private void refreshBottomModifierChips() {
+        int inactiveText = UiHelper.isDarkThemeResolved(this) ? 0xFFE2E8F0 : 0xFF1E293B;
         for (android.widget.Button chip : bottomModifierChips) {
             byte bit = (Byte) chip.getTag();
             boolean active = (bottomStickyModifiers & bit) != 0;
             chip.setSelected(active);
             chip.setBackgroundTintList(active ? android.content.res.ColorStateList.valueOf(0xFF2563EB) : null);
-            chip.setTextColor(active ? android.graphics.Color.WHITE : 0xFF1E293B);
+            chip.setTextColor(active ? android.graphics.Color.WHITE : inactiveText);
         }
     }
 
@@ -3124,6 +3251,7 @@ PerformanceOverlayView performanceOverlayView;
                             if (raw instanceof ViewGroup.MarginLayoutParams) {
                                 ((ViewGroup.MarginLayoutParams) raw).bottomMargin = dpToPixels(nextDp);
                                 bottomShortcutBar.setLayoutParams(raw);
+                                repositionEdgeControlsForObstruction();
                             }
                         }
                         return true;
@@ -3216,10 +3344,105 @@ PerformanceOverlayView performanceOverlayView;
     }
 
     private boolean bottomShortcutsEnabled;
+    private int currentKeyboardBarLift;
+    private boolean compactLandscapeImeActive;
+    private TextView compactImeHideKeyboardPill;
+
+    private void hideKeyboard() {
+        if (pcKeyboardVisible()) {
+            hidePcKeyboard();
+            return;
+        }
+        InputMethodManager inputManager =
+                (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (inputManager != null && streamView != null) {
+            inputManager.hideSoftInputFromWindow(streamView.getWindowToken(), 0);
+        }
+        if (streamView != null) {
+            streamView.setTextInputEnabled(false);
+        }
+    }
+
+    private void updateCompactImeHideKeyboardPill(boolean show) {
+        if (!show) {
+            if (compactImeHideKeyboardPill != null) {
+                compactImeHideKeyboardPill.setVisibility(View.GONE);
+            }
+            return;
+        }
+        View contentView = getWindow().getDecorView().findViewById(android.R.id.content);
+        if (!(contentView instanceof FrameLayout)) {
+            return;
+        }
+        FrameLayout content = (FrameLayout) contentView;
+        if (compactImeHideKeyboardPill == null) {
+            TextView pill = new TextView(this);
+            pill.setText(R.string.compact_ime_hide_keyboard);
+            pill.setTextSize(12f);
+            pill.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
+            pill.setTextColor(0xFFFFFFFF);
+            pill.setGravity(android.view.Gravity.CENTER);
+            pill.setPadding(dpToPixels(12), dpToPixels(5), dpToPixels(12), dpToPixels(5));
+            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+            bg.setColor(0xCC0F172A);
+            bg.setCornerRadius(dpToPixels(999));
+            bg.setStroke(Math.max(1, dpToPixels(1)), 0x38FFFFFF);
+            pill.setBackground(bg);
+            pill.setElevation(dpToPixels(8));
+            pill.setOnClickListener(v -> hideKeyboard());
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    android.view.Gravity.TOP | android.view.Gravity.END);
+            content.addView(pill, lp);
+            compactImeHideKeyboardPill = pill;
+        }
+        int topInset = 0;
+        int rightInset = 0;
+        if (keyboardLayoutRoot != null) {
+            android.view.WindowInsets insets = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                    ? keyboardLayoutRoot.getRootWindowInsets()
+                    : null;
+            if (insets != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    android.graphics.Insets sys = insets.getInsets(
+                            android.view.WindowInsets.Type.statusBars()
+                                    | android.view.WindowInsets.Type.displayCutout());
+                    topInset = sys.top;
+                    rightInset = sys.right;
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    topInset = insets.getStableInsetTop();
+                    rightInset = insets.getStableInsetRight();
+                    android.view.DisplayCutout cutout = insets.getDisplayCutout();
+                    if (cutout != null) {
+                        topInset = Math.max(topInset, cutout.getSafeInsetTop());
+                        rightInset = Math.max(rightInset, cutout.getSafeInsetRight());
+                    }
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    topInset = insets.getStableInsetTop();
+                    rightInset = insets.getStableInsetRight();
+                }
+            }
+        }
+        ViewGroup.LayoutParams rawLp = compactImeHideKeyboardPill.getLayoutParams();
+        if (rawLp instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) rawLp;
+            int desiredTop = topInset + dpToPixels(8);
+            int desiredEnd = rightInset + dpToPixels(10);
+            if (lp.topMargin != desiredTop || lp.getMarginEnd() != desiredEnd) {
+                lp.topMargin = desiredTop;
+                lp.setMarginEnd(desiredEnd);
+                compactImeHideKeyboardPill.setLayoutParams(lp);
+            }
+        }
+        compactImeHideKeyboardPill.setVisibility(View.VISIBLE);
+    }
 
     private void updateBottomShortcuts() {
         if (bottomShortcutBar != null) {
-            boolean suppressedByKeyboard = layoutPrefs.getBoolean(StreamLayout.HIDE_BAR, false) && (softwareKeyboardVisible || pcKeyboardVisible());
+            boolean suppressedByKeyboard = (compactLandscapeImeActive
+                    || layoutPrefs.getBoolean(StreamLayout.HIDE_BAR, false))
+                    && (softwareKeyboardVisible || pcKeyboardVisible());
             boolean barActive = bottomShortcutsEnabled && !isHidingOverlays && !suppressedByKeyboard;
             boolean barVisible = barActive && !bottomShortcutCollapsed;
             int nextVisibility = barVisible ? View.VISIBLE : View.GONE;
@@ -3259,6 +3482,7 @@ PerformanceOverlayView performanceOverlayView;
                     micBadge.setLayoutParams(badge);
                 }
             }
+            repositionEdgeControlsForObstruction();
         }
     }
 
@@ -3273,7 +3497,8 @@ PerformanceOverlayView performanceOverlayView;
         key.setTextSize((twoRows ? StreamLayout.DOUBLE_FONT : StreamLayout.BAR_FONT).read(layoutPrefs));
         key.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
         key.setLetterSpacing(0f);
-        key.setTextColor(0xFF1E293B);
+        boolean darkBar = UiHelper.isDarkThemeResolved(this);
+        key.setTextColor(darkBar ? 0xFFE2E8F0 : 0xFF1E293B);
         key.setSingleLine(true);
         key.setMinWidth(0);
         key.setMinimumWidth(0);
@@ -3284,7 +3509,9 @@ PerformanceOverlayView performanceOverlayView;
         key.setStateListAnimator(null);
         key.setElevation(0f);
         key.setBackgroundTintList(null);
-        key.setBackgroundResource(R.drawable.bg_bottom_shortcut_key);
+        key.setBackgroundResource(darkBar
+                ? R.drawable.bg_bottom_shortcut_key_dark
+                : R.drawable.bg_bottom_shortcut_key);
         key.setOnClickListener(v -> {
             sendTouchChord(configured.getKeyCode(), (byte) (configured.getModifiers() | bottomStickyModifiers));
             clearBottomStickyModifiers();
@@ -3311,14 +3538,55 @@ PerformanceOverlayView performanceOverlayView;
     }
 
 
+    private Runnable pendingTouchChordRelease;
+    private int pendingTouchChordKeyCode = KeyEvent.KEYCODE_UNKNOWN;
+    private byte pendingTouchChordModifiers;
+    private long touchChordSeq;
+
+    private synchronized void cancelPendingTouchChordRelease() {
+        if (pendingTouchChordRelease != null && streamView != null) {
+            streamView.removeCallbacks(pendingTouchChordRelease);
+        }
+        pendingTouchChordRelease = null;
+        pendingTouchChordKeyCode = KeyEvent.KEYCODE_UNKNOWN;
+        pendingTouchChordModifiers = 0;
+    }
+
+    private synchronized void flushPendingTouchChordRelease() {
+        if (pendingTouchChordKeyCode == KeyEvent.KEYCODE_UNKNOWN) return;
+        int prevKey = pendingTouchChordKeyCode;
+        byte prevMods = pendingTouchChordModifiers;
+        cancelPendingTouchChordRelease();
+        if (conn != null && keyboardTranslator != null) {
+            sendTranslatedShortcutKey(BOTTOM_KEYS, prevKey, KeyboardPacket.KEY_UP);
+            sendShortcutModifiers(BOTTOM_KEYS, prevMods, false);
+        }
+    }
+
     private void sendTouchChord(int keyCode, byte modifiers) {
         if (!canSendRemoteText() || keyboardTranslator == null) return;
+        flushPendingTouchChordRelease();
         short translated = keyboardTranslator.translate(keyCode, -1);
         if (translated == 0 || forwardedKeys.isPressed(translated)) return;
         sendShortcutModifiers(BOTTOM_KEYS, modifiers, true);
-        sendTranslatedShortcutKey(BOTTOM_KEYS, keyCode, KeyboardPacket.KEY_DOWN);
-        sendTranslatedShortcutKey(BOTTOM_KEYS, keyCode, KeyboardPacket.KEY_UP);
-        sendShortcutModifiers(BOTTOM_KEYS, modifiers, false);
+        if (!sendTranslatedShortcutKey(BOTTOM_KEYS, keyCode, KeyboardPacket.KEY_DOWN)) {
+            sendShortcutModifiers(BOTTOM_KEYS, modifiers, false);
+            return;
+        }
+        if (modifiers != 0 && streamView != null) {
+            pendingTouchChordKeyCode = keyCode;
+            pendingTouchChordModifiers = modifiers;
+            final long seq = ++touchChordSeq;
+            Runnable releaseTask = () -> {
+                if (seq != touchChordSeq || isFinishing() || isDestroyed()) return;
+                flushPendingTouchChordRelease();
+            };
+            pendingTouchChordRelease = releaseTask;
+            streamView.postDelayed(releaseTask, 60);
+        } else {
+            sendTranslatedShortcutKey(BOTTOM_KEYS, keyCode, KeyboardPacket.KEY_UP);
+            sendShortcutModifiers(BOTTOM_KEYS, modifiers, false);
+        }
     }
 
     private void setupSoftwareKeyboardTracking() {
@@ -3364,26 +3632,43 @@ PerformanceOverlayView performanceOverlayView;
         int[] origin = new int[2];
         parent.getLocationOnScreen(origin);
         int left = -streamView.getLeft(), top = -streamView.getTop();
-        int bottom = parent.getHeight() + top;
-        if (nowVisible) {
-            bottom = Math.min(bottom, visibleFrame.bottom - origin[1] + top);
-        }
-        int keyboardHeight = nowVisible ? Math.max(0, origin[1] + parent.getHeight() - visibleFrame.bottom) : 0;
         View rootColumn = parent.getParent() instanceof View ? (View) parent.getParent() : parent;
         int[] rootOrigin = new int[2];
         rootColumn.getLocationOnScreen(rootOrigin);
+        int bottom = parent.getHeight() + top;
+        if (nowVisible) {
+            int maxBottom = Math.max(parent.getHeight(), rootColumn.getHeight()) + top;
+            bottom = Math.min(maxBottom, visibleFrame.bottom - origin[1] + top);
+        }
+        int visibleHeight = Math.max(0, bottom - top);
+        float density = getResources().getDisplayMetrics().density;
+        boolean nextCompactLandscapeIme = nowVisible
+                && !pcKeyboardVisible()
+                && rootColumn.getWidth() > rootColumn.getHeight()
+                && (visibleHeight < Math.round(240f * density)
+                        || visibleHeight < rootColumn.getHeight() * 0.48f);
+        boolean compactChanged = nextCompactLandscapeIme != compactLandscapeImeActive;
+        compactLandscapeImeActive = nextCompactLandscapeIme;
+        updateCompactImeHideKeyboardPill(compactLandscapeImeActive);
+        int keyboardHeight = nowVisible ? Math.max(0, origin[1] + parent.getHeight() - visibleFrame.bottom) : 0;
         int barLift = nowVisible ? Math.max(0, rootOrigin[1] + rootColumn.getHeight() - visibleFrame.bottom) : 0;
         if (pcKeyboardVisible()) {
             keyboardHeight = Math.max(keyboardHeight, pcKeyboard.getHeight());
             barLift = Math.max(barLift, pcKeyboard.getHeight());
             bottom = Math.min(bottom, parent.getHeight() + top - keyboardHeight);
         }
+        boolean liftChanged = barLift != currentKeyboardBarLift;
+        currentKeyboardBarLift = barLift;
         if (bottomShortcutBar != null) {
             bottomShortcutBar.setTranslationY(-barLift);
-            if (changed) {
+            if (changed || compactChanged) {
                 applyTouchLayout(rootColumn.getWidth(), rootColumn.getHeight());
+            } else if (liftChanged) {
+                repositionEdgeControlsForObstruction(rootColumn.getHeight());
             }
             updateBottomShortcuts();
+        } else if (changed || liftChanged || compactChanged) {
+            repositionEdgeControlsForObstruction(rootColumn.getHeight());
         }
         viewport.layout(streamView.getWidth(), streamView.getHeight(), left, top,
                 parent.getWidth() + left, bottom, nowVisible || pcKeyboardVisible());
@@ -3412,12 +3697,85 @@ PerformanceOverlayView performanceOverlayView;
         }
     }
 
-    private void sizeEdgeControl(View view, int width, int height, int y, int inset, boolean right, int windowHeight) {
+    private int edgeControlContainerHeight() {
+        if (streamMenuHandle != null && streamMenuHandle.getParent() instanceof View) {
+            int h = ((View) streamMenuHandle.getParent()).getHeight();
+            if (h > 0) return h;
+        }
+        View decor = getWindow().getDecorView();
+        return decor != null ? decor.getHeight() : 0;
+    }
+
+    private int computeEdgeControlBottomObstruction() {
+        int obstruction = Math.max(0, currentKeyboardBarLift);
+        boolean barVisible = bottomShortcutBar != null && bottomShortcutBar.getVisibility() == View.VISIBLE;
+        if (barVisible) {
+            int barHeight = bottomShortcutBar.getHeight();
+            if (barHeight <= 0) {
+                barHeight = bottomShortcutBar.getMeasuredHeight();
+            }
+            if (barHeight <= 0) {
+                boolean twoRows = layoutPrefs != null && layoutPrefs.getBoolean(StreamLayout.TWO_ROWS, false);
+                barHeight = dpToPixels(twoRows ? 76 : 42);
+            }
+            int barBottomMargin = 0;
+            ViewGroup.LayoutParams rawBarParams = bottomShortcutBar.getLayoutParams();
+            if (rawBarParams instanceof ViewGroup.MarginLayoutParams) {
+                barBottomMargin = Math.max(0, ((ViewGroup.MarginLayoutParams) rawBarParams).bottomMargin);
+            }
+            obstruction += barHeight + barBottomMargin;
+        }
+        if (obstruction > 0) {
+            obstruction += dpToPixels(12);
+        }
+        return obstruction;
+    }
+
+    private void repositionEdgeControlsForObstruction() {
+        repositionEdgeControlsForObstruction(edgeControlContainerHeight());
+    }
+
+    private void repositionEdgeControlsForObstruction(int windowHeight) {
+        if (windowHeight <= 0 || layoutPrefs == null) return;
+        int bottomObstruction = computeEdgeControlBottomObstruction();
+        if (streamMenuHandle != null && streamMenuHandle.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) streamMenuHandle.getLayoutParams();
+            int handleHeight = dpToPixels(StreamLayout.LEFT_HEIGHT.read(layoutPrefs));
+            int nextTop = StreamLayout.computeEdgeControlTopMargin(
+                    windowHeight, handleHeight, StreamLayout.LEFT_Y.read(layoutPrefs), bottomObstruction);
+            if (lp.topMargin != nextTop || lp.height != handleHeight) {
+                lp.height = handleHeight;
+                lp.topMargin = nextTop;
+                streamMenuHandle.setLayoutParams(lp);
+            }
+        }
+        View dockContainer = rightDockContainer();
+        LinearLayout dock = findViewById(R.id.streamQuickDock);
+        if (dockContainer != null && dock != null && dockContainer.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) dockContainer.getLayoutParams();
+            int buttonHeightPx = dpToPixels(StreamLayout.RIGHT_HEIGHT.read(layoutPrefs));
+            int itemCount = Math.max(1, dock.getChildCount());
+            int desiredHeightPx = buttonHeightPx * itemCount;
+            int maxHeightPx = StreamLayout.computeEdgeControlMaxHeight(
+                    windowHeight, buttonHeightPx, bottomObstruction);
+            int nextHeight = Math.min(desiredHeightPx, maxHeightPx);
+            int nextTop = StreamLayout.computeEdgeControlTopMargin(
+                    windowHeight, nextHeight, StreamLayout.RIGHT_Y.read(layoutPrefs), bottomObstruction);
+            if (lp.topMargin != nextTop || lp.height != nextHeight) {
+                lp.height = nextHeight;
+                lp.topMargin = nextTop;
+                dockContainer.setLayoutParams(lp);
+            }
+        }
+    }
+
+    private void sizeEdgeControl(View view, int widthPx, int heightPx, int y, int inset, boolean right, int windowHeight, int bottomObstruction) {
+        if (view == null) return;
         FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) view.getLayoutParams();
-        params.width = dpToPixels(width);
-        params.height = dpToPixels(height);
+        params.width = widthPx;
+        params.height = heightPx;
         params.gravity = android.view.Gravity.TOP | (right ? android.view.Gravity.END : android.view.Gravity.LEFT);
-        params.topMargin = Math.max(0, windowHeight - params.height) * y / 100;
+        params.topMargin = StreamLayout.computeEdgeControlTopMargin(windowHeight, params.height, y, bottomObstruction);
         if (right) params.setMarginEnd(dpToPixels(inset));
         else params.leftMargin = dpToPixels(inset);
         view.setLayoutParams(params);
@@ -3435,12 +3793,15 @@ PerformanceOverlayView performanceOverlayView;
             bar.bottomMargin = dpToPixels(StreamLayout.BAR_BOTTOM.read(layoutPrefs));
             bottomShortcutBar.setLayoutParams(bar);
         }
-        int barPadX = dpToPixels(softwareKeyboardVisible ? 36 : 6) + Math.max(0, (width - dpToPixels(12)) * (100 - StreamLayout.BAR_WIDTH.read(layoutPrefs)) / 200);
+        int barPadX = dpToPixels(6) + Math.max(0, (width - dpToPixels(12)) * (100 - StreamLayout.BAR_WIDTH.read(layoutPrefs)) / 200);
         int barPadTop = dpToPixels(3);
         int barPadBottom = dpToPixels(2);
         bottomShortcutBar.setPadding(barPadX, barPadTop, barPadX, barPadBottom);
-        sizeEdgeControl(streamMenuHandle, StreamLayout.LEFT_WIDTH.read(layoutPrefs), StreamLayout.LEFT_HEIGHT.read(layoutPrefs),
-                StreamLayout.LEFT_Y.read(layoutPrefs), StreamLayout.LEFT_INSET.read(layoutPrefs), false, height);
+        int bottomObstruction = computeEdgeControlBottomObstruction();
+        sizeEdgeControl(streamMenuHandle, dpToPixels(StreamLayout.LEFT_WIDTH.read(layoutPrefs)),
+                dpToPixels(StreamLayout.LEFT_HEIGHT.read(layoutPrefs)),
+                StreamLayout.LEFT_Y.read(layoutPrefs), StreamLayout.LEFT_INSET.read(layoutPrefs),
+                false, height, bottomObstruction);
         installEdgeHandleDrag(streamMenuHandle, false, () -> setStreamMenuOpen(!streamMenuOpen, true));
         if (!streamMenuOpen && !isHidingOverlays) {
             streamMenuHandle.setVisibility(StreamLayout.leftHandleHidden(layoutPrefs) ? View.GONE : View.VISIBLE);
@@ -3450,15 +3811,17 @@ PerformanceOverlayView performanceOverlayView;
         if (dock == null || dockContainer == null) return;
         int buttonHeight = StreamLayout.RIGHT_HEIGHT.read(layoutPrefs);
         int buttonWidth = StreamLayout.RIGHT_WIDTH.read(layoutPrefs);
+        int buttonHeightPx = dpToPixels(buttonHeight);
         int itemCount = Math.max(1, dock.getChildCount());
-        int totalHeight = buttonHeight * itemCount;
-        int maxHeightDp = Math.max(buttonHeight, Math.round(height / getResources().getDisplayMetrics().density));
-        sizeEdgeControl(dockContainer, buttonWidth, Math.min(totalHeight, maxHeightDp), StreamLayout.RIGHT_Y.read(layoutPrefs),
-                StreamLayout.RIGHT_INSET.read(layoutPrefs), true, height);
+        int totalHeightPx = buttonHeightPx * itemCount;
+        int maxHeightPx = StreamLayout.computeEdgeControlMaxHeight(height, buttonHeightPx, bottomObstruction);
+        sizeEdgeControl(dockContainer, dpToPixels(buttonWidth), Math.min(totalHeightPx, maxHeightPx),
+                StreamLayout.RIGHT_Y.read(layoutPrefs),
+                StreamLayout.RIGHT_INSET.read(layoutPrefs), true, height, bottomObstruction);
         int padding = dpToPixels(Math.max(6, Math.min(buttonHeight, buttonWidth) / 4));
         for (int i = 0; i < dock.getChildCount(); i++) {
             View child = dock.getChildAt(i);
-            child.setLayoutParams(new LinearLayout.LayoutParams(-1, dpToPixels(buttonHeight)));
+            child.setLayoutParams(new LinearLayout.LayoutParams(-1, buttonHeightPx));
             child.setPadding(padding, padding, padding, padding);
             installRightDockChildDrag(child, dockContainer);
         }
@@ -3493,7 +3856,7 @@ PerformanceOverlayView performanceOverlayView;
 
     private void installEdgeHandleDrag(View handle, boolean isRight, Runnable onClick) {
         if (handle == null) return;
-        int slop = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
+        int slop = Math.max(android.view.ViewConfiguration.get(this).getScaledTouchSlop(), dpToPixels(14));
         handle.setOnTouchListener(new View.OnTouchListener() {
             float downRawY;
             int startTopMargin;
@@ -3514,11 +3877,12 @@ PerformanceOverlayView performanceOverlayView;
                         float dy = event.getRawY() - downRawY;
                         if (!dragging && Math.abs(dy) > slop) dragging = true;
                         if (dragging) {
-                            int maxTop = Math.max(1, windowHeight - v.getHeight());
-                            int nextTop = Math.max(0, Math.min(maxTop, Math.round(startTopMargin + dy)));
+                            int fullMaxTop = Math.max(1, windowHeight - v.getHeight());
+                            int allowedMaxTop = Math.max(0, windowHeight - computeEdgeControlBottomObstruction() - v.getHeight());
+                            int nextTop = Math.max(0, Math.min(allowedMaxTop, Math.round(startTopMargin + dy)));
                             lp.topMargin = nextTop;
                             v.setLayoutParams(lp);
-                            int percent = Math.round(nextTop * 100f / maxTop);
+                            int percent = Math.round(nextTop * 100f / fullMaxTop);
                             (isRight ? StreamLayout.RIGHT_Y : StreamLayout.LEFT_Y).write(layoutPrefs, percent);
                         }
                         return true;
@@ -3558,11 +3922,12 @@ PerformanceOverlayView performanceOverlayView;
                         float dy = event.getRawY() - downRawY;
                         if (!dragging && Math.abs(dy) > slop) dragging = true;
                         if (dragging) {
-                            int maxTop = Math.max(1, windowHeight - dockContainer.getHeight());
-                            int nextTop = Math.max(0, Math.min(maxTop, Math.round(startTopMargin + dy)));
+                            int fullMaxTop = Math.max(1, windowHeight - dockContainer.getHeight());
+                            int allowedMaxTop = Math.max(0, windowHeight - computeEdgeControlBottomObstruction() - dockContainer.getHeight());
+                            int nextTop = Math.max(0, Math.min(allowedMaxTop, Math.round(startTopMargin + dy)));
                             lp.topMargin = nextTop;
                             dockContainer.setLayoutParams(lp);
-                            StreamLayout.RIGHT_Y.write(layoutPrefs, Math.round(nextTop * 100f / maxTop));
+                            StreamLayout.RIGHT_Y.write(layoutPrefs, Math.round(nextTop * 100f / fullMaxTop));
                             return true;
                         }
                         return false;
@@ -3614,12 +3979,13 @@ PerformanceOverlayView performanceOverlayView;
         int verticalMargin = clampPixels(Math.round(windowHeight * 0.02f),
                 dpToPixels(6), dpToPixels(24));
 
+        int bottomObstruction = computeEdgeControlBottomObstruction();
         FrameLayout.LayoutParams drawerParams = (FrameLayout.LayoutParams)
                 streamMenuPanel.getLayoutParams();
-        drawerParams.gravity = android.view.Gravity.LEFT | android.view.Gravity.CENTER_VERTICAL;
+        drawerParams.gravity = android.view.Gravity.LEFT | android.view.Gravity.TOP;
         drawerParams.width = drawerWidth;
         drawerParams.topMargin = drawerVerticalMargin;
-        drawerParams.bottomMargin = drawerVerticalMargin;
+        drawerParams.bottomMargin = drawerVerticalMargin + bottomObstruction;
         drawerParams.leftMargin = drawerMargin;
         drawerParams.rightMargin = 0;
         drawerParams.setMarginStart(drawerMargin);
@@ -3895,6 +4261,7 @@ PerformanceOverlayView performanceOverlayView;
                 spinner.dismiss();
                 spinner = null;
             }
+            showFirstTimeStreamOnboarding();
         });
     }
 
@@ -4365,13 +4732,12 @@ PerformanceOverlayView performanceOverlayView;
                 gestureMultiTouchActive = false;
                 twoFingerScrollTracking = false;
                 twoFingerScrollShown = false;
-                if (event.getPointerCount() == 1 && isFingerPointer(event, 0)) {
+                if (event.getPointerCount() == 1 && isFingerPointer(event, 0)
+                        && prefConfig.touchscreenTrackpad) {
                     gestureDownX = event.getX(0);
                     gestureDownY = event.getY(0);
                     gestureHintHandler.postDelayed(gestureLongPressRunnable,
-                            prefConfig.touchscreenTrackpad
-                                    ? TRACKPAD_DRAG_HINT_DELAY_MS
-                                    : DIRECT_LONG_PRESS_HINT_DELAY_MS);
+                            TRACKPAD_DRAG_HINT_DELAY_MS);
                 }
                 break;
             case MotionEvent.ACTION_POINTER_DOWN:
@@ -4425,7 +4791,8 @@ PerformanceOverlayView performanceOverlayView;
 
     private void onGestureLongPress() {
         if (!gestureFingerDown || gestureMultiTouchActive || isHidingOverlays
-                || streamMenuOpen || shortcutRailOpen) return;
+                || streamMenuOpen || shortcutRailOpen
+                || prefConfig == null || !prefConfig.touchscreenTrackpad) return;
         gestureLongPressTriggered = true;
         showGestureHint(GESTURE_HINT_DRAG);
     }
@@ -4462,6 +4829,7 @@ PerformanceOverlayView performanceOverlayView;
 
     private void showGestureHint(int mode) {
         if (gestureHintView == null || isHidingOverlays || streamMenuOpen || shortcutRailOpen) return;
+        if (mode == GESTURE_HINT_DRAG && (prefConfig == null || !prefConfig.touchscreenTrackpad)) return;
         gestureHintHandler.removeCallbacks(gestureHintHideRunnable);
         gestureHintMode = mode;
         gestureHintView.animate().cancel();
@@ -5053,16 +5421,20 @@ PerformanceOverlayView performanceOverlayView;
             pendingPinch = pinching = directTwoFingerScrolling = threeFingerPanning = false;
         }
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            boolean wasViewportGesture = pinching || threeFingerPanning;
             boolean consumed = pinching || directTwoFingerScrolling || threeFingerPanning
                     || (!prefConfig.touchscreenTrackpad && pendingPinch);
             pendingPinch = pinching = directTwoFingerScrolling = threeFingerPanning = false;
+            if (wasViewportGesture) {
+                lastLocalViewportMotion = android.os.SystemClock.uptimeMillis();
+            }
             return consumed;
         }
         // Trackpad mode: 3-finger drag pans the zoomed canvas (leaving 2-finger drag free for scrolling).
         if (prefConfig.touchscreenTrackpad && viewport.isZoomed() && e.getPointerCount() == 3) {
-            float ratio = view == streamView ? viewport.scale : 1f;
-            float offsetX = view == streamView ? viewport.x : view.getX() - streamView.getLeft();
-            float offsetY = view == streamView ? viewport.y : view.getY() - streamView.getTop();
+            float ratio = view == streamView ? streamView.getScaleX() : 1f;
+            float offsetX = view == streamView ? streamView.getTranslationX() : view.getX() - streamView.getLeft();
+            float offsetY = view == streamView ? streamView.getTranslationY() : view.getY() - streamView.getTop();
             float mx3 = (e.getX(0) + e.getX(1) + e.getX(2)) / 3f * ratio + offsetX;
             float my3 = (e.getY(0) + e.getY(1) + e.getY(2)) / 3f * ratio + offsetY;
             if (action == MotionEvent.ACTION_POINTER_DOWN) {
@@ -5071,20 +5443,26 @@ PerformanceOverlayView performanceOverlayView;
                 threeFingerPanning = true;
                 threeFingerMidX = mx3;
                 threeFingerMidY = my3;
+                lastLocalViewportMotion = android.os.SystemClock.uptimeMillis();
                 return true;
             } else if (action == MotionEvent.ACTION_MOVE && threeFingerPanning) {
                 viewport.pan(mx3 - threeFingerMidX, my3 - threeFingerMidY);
                 applyViewport();
+                lastLocalViewportMotion = android.os.SystemClock.uptimeMillis();
                 threeFingerMidX = mx3;
                 threeFingerMidY = my3;
                 return true;
             } else if (action == MotionEvent.ACTION_POINTER_UP && threeFingerPanning) {
                 threeFingerPanning = false;
+                lastLocalViewportMotion = android.os.SystemClock.uptimeMillis();
                 return true;
             }
         }
         if (threeFingerPanning) {
-            if (action == MotionEvent.ACTION_POINTER_UP) threeFingerPanning = false;
+            if (action == MotionEvent.ACTION_POINTER_UP) {
+                threeFingerPanning = false;
+                lastLocalViewportMotion = android.os.SystemClock.uptimeMillis();
+            }
             return true;
         }
         if (action == MotionEvent.ACTION_POINTER_UP && !pinching && prefConfig.touchscreenTrackpad) {
@@ -5102,9 +5480,9 @@ PerformanceOverlayView performanceOverlayView;
             int i1 = upIdx <= 1 ? 2 : 1;
             if (e.getToolType(i0) == MotionEvent.TOOL_TYPE_FINGER &&
                     e.getToolType(i1) == MotionEvent.TOOL_TYPE_FINGER) {
-                float r = view == streamView ? viewport.scale : 1f;
-                float ox = view == streamView ? viewport.x : view.getX() - streamView.getLeft();
-                float oy = view == streamView ? viewport.y : view.getY() - streamView.getTop();
+                float r = view == streamView ? streamView.getScaleX() : 1f;
+                float ox = view == streamView ? streamView.getTranslationX() : view.getX() - streamView.getLeft();
+                float oy = view == streamView ? streamView.getTranslationY() : view.getY() - streamView.getTop();
                 pinchSpan = (float)Math.hypot(e.getX(i1) - e.getX(i0), e.getY(i1) - e.getY(i0)) * r;
                 pinchMidX = (e.getX(i0) + e.getX(i1)) * 0.5f * r + ox;
                 pinchMidY = (e.getY(i0) + e.getY(i1)) * 0.5f * r + oy;
@@ -5120,9 +5498,9 @@ PerformanceOverlayView performanceOverlayView;
             return pinching || directTwoFingerScrolling || (!prefConfig.touchscreenTrackpad && pendingPinch);
         }
 
-        float ratio = view == streamView ? viewport.scale : 1f;
-        float offsetX = view == streamView ? viewport.x : view.getX() - streamView.getLeft();
-        float offsetY = view == streamView ? viewport.y : view.getY() - streamView.getTop();
+        float ratio = view == streamView ? streamView.getScaleX() : 1f;
+        float offsetX = view == streamView ? streamView.getTranslationX() : view.getX() - streamView.getLeft();
+        float offsetY = view == streamView ? streamView.getTranslationY() : view.getY() - streamView.getTop();
         float span = (float)Math.hypot(e.getX(1) - e.getX(0), e.getY(1) - e.getY(0)) * ratio;
         float mx = (e.getX(0) + e.getX(1)) * 0.5f * ratio + offsetX;
         float my = (e.getY(0) + e.getY(1)) * 0.5f * ratio + offsetY;
@@ -5161,6 +5539,13 @@ PerformanceOverlayView performanceOverlayView;
                 if (prefConfig.touchscreenTrackpad) cancelActiveTouches();
                 pendingPinch = false;
                 pinching = true;
+                // Re-anchor at the gesture-recognition point so the initial touch-slop
+                // delta does not jump the focal point on the first active pinch frame.
+                pinchSpan = span;
+                pinchMidX = mx;
+                pinchMidY = my;
+                lastLocalViewportMotion = android.os.SystemClock.uptimeMillis();
+                return true;
             }
             if (directTwoFingerScrolling) {
                 if (conn != null) {
@@ -5176,16 +5561,20 @@ PerformanceOverlayView performanceOverlayView;
                 pinchMidY = my;
                 return true;
             }
-            boolean directPan = !prefConfig.touchscreenTrackpad && !zoomLocked;
+            // Keep the focal point locked under both fingers during pinch-zoom in both
+            // direct-touch and trackpad modes so natural midpoint drift does not shift the view.
+            boolean allowPanWithPinch = !zoomLocked;
             if (pinchSpan > 0 && span > 0) {
-                float anchorX = directPan ? pinchMidX : mx;
-                float anchorY = directPan ? pinchMidY : my;
-                viewport.pinch(span / pinchSpan, anchorX, anchorY);
-            }
-            if (directPan && viewport.isZoomed()) {
+                if (allowPanWithPinch) {
+                    viewport.pinchAndPan(span / pinchSpan, pinchMidX, pinchMidY, mx - pinchMidX, my - pinchMidY);
+                } else {
+                    viewport.pinch(span / pinchSpan, pinchMidX, pinchMidY);
+                }
+            } else if (allowPanWithPinch && viewport.isZoomed()) {
                 viewport.pan(mx - pinchMidX, my - pinchMidY);
             }
             applyViewport();
+            lastLocalViewportMotion = android.os.SystemClock.uptimeMillis();
             pinchSpan = span;
             pinchMidX = mx;
             pinchMidY = my;
@@ -7098,10 +7487,15 @@ private String hudModeKey(int mode) {
                 : new DecelerateInterpolator();
         if (open) {
             if (shortcutRailOpen) setShortcutRailOpen(false, false);
+            applyResponsiveStreamOverlayLayout();
+            if (performanceOverlayView != null) {
+                performanceOverlayView.setVisibility(View.GONE);
+            }
             updateStreamMenuSettingStates();
             refreshRightDock();
             streamMenuHandle.setVisibility(View.GONE);
             streamMenuPanel.setVisibility(View.VISIBLE);
+            streamMenuPanel.bringToFront();
             streamMenuPanel.setTranslationX(animate ? travel : restingOffset);
             streamMenuPanel.animate().translationX(restingOffset).setDuration(animate ? 220 : 0)
                     .setInterpolator(drawerEase).start();
@@ -7112,6 +7506,9 @@ private String hudModeKey(int mode) {
         }
 
         detachStreamDisplayControls();
+        if (performanceOverlayView != null && hudMode != HUD_MODE_OFF && !isHidingOverlays) {
+            performanceOverlayView.setVisibility(View.VISIBLE);
+        }
         if (streamMenuPanel.hasFocus()) streamView.requestFocus();
         if (animate && streamMenuPanel.getVisibility() == View.VISIBLE) {
             streamMenuPanel.animate().translationX(travel).setDuration(180)
@@ -7133,6 +7530,30 @@ private String hudModeKey(int mode) {
             }
         }
         updateStreamOverlayScrim();
+    }
+
+    private void showFirstTimeStreamOnboarding() {
+        if (television || layoutPrefs == null || isFinishing() || isDestroyed()) return;
+        if (layoutPrefs.getBoolean("stream_onboarding_seen", false)) return;
+        TextView banner = findViewById(R.id.streamOnboardingBanner);
+        if (banner == null || banner.getVisibility() == View.VISIBLE) return;
+        banner.setText((prefConfig != null && prefConfig.touchscreenTrackpad)
+                ? "拖动移动光标 · 双指轻点 = 右键 · 双指滚动"
+                : "单指点击/拖动 · 单指长按 = 右键 · 双指捏合缩放");
+        Runnable dismiss = () -> {
+            layoutPrefs.edit().putBoolean("stream_onboarding_seen", true).apply();
+            if (banner.getVisibility() != View.VISIBLE) return;
+            banner.animate().alpha(0f).setDuration(180).withEndAction(() -> banner.setVisibility(View.GONE)).start();
+        };
+        banner.setOnClickListener(v -> {
+            banner.removeCallbacks(dismiss);
+            dismiss.run();
+        });
+        banner.setAlpha(0f);
+        banner.setVisibility(View.VISIBLE);
+        banner.bringToFront();
+        banner.animate().alpha(1f).setDuration(220).start();
+        banner.postDelayed(dismiss, 8000L);
     }
 
     /** Plan B non-blocking 2.2s top toast pill for live hot-apply feedback. */
@@ -7964,6 +8385,40 @@ private String hudModeKey(int mode) {
                 int eventX = (int)(event.getX(actionIndex) + xOffset);
                 int eventY = (int)(event.getY(actionIndex) + yOffset);
 
+                // In direct touch mode, ignore a new single-finger gesture starting in the
+                // letterbox margin outside streamView's rendered video bounds, consuming its
+                // subsequent MOVE/UP/CANCEL events so they cannot trigger a phantom click.
+                // Drags that started inside and multi-touch gestures continue unaffected.
+                int actionMasked = event.getActionMasked();
+                if (actionMasked == MotionEvent.ACTION_DOWN) {
+                    ignoringLetterboxGesture = false;
+                    if (!prefConfig.touchscreenTrackpad
+                            && event.getPointerCount() == 1
+                            && streamView != null
+                            && streamView.getWidth() > 0 && streamView.getHeight() > 0) {
+                        float boundW = (view == streamView)
+                                ? streamView.getWidth()
+                                : streamView.getWidth() * streamView.getScaleX();
+                        float boundH = (view == streamView)
+                                ? streamView.getHeight()
+                                : streamView.getHeight() * streamView.getScaleY();
+                        if (eventX < 0 || eventY < 0 || eventX >= boundW || eventY >= boundH) {
+                            ignoringLetterboxGesture = true;
+                            return true;
+                        }
+                    }
+                } else if (ignoringLetterboxGesture) {
+                    if (actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+                        ignoringLetterboxGesture = false;
+                    } else if (actionMasked == MotionEvent.ACTION_MOVE) {
+                        return true;
+                    } else if (actionMasked == MotionEvent.ACTION_UP
+                            || actionMasked == MotionEvent.ACTION_CANCEL) {
+                        ignoringLetterboxGesture = false;
+                        return true;
+                    }
+                }
+
                 if (!prefConfig.touchscreenTrackpad && prefConfig.nativeMultiTouch && trySendTouchEvent(view, event)) {
                     // If this host supports touch events and native multi-touch is enabled,
                     // send it directly as a touch event.
@@ -8123,10 +8578,36 @@ private String hudModeKey(int mode) {
         return handleMotionEvent(view, event);
     }
 
+    private boolean isOutsideDirectTouchStreamBounds(View view, MotionEvent event) {
+        if (prefConfig == null || prefConfig.touchscreenTrackpad
+                || event.getPointerCount() != 1
+                || streamView == null
+                || streamView.getWidth() <= 0 || streamView.getHeight() <= 0) {
+            return false;
+        }
+        float xOffset = (view != streamView) ? -streamView.getX() : 0f;
+        float yOffset = (view != streamView) ? -streamView.getY() : 0f;
+        int actionIndex = event.getActionIndex();
+        float eventX = event.getX(actionIndex) + xOffset;
+        float eventY = event.getY(actionIndex) + yOffset;
+        float boundW = (view == streamView)
+                ? streamView.getWidth()
+                : streamView.getWidth() * streamView.getScaleX();
+        float boundH = (view == streamView)
+                ? streamView.getHeight()
+                : streamView.getHeight() * streamView.getScaleY();
+        return eventX < 0f || eventY < 0f || eventX >= boundW || eventY >= boundH;
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     @Override
     public boolean onTouch(View view, MotionEvent event) {
-        updateGestureHint(event);
+        int touchActionMasked = event.getActionMasked();
+        if (touchActionMasked == MotionEvent.ACTION_UP
+                || touchActionMasked == MotionEvent.ACTION_CANCEL
+                || !isOutsideDirectTouchStreamBounds(view, event)) {
+            updateGestureHint(event);
+        }
         if (event.getAction() == MotionEvent.ACTION_DOWN) {
             // Tell the OS not to buffer input events for us
             //
@@ -8785,6 +9266,7 @@ private String hudModeKey(int mode) {
                         spinner.dismiss();
                         spinner = null;
                     }
+                    showFirstTimeStreamOnboarding();
                 }
                 if (spinner != null && !firstVideoFrameRendered)
                     spinner.setMessage(getString(R.string.connection_waiting_first_frame));
@@ -9121,7 +9603,7 @@ public void onPerfUpdate(final PerformanceOverlayData data) {
                 if (!touchStats.isEmpty()) footers.add(touchStats);
             }
             performanceOverlayView.setRows(rows, footers);
-            if (hudMode != HUD_MODE_OFF && !isHidingOverlays) {
+            if (hudMode != HUD_MODE_OFF && !isHidingOverlays && !streamMenuOpen) {
                 performanceOverlayView.setVisibility(View.VISIBLE);
                 updatePerformanceOverlayGeometry();
             }

@@ -64,6 +64,7 @@ After=graphical-session.target pipewire-pulse.service
 Type=simple
 ExecStartPre=-/usr/bin/piulink-linux-host repair-desktop
 ExecStart=/usr/bin/piulink-linux-host run
+KillMode=control-group
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=15
@@ -77,6 +78,7 @@ DEB_DEPENDS = "libc6 (>= 2.31)"
 DEB_RECOMMENDS = (
     "libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0, "
     "libavcodec62 | libavcodec61 | libavcodec60 | libavcodec-extra, "
+    "gstreamer1.0-tools, gstreamer1.0-pipewire, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, "
     "libpipewire-0.3-0t64 | libpipewire-0.3-0, libpulse0, pulseaudio-utils, "
     "libx11-6, libxtst6, libva2, fonts-noto-cjk | fonts-wqy-microhei"
 )
@@ -110,6 +112,9 @@ def build_via_rust_suite(bin_dir: Path, out_dir: Path, version: str, arch: str, 
     ]
     if licenses and licenses.is_dir():
         cmd.extend(["--licenses", str(licenses)])
+    icon_src = ROOT / "assets/brand/exports/google-play/piulink-google-play-512.png"
+    if icon_src.is_file():
+        cmd.extend(["--icon", str(icon_src)])
     subprocess.run(cmd, check=True)
     return True
 
@@ -146,6 +151,8 @@ def build_via_dpkg_deb(bin_dir: Path, out_dir: Path, version: str, arch: str, li
         write_text(root / "usr/share/piulink-suite/version", version + "\n")
 
         icon_src = ROOT / "assets/brand/exports/google-play/piulink-google-play-512.png"
+        if not icon_src.is_file():
+            icon_src = ROOT / "apps/linux-suite/rust-suite/assets/piulink.png"
         if icon_src.is_file():
             icon_dst = root / "usr/share/icons/hicolor/512x512/apps/piulink.png"
             icon_dst.parent.mkdir(parents=True, exist_ok=True)
@@ -194,6 +201,9 @@ def build_via_dpkg_deb(bin_dir: Path, out_dir: Path, version: str, arch: str, li
             "  if command -v udevadm >/dev/null 2>&1; then\n"
             "    udevadm control --reload-rules >/dev/null 2>&1 || true\n"
             "    udevadm trigger /dev/uinput >/dev/null 2>&1 || true\n"
+            "  fi\n"
+            "  if command -v setcap >/dev/null 2>&1 && [ -x /usr/bin/piulink-stream-host ]; then\n"
+            "    setcap cap_sys_admin+p /usr/bin/piulink-stream-host >/dev/null 2>&1 || true\n"
             "  fi\n"
             "  if command -v gtk-update-icon-cache >/dev/null 2>&1; then\n"
             "    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || true\n"

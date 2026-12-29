@@ -1083,7 +1083,7 @@ pub(crate) fn VvRemoteHome(mut state: Signal<MatteUiState>) -> Element {
                                         p { class: "vv-muted", "粘贴对方的邀请链接，或选择包含邀请二维码的图片。" }
                                         textarea {
                                             class: "vv-field vv-assist-input",
-                                            placeholder: "粘贴邀请链接，或输入 IP / 主机名",
+                                            placeholder: "粘贴邀请链接、9 位远控码，或输入 IP / 主机名",
                                             value: "{assist_input}",
                                             disabled: busy || qr_import_busy,
                                             oninput: move |e| state.write().vv.assist_input = e.value(),

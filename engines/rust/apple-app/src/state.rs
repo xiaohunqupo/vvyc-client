@@ -233,7 +233,253 @@ pub struct AppItem {
 pub struct UpdatesState {
     pub has_offered: bool,
     pub offered_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offered_tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offered_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     pub previous_installer: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateReleaseInfo {
+    pub version: String,
+    pub tag: String,
+    pub name: String,
+    pub sha256: String,
+}
+
+fn parse_u64_strict(part: &str) -> Option<u64> {
+    let n = part.parse::<u64>().ok()?;
+    (n.to_string() == part).then_some(n)
+}
+
+fn parse_semver_triple(raw: &str) -> Option<(u64, u64, u64)> {
+    let clean = raw.trim().trim_start_matches(['v', 'V']);
+    if clean.is_empty() {
+        return None;
+    }
+    let mut parts = clean.split('.');
+    let major = parse_u64_strict(parts.next()?)?;
+    let minor = parse_u64_strict(parts.next()?)?;
+    let patch = parse_u64_strict(parts.next()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+pub fn is_newer_semver(candidate: &str, current: &str) -> bool {
+    match (parse_semver_triple(candidate), parse_semver_triple(current)) {
+        (Some(cand), Some(cur)) => cand > cur,
+        _ => false,
+    }
+}
+
+/// Parses stdout from `piulink-direct update check <channel> <installed>`.
+/// Returns `Ok(Some(release))` only when a newer release is available, `Ok(None)` when up to date.
+pub fn parse_direct_update_check_json(
+    stdout: &str,
+    installed: &str,
+) -> Result<Option<UpdateReleaseInfo>, String> {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() || trimmed == "null" {
+        return Ok(None);
+    }
+    let val: serde_json::Value =
+        serde_json::from_str(trimmed).map_err(|e| format!("解析更新响应失败：{e}"))?;
+    if val.is_null() {
+        return Ok(None);
+    }
+    let ver = val
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "更新响应缺少 version 字段。".to_owned())?;
+    if !is_newer_semver(ver, installed) {
+        return Ok(None);
+    }
+    let tag = val
+        .get("tag")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("v{ver}"));
+    let name = val
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_owned();
+    let sha256 = val
+        .get("sha256")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_owned();
+    Ok(Some(UpdateReleaseInfo {
+        version: ver.to_owned(),
+        tag,
+        name,
+        sha256,
+    }))
+}
+
+/// Unescapes DNS-SD decimal escape sequences (e.g. `\032` -> space) and backslash escapes.
+pub fn unescape_dns_sd_label(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            if i + 3 < bytes.len()
+                && bytes[i + 1].is_ascii_digit()
+                && bytes[i + 2].is_ascii_digit()
+                && bytes[i + 3].is_ascii_digit()
+            {
+                let d0 = (bytes[i + 1] - b'0') as u16;
+                let d1 = (bytes[i + 2] - b'0') as u16;
+                let d2 = (bytes[i + 3] - b'0') as u16;
+                let val = d0 * 100 + d1 * 10 + d2;
+                if val <= 255 {
+                    out.push(val as u8);
+                    i += 4;
+                    continue;
+                }
+            }
+            out.push(bytes[i + 1]);
+            i += 2;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| raw.to_owned())
+}
+
+/// Parses `dns-sd -B _nvstream._tcp local.` output, tracking Add/Rmv events in order.
+pub fn parse_dns_sd_browse_instances(output: &str) -> Vec<String> {
+    let mut active = std::collections::BTreeSet::new();
+    for line in output.lines() {
+        let mut tokens = line.split_whitespace();
+        let _ts = tokens.next();
+        let Some(action) = tokens.next() else {
+            continue;
+        };
+        if action != "Add" && action != "Rmv" {
+            continue;
+        }
+        let name = if let Some(idx) = line.find("_nvstream._tcp.") {
+            line[idx + "_nvstream._tcp.".len()..].trim()
+        } else if let Some(idx) = line.find("_nvstream._tcp") {
+            line[idx + "_nvstream._tcp".len()..].trim()
+        } else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let unescaped = unescape_dns_sd_label(name);
+        if action == "Add" {
+            active.insert(unescaped);
+        } else {
+            active.remove(&unescaped);
+        }
+    }
+    active.into_iter().collect()
+}
+
+/// Parses `dns-sd -L <instance> _nvstream._tcp local.` output into `(host, port)` targets.
+pub fn parse_dns_sd_lookup_targets(output: &str) -> Vec<(String, u16)> {
+    let mut out = Vec::new();
+    for line in output.lines() {
+        let Some(pos) = line.find("can be reached at ") else {
+            continue;
+        };
+        let rest = &line[pos + "can be reached at ".len()..];
+        let host_port = rest.split_whitespace().next().unwrap_or("");
+        let Some((host, port_str)) = host_port.rsplit_once(':') else {
+            continue;
+        };
+        let Ok(port) = port_str.parse::<u16>() else {
+            continue;
+        };
+        let host_clean = unescape_dns_sd_label(host.trim_end_matches('.'));
+        if !host_clean.is_empty() {
+            let entry = (host_clean, port);
+            if !out.contains(&entry) {
+                out.push(entry);
+            }
+        }
+    }
+    out
+}
+
+/// Parses `dns-sd -G v4v6 <host>` output into IP addresses (IPv4 preferred first).
+pub fn parse_dns_sd_addr_ips(output: &str) -> Vec<std::net::IpAddr> {
+    let mut v4 = Vec::new();
+    let mut v6 = Vec::new();
+    for line in output.lines() {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.len() < 6 || tokens[1] != "Add" {
+            continue;
+        }
+        for tok in tokens.iter().skip(4) {
+            let clean = tok.split('%').next().unwrap_or(tok);
+            if let Ok(ip) = clean.parse::<std::net::IpAddr>() {
+                match ip {
+                    std::net::IpAddr::V4(a) if !v4.contains(&std::net::IpAddr::V4(a)) => {
+                        v4.push(std::net::IpAddr::V4(a));
+                    }
+                    std::net::IpAddr::V6(a) if !v6.contains(&std::net::IpAddr::V6(a)) => {
+                        v6.push(std::net::IpAddr::V6(a));
+                    }
+                    _ => {}
+                }
+                break;
+            }
+        }
+    }
+    v4.extend(v6);
+    v4
+}
+
+/// Parses `/usr/sbin/arp -an` output into candidate RFC1918/CGNAT LAN IPv4 addresses,
+/// excluding incomplete entries, broadcast/multicast, loopback, and Clash TUN (`198.18.0.0/15`).
+pub fn parse_arp_an_lan_ipv4s(output: &str) -> Vec<std::net::Ipv4Addr> {
+    let mut out = Vec::new();
+    for line in output.lines() {
+        if line.contains("(incomplete)") || line.contains("permanent") {
+            continue;
+        }
+        let Some(open) = line.find('(') else {
+            continue;
+        };
+        let Some(close) = line[open + 1..].find(')') else {
+            continue;
+        };
+        let ip_str = &line[open + 1..open + 1 + close];
+        let Ok(ip) = ip_str.parse::<std::net::Ipv4Addr>() else {
+            continue;
+        };
+        let [a, b, _, d] = ip.octets();
+        let is_private_or_cgnat = a == 10
+            || (a == 172 && (16..=31).contains(&b))
+            || (a == 192 && b == 168)
+            || (a == 100 && (64..=127).contains(&b));
+        if !is_private_or_cgnat || d == 0 || d == 255 || ip.is_loopback() || ip.is_multicast() {
+            continue;
+        }
+        if !out.contains(&ip) {
+            out.push(ip);
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -399,6 +645,10 @@ pub struct HostSummaryState {
     pub pending_approval: Option<String>,
     pub pending_approval_id: Option<String>,
     pub pending_approval_can_trust: bool,
+    #[serde(default)]
+    pub remote_code: String,
+    #[serde(default)]
+    pub temp_password: String,
 }
 
 impl Default for HostSummaryState {
@@ -423,6 +673,8 @@ impl Default for HostSummaryState {
             pending_approval: None,
             pending_approval_id: None,
             pending_approval_can_trust: false,
+            remote_code: String::new(),
+            temp_password: String::new(),
         }
     }
 }
@@ -473,6 +725,7 @@ pub struct HostSettingsState {
     pub microphone_status: String,
     pub open_ssh_status: String,
     pub auto_start: bool,
+    #[serde(default = "default_true")]
     pub silent_start: bool,
     pub allow_public_direct: bool,
     pub public_direct: bool,
@@ -520,6 +773,14 @@ pub struct HostSettingsState {
     pub app_install_warning: Option<String>,
     #[serde(default)]
     pub app_bundle_path: String,
+    #[serde(default)]
+    pub gamepad_authorized: bool,
+    #[serde(default)]
+    pub gamepad_status: String,
+    #[serde(default)]
+    pub remote_code: String,
+    #[serde(default)]
+    pub temp_password: String,
 }
 
 fn default_true() -> bool {
@@ -546,7 +807,7 @@ impl Default for HostSettingsState {
             microphone_status: "就绪".into(),
             open_ssh_status: "已就绪".into(),
             auto_start: false,
-            silent_start: false,
+            silent_start: true,
             allow_public_direct: true,
             public_direct: true,
             session_guardian: true,
@@ -581,8 +842,154 @@ impl Default for HostSettingsState {
             app_translocated: false,
             app_install_warning: None,
             app_bundle_path: String::new(),
+            gamepad_authorized: false,
+            gamepad_status: String::new(),
+            remote_code: String::new(),
+            temp_password: String::new(),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct KeyMappingRule {
+    pub from: u8,
+    pub to: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyMapPreset {
+    #[default]
+    None,
+    AutoCrossOs,
+    SwapCtrlMeta,
+}
+
+impl KeyMapPreset {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::AutoCrossOs => "auto_cross_os",
+            Self::SwapCtrlMeta => "swap_ctrl_meta",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" | "auto_cross_os" | "auto-cross-os" => Self::AutoCrossOs,
+            "swap" | "swap_ctrl_meta" | "swap-ctrl-meta" | "ctrl_cmd" => Self::SwapCtrlMeta,
+            _ => Self::None,
+        }
+    }
+}
+
+pub fn swap_ctrl_meta_rules() -> [KeyMappingRule; 4] {
+    [
+        KeyMappingRule { from: 0xA2, to: 0x5B },
+        KeyMappingRule { from: 0x5B, to: 0xA2 },
+        KeyMappingRule { from: 0xA3, to: 0x5C },
+        KeyMappingRule { from: 0x5C, to: 0xA3 },
+    ]
+}
+
+pub fn resolve_effective_rules(
+    preset: KeyMapPreset,
+    cross_macos: bool,
+    custom_rules: &[KeyMappingRule],
+) -> Vec<KeyMappingRule> {
+    let mut table = [0u8; 256];
+    let apply_swap = match preset {
+        KeyMapPreset::None => false,
+        KeyMapPreset::SwapCtrlMeta => true,
+        KeyMapPreset::AutoCrossOs => cross_macos,
+    };
+    if apply_swap {
+        for r in swap_ctrl_meta_rules() {
+            table[r.from as usize] = r.to;
+        }
+    }
+    for r in custom_rules {
+        if r.from != 0 && r.to != 0 {
+            table[r.from as usize] = if r.from == r.to { 0 } else { r.to };
+        }
+    }
+    let mut out = Vec::new();
+    for from in 1u16..=255 {
+        let to = table[from as usize];
+        if to != 0 && to != from as u8 {
+            out.push(KeyMappingRule { from: from as u8, to });
+        }
+    }
+    out
+}
+
+pub fn format_spec(rules: &[KeyMappingRule]) -> String {
+    rules
+        .iter()
+        .filter(|r| r.from != 0 && r.to != 0 && r.from != r.to)
+        .map(|r| format!("{}={}", r.from, r.to))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Checks whether a remote host is macOS, preferring explicit `remote_os` metadata
+/// when available and falling back to hostname/display-name heuristics otherwise.
+pub fn is_likely_macos_host_with_os(
+    remote_os: Option<&str>,
+    host_name: &str,
+    display_name: &str,
+) -> bool {
+    if let Some(os) = remote_os.map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = os.to_ascii_lowercase();
+        if lower.contains("macos")
+            || lower.contains("darwin")
+            || lower.contains("osx")
+            || lower.contains("os x")
+            || lower == "mac"
+        {
+            return true;
+        }
+        if lower.contains("win")
+            || lower.contains("linux")
+            || lower.contains("ubuntu")
+            || lower.contains("debian")
+            || lower.contains("fedora")
+            || lower.contains("arch")
+            || lower.contains("android")
+            || lower.contains("ios")
+            || lower.contains("harmony")
+        {
+            return false;
+        }
+    }
+    is_likely_macos_host(host_name, display_name)
+}
+
+/// Heuristic for whether a remote host is macOS so `AutoCrossOs` on macOS client
+/// automatically activates Command<->Ctrl swap when connecting to Windows/Linux hosts.
+pub fn is_likely_macos_host(host_name: &str, display_name: &str) -> bool {
+    for raw in [host_name, display_name] {
+        let lower = raw.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            continue;
+        }
+        if lower.contains("macos")
+            || lower.contains("darwin")
+            || lower.contains("macbook")
+            || lower.contains("imac")
+            || lower.contains("mac mini")
+            || lower.contains("mac-mini")
+            || lower.contains("macmini")
+            || lower.contains("mac studio")
+            || lower.contains("mac-studio")
+            || lower.contains("mac pro")
+            || lower.contains("mac-pro")
+            || lower.contains("piulink mac")
+        {
+            return true;
+        }
+    }
+    false
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -611,6 +1018,10 @@ pub struct StreamSettingsState {
     pub mute_on_blur: bool,
     pub multiple_gamepads: bool,
     pub capture_system_keys: String,
+    #[serde(default = "default_key_map_preset")]
+    pub key_map_preset: String,
+    #[serde(default)]
+    pub key_mappings: Vec<KeyMappingRule>,
     #[serde(default)]
     pub auto_microphone_on_demand: bool,
     pub background_gamepad: bool,
@@ -645,6 +1056,10 @@ fn default_audio_sink() -> String {
     "default".into()
 }
 
+fn default_key_map_preset() -> String {
+    "none".into()
+}
+
 impl Default for StreamSettingsState {
     fn default() -> Self {
         Self {
@@ -671,6 +1086,8 @@ impl Default for StreamSettingsState {
             mute_on_blur: false,
             multiple_gamepads: false,
             capture_system_keys: "fullscreen".into(),
+            key_map_preset: default_key_map_preset(),
+            key_mappings: Vec::new(),
             auto_microphone_on_demand: false,
             background_gamepad: false,
             swap_gamepad_face_buttons: false,
@@ -789,7 +1206,7 @@ impl AppleAppState {
             is_mac: !is_ios,
             update_channel: update_channel.into(),
             app_store: false,
-            version: "0.2.296-rust".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
             machine_name: "PiuLink Mac".into(),
             selected: None,
             busy: false,
@@ -930,6 +1347,8 @@ impl AppleAppState {
         self.host_summary.active_session_peer = self.host_settings.active_session_peer.clone();
         self.host_summary.input_access_allowed = self.host_settings.input_access_allowed;
         self.host_summary.screen_access_allowed = self.host_settings.screen_access_allowed;
+        self.host_summary.remote_code = self.host_settings.remote_code.clone();
+        self.host_summary.temp_password = self.host_settings.temp_password.clone();
         self.host_summary.pending_approval_can_trust = false;
         if let Some(ref pending) = self.host_settings.pending_approval {
             self.host_summary.pending_approval = Some(pending.device_name.clone());
@@ -1010,5 +1429,124 @@ mod invite_pin_tests {
         assert_eq!(id2.as_deref(), Some(host_id));
 
         assert_eq!(extract_invite_host_pin_and_id("192.168.1.50:48989"), (None, None));
+    }
+
+    #[test]
+    fn semver_and_direct_update_check_json_parse_correctly() {
+        use super::{is_newer_semver, parse_direct_update_check_json};
+
+        assert!(is_newer_semver("0.7.9", "0.7.8"));
+        assert!(is_newer_semver("v0.7.9", "0.7.3"));
+        assert!(!is_newer_semver("0.7.9", "0.7.9"));
+        assert!(!is_newer_semver("0.7.3", "0.7.9"));
+        assert!(!is_newer_semver("0.7.9", ""));
+        // Strict 3-part major.minor.patch matching tunnel/src/updates.rs.
+        assert!(!is_newer_semver("0.8", "0.7.9"));
+        assert!(!is_newer_semver("0.8.0-beta.1", "0.7.9"));
+        assert!(!is_newer_semver("0.08.0", "0.7.9"));
+        assert!(!is_newer_semver("0.8.0.1", "0.7.9"));
+
+        assert_eq!(parse_direct_update_check_json("null\n", "0.7.9").unwrap(), None);
+        assert_eq!(parse_direct_update_check_json("", "0.7.9").unwrap(), None);
+
+        let newer_json = r#"{"version":"0.7.9","tag":"v0.7.9","name":"PiuLink-v0.7.9-macos-arm64-unsigned.zip","sha256":"abc123"}"#;
+        let rel = parse_direct_update_check_json(newer_json, "0.7.8")
+            .unwrap()
+            .expect("should detect newer release");
+        assert_eq!(rel.version, "0.7.9");
+        assert_eq!(rel.tag, "v0.7.9");
+        assert_eq!(rel.sha256, "abc123");
+
+        // Same or older version must not be offered as an update.
+        assert_eq!(parse_direct_update_check_json(newer_json, "0.7.9").unwrap(), None);
+        assert_eq!(parse_direct_update_check_json(newer_json, "0.8.0").unwrap(), None);
+    }
+
+    #[test]
+    fn dns_sd_and_arp_parsers_handle_escapes_rmv_and_lan_hosts() {
+        use super::{
+            parse_arp_an_lan_ipv4s, parse_dns_sd_addr_ips, parse_dns_sd_browse_instances,
+            parse_dns_sd_lookup_targets, unescape_dns_sd_label,
+        };
+        use std::net::{IpAddr, Ipv4Addr};
+
+        assert_eq!(unescape_dns_sd_label(r"Alice\032MacBook\.Pro"), "Alice MacBook.Pro");
+
+        let browse = "\
+Browsing for _nvstream._tcp.local.
+Timestamp     A/R    Flags  if Domain               Service Type         Instance Name
+12:00:00.001  Add        2   6 local.               _nvstream._tcp.      Win\\032Desktop
+12:00:00.002  Add        2   6 local.               _nvstream._tcp.      StaleBox
+12:00:00.003  Rmv        0   6 local.               _nvstream._tcp.      StaleBox
+";
+        assert_eq!(parse_dns_sd_browse_instances(browse), vec!["Win Desktop"]);
+
+        let lookup = "\
+Lookup Win Desktop._nvstream._tcp.local
+12:00:00.100  Win\\032Desktop._nvstream._tcp.local. can be reached at WIN-PC.local.:48989 (interface 6)
+";
+        assert_eq!(
+            parse_dns_sd_lookup_targets(lookup),
+            vec![("WIN-PC.local".to_owned(), 48989)]
+        );
+
+        let addr_out = "\
+Timestamp     A/R    Flags if Hostname                               Address                                      TTL
+12:00:00.200  Add 40000002  6 WIN-PC.local.                          fe80::1%en0                                  120
+12:00:00.201  Add        2  6 WIN-PC.local.                          192.168.1.42                                 120
+";
+        let ips = parse_dns_sd_addr_ips(addr_out);
+        assert_eq!(ips[0], IpAddr::V4(Ipv4Addr::new(192, 168, 1, 42)));
+
+        let arp = "\
+? (192.168.1.1) at aa:bb:cc:dd:ee:01 on en0 ifscope [ethernet]
+? (192.168.1.42) at aa:bb:cc:dd:ee:02 on en0 ifscope [ethernet]
+? (192.168.1.99) at (incomplete) on en0 ifscope [ethernet]
+? (192.168.1.255) at ff:ff:ff:ff:ff:ff on en0 ifscope [ethernet]
+? (224.0.0.251) at 1:0:5e:0:0:fb on en0 ifscope permanent [ethernet]
+? (198.18.0.1) at aa:bb:cc:dd:ee:03 on utun3 [ethernet]
+";
+        assert_eq!(
+            parse_arp_an_lan_ipv4s(arp),
+            vec![Ipv4Addr::new(192, 168, 1, 1), Ipv4Addr::new(192, 168, 1, 42)]
+        );
+    }
+
+    #[test]
+    fn key_mapping_preset_and_custom_rules_resolve_and_format_spec() {
+        use super::{
+            format_spec, is_likely_macos_host, resolve_effective_rules, KeyMapPreset,
+            KeyMappingRule,
+        };
+
+        assert!(!is_likely_macos_host("WIN-DESKTOP", "Office PC"));
+        assert!(!is_likely_macos_host("atipiu-home", "Linux Box"));
+        assert!(is_likely_macos_host("Mac-mini.local", "Mac mini"));
+        assert!(is_likely_macos_host("Alice-MacBook-Pro", "Work"));
+        assert!(!super::is_likely_macos_host_with_os(Some("windows"), "Mac-mini.local", "Mac mini"));
+        assert!(!super::is_likely_macos_host_with_os(Some("Linux"), "MacBook-Pro", "Work"));
+        assert!(super::is_likely_macos_host_with_os(Some("macOS 15.3"), "WIN-DESKTOP", "Office PC"));
+        assert!(super::is_likely_macos_host_with_os(None, "Mac-mini.local", "Mac mini"));
+
+        // AutoCrossOs against Windows/Linux (cross_macos = true) + CapsLock -> Ctrl(L)
+        let rules = resolve_effective_rules(
+            KeyMapPreset::parse("auto_cross_os"),
+            true,
+            &[KeyMappingRule { from: 20, to: 162 }],
+        );
+        let spec = format_spec(&rules);
+        assert!(spec.contains("20=162"));
+        assert!(spec.contains("91=162"));
+        assert!(spec.contains("162=91"));
+        assert!(spec.contains("92=163"));
+        assert!(spec.contains("163=92"));
+
+        // AutoCrossOs against macOS host (cross_macos = false) only keeps custom rules.
+        let mac_rules = resolve_effective_rules(
+            KeyMapPreset::AutoCrossOs,
+            false,
+            &[KeyMappingRule { from: 65, to: 66 }, KeyMappingRule { from: 66, to: 65 }],
+        );
+        assert_eq!(format_spec(&mac_rules), "65=66,66=65");
     }
 }

@@ -366,6 +366,7 @@ fn request_single<T: DeserializeOwned>(
         .max_redirects(0)
         .http_status_as_error(false)
         .timeout_global(Some(DIRECTORY_TIMEOUT))
+        .proxy(None)
         .build()
         .into();
     let header = Zeroizing::new(format!("Bearer {room}"));
@@ -634,10 +635,10 @@ fn connect(invite: &Invite<'_>, cancelled: &AtomicBool) -> Result<native::Tunnel
             format!("P2P 通道已建立，但本机转发端口被占用或无权绑定（{detail}）。常见原因是本机正在运行 vvyc Host / 被控端服务（占用了 58984 / 58989 / 59010 等端口）；请先停止本机被控端服务后重试。")
         }
         native::Failure::Negotiation(detail) if public_direct == Some("enabled") => {
-            format!("主机报告公网入口已开启，但本次 P2P 打洞未成功（{detail}）。请检查当前网络是否允许 UDP，或切换网络重试。")
+            format!("主机报告公网入口已开启，但本次 P2P 打洞未成功（{detail}）。请检查当前网络是否允许 UDP，或切换网络重试。如果愿意给个机会的话，请先升级到最新版本；若问题仍然存在，欢迎加 QQ 群 1132220579 @群主定向微调。")
         }
         native::Failure::Negotiation(detail) => {
-            format!("本次 P2P 打洞未成功（{detail}）。请检查对方电脑的「允许公网直连」，或切换网络重试。")
+            format!("本次 P2P 打洞未成功（{detail}）。请检查对方电脑的「允许公网直连」，或切换网络重试。如果愿意给个机会的话，请先升级到最新版本；若问题仍然存在，欢迎加 QQ 群 1132220579 @群主定向微调。")
         }
     } })?;
     check(cancelled)?;

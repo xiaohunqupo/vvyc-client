@@ -2,17 +2,17 @@
   "version": 1,
   "items": [
     {
-      "id": "release-0.7.9",
-      "title": "PiuLink v0.7.9 已发布（三端播放器画布缩放与指针映射、Windows 全屏/HUD 修复、macOS 原生全屏与修饰键修复、多屏热切与全仓审计加固）",
-      "body": "Windows（x64）、Android（Universal + arm64-v8a）、macOS（Apple Silicon）与 Linux（amd64）已更新至 0.7.9：Windows、macOS 与 Linux 桌面播放器新增 100%–200% 画布缩放及缩放态精准指针映射；修复 Windows 全屏误触提示与 HUD 左侧边缘裁切问题；macOS 播放器支持原生 Ctrl+Cmd+F 全屏并修复 Caps Lock 与修饰键状态同步；加固三端多屏热切 requestId 绑定与状态收敛（B361），并完成 CLI/MCP/QoS/CNG/日志脱敏/Trace/Android Host 全仓审计修复（B360）。iOS、HarmonyOS 与 macOS x64 本次小版本暂未重新构建。",
+      "id": "release-0.8.1",
+      "title": "PiuLink v0.8.1 已发布（P2P 系统代理直连与光猫防黑洞、全平台剪贴板修复、多设备同控 Phase 1）",
+      "body": "Windows（x64）、Android（Universal + arm64-v8a）、macOS（Apple Silicon）、Linux（amd64）与 iOS（arm64）已更新至 0.8.1：全面补齐 P2P 信令系统代理直连旁路、双池/对称 NAT 穿透与家用光猫五元组预算保护（含邀请轮换主动 revoke）；修复 macOS / HarmonyOS / Windows / Linux / Web 全平台剪贴板跨端阻断与隐私过滤；Windows Host 落地多设备同时控制 Phase 1（Apollo 权限位掩码、多槽位门控、副端断连不杀主端、Neko 键鼠租约仲裁与全局手柄槽位池）；同步修复 Windows 浮条与尾帧重呈现、Linux X11 滚轮/浮条、Android 原生缩放与 IME 修饰键等专项审计问题。HarmonyOS 与 macOS x64 源码已同步至 0.8.1，本次暂未重打二进制。",
       "locales": {
         "en": {
-          "title": "PiuLink v0.7.9 Released (Desktop Viewport Zoom & Pointer Mapping, Windows Fullscreen/HUD Fixes, macOS Native Fullscreen & Modifier Fixes, Multi-Display & Audit Hardening)",
-          "body": "Windows (x64), Android (Universal + arm64-v8a), macOS (Apple Silicon), and Linux (amd64) are updated to 0.7.9: adds 100%–200% viewport zoom with accurate pointer mapping across Windows, macOS, and Linux desktop players; fixes Windows fullscreen spurious toast and HUD left-edge clipping; adds native Ctrl+Cmd+F fullscreen and Caps Lock/modifier state fixes on macOS; hardens three-platform multi-display hot-switch requestId binding and state convergence (B361); and lands comprehensive audit fixes across CLI, MCP, QoS probing, Windows CNG keys, UTF-8 log redaction, tracing, and Android Host (B360). iOS, HarmonyOS, and macOS x64 are not rebuilt in this minor release."
+          "title": "PiuLink v0.8.1 Released: P2P Proxy Bypass & ONT Conntrack Protection, Cross-Platform Clipboard Fixes & Multi-Device Phase 1",
+          "body": "Windows (x64), Android (Universal + arm64-v8a), macOS (Apple Silicon), Linux (amd64), and iOS (arm64) are updated to 0.8.1: bypasses system proxies across all P2P signaling paths, hardens dual-pool/symmetric NAT traversal with ONT 5-tuple budgets and active invite revoke; fixes cross-platform clipboard sync and privacy filtering across macOS, HarmonyOS, Windows, Linux, and Web; ships Multi-Device Concurrent Control Phase 1 on Windows Host (Apollo permission bitmasks, multi-slot gates, non-destructive secondary disconnect, Neko KBM lease arbiter, and global gamepad slot pool); and resolves B424–B428 audit findings across Windows, Linux, Android, and HarmonyOS. HarmonyOS and macOS x64 source are synced to 0.8.1 without new binaries in this release."
         },
         "zh-TW": {
-          "title": "PiuLink v0.7.9 已發布（三端播放器畫布縮放與指標映射、Windows 全螢幕/HUD 修復、macOS 原生全螢幕與修飾鍵修復、多螢幕熱切與全倉審計加固）",
-          "body": "Windows（x64）、Android（Universal + arm64-v8a）、macOS（Apple Silicon）與 Linux（amd64）已更新至 0.7.9：Windows、macOS 與 Linux 桌面播放器新增 100%–200% 畫布縮放及縮放態精準指標映射；修復 Windows 全螢幕誤觸提示與 HUD 左側邊緣裁切問題；macOS 播放器支援原生 Ctrl+Cmd+F 全螢幕並修復 Caps Lock 與修飾鍵狀態同步；加固三端多螢幕熱切 requestId 綁定與狀態收斂（B361），並完成 CLI/MCP/QoS/CNG/日誌脫敏/Trace/Android Host 全倉審計修復（B360）。iOS、HarmonyOS 與 macOS x64 本次小版本暫未重新建置。"
+          "title": "PiuLink v0.8.1 已發布（P2P 系統代理直連與光貓防黑洞、全平台剪貼簿修復、多裝置同控 Phase 1）",
+          "body": "Windows（x64）、Android（Universal + arm64-v8a）、macOS（Apple Silicon）、Linux（amd64）與 iOS（arm64）已更新至 0.8.1：全面補齊 P2P 信令系統代理直連旁路、雙池/對稱 NAT 穿透與家用光貓五元組預算保護（含邀請輪換主動 revoke）；修復 macOS / HarmonyOS / Windows / Linux / Web 全平台剪貼簿跨端阻斷與隱私過濾；Windows Host 落地多裝置同時控制 Phase 1（Apollo 權限位遮罩、多槽位門控、副端斷連不殺主端、Neko 鍵鼠租約仲裁與全域手把槽位池）；同步修復 Windows 浮條與尾幀重呈現、Linux X11 滾輪/浮條、Android 原生縮放與 IME 修飾鍵等專項審計問題。HarmonyOS 與 macOS x64 原始碼已同步至 0.8.1，本次暫未重打二進位檔。"
         }
       }
     }

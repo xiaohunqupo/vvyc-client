@@ -32,6 +32,9 @@ use crate::{
     ClientPaths, UiPrefs, DEFAULT_COMPANION_PORT,
 };
 
+const SELF_CONNECT_ERROR_MSG: &str =
+    "不能连接本机作为远程主机：该地址指向当前这台电脑，请在另一台设备上使用「远程邀请」连接本机。";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SmokeAck {
@@ -309,7 +312,7 @@ fn trigger_file_queue_drainer(paths: ClientPaths, worker: Arc<FileQueueWorker>) 
                 let companion_port = rec.companion_port.unwrap_or(DEFAULT_COMPANION_PORT);
                 let pinned_fp = crate::require_pinned_host_fp(rec)?;
                 if local_host::is_self_host_address(&host) {
-                    anyhow::bail!("不能连接本机作为远程主机。");
+                    anyhow::bail!(SELF_CONNECT_ERROR_MSG);
                 }
                 let identity = gamestream::ClientIdentity::load_or_create(&paths.identity_dir())?;
                 let uploaded = companion::upload_transfer_file(
@@ -879,13 +882,23 @@ fn resolve_transfer_target(
         .preferred_address()
         .ok_or_else(|| anyhow::anyhow!("host '{}' has no address", rec.name))?;
     if local_host::is_self_host_address(host) {
-        anyhow::bail!("不能连接本机作为远程主机。");
+        anyhow::bail!(SELF_CONNECT_ERROR_MSG);
     }
     let pinned_fp = crate::require_pinned_host_fp(rec)?;
     let companion_port = parse_valid_port(body.get("companionPort"), "companionPort")?
         .or(rec.companion_port)
         .unwrap_or(DEFAULT_COMPANION_PORT);
     Ok((rec.uuid.clone(), host.to_string(), companion_port, pinned_fp))
+}
+
+fn resolve_invite_or_remote_code(raw: &str, servers: &[String]) -> Result<String> {
+    let trimmed = raw.trim();
+    if let Some(code) = piulink_tunnel::mobile_compat::normalize_remote_code(trimmed) {
+        let resolved = piulink_tunnel::mobile_compat::resolve_remote_code(servers, &code)
+            .map_err(|e| anyhow::anyhow!(e))?;
+        return Ok(resolved.invite_url);
+    }
+    Ok(trimmed.to_string())
 }
 
 fn dispatch_api(
@@ -935,6 +948,67 @@ fn dispatch_api(
             }
             if let Some(v) = body.get("captureSystemKeys").and_then(Value::as_bool) {
                 ui.capture_system_keys = v;
+            }
+            let host_scope = body
+                .get("hostUuid")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty());
+            let preset_update = body
+                .get("keyMapPreset")
+                .and_then(Value::as_str)
+                .map(piulink_client_app::key_mapping::KeyMapPreset::parse);
+            let rules_update = if let Some(arr) = body.get("keyMappings").and_then(Value::as_array)
+            {
+                let mut parsed = Vec::with_capacity(arr.len());
+                for (idx, item) in arr.iter().enumerate() {
+                    let from_u64 = item
+                        .get("from")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| anyhow::anyhow!("keyMappings[{idx}].from must be an integer 1..=255"))?;
+                    let to_u64 = item
+                        .get("to")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| anyhow::anyhow!("keyMappings[{idx}].to must be an integer 1..=255"))?;
+                    let from = u8::try_from(from_u64)
+                        .ok()
+                        .filter(|v| *v != 0)
+                        .ok_or_else(|| anyhow::anyhow!("keyMappings[{idx}].from must be 1..=255"))?;
+                    let to = u8::try_from(to_u64)
+                        .ok()
+                        .filter(|v| *v != 0)
+                        .ok_or_else(|| anyhow::anyhow!("keyMappings[{idx}].to must be 1..=255"))?;
+                    if from == to {
+                        anyhow::bail!("keyMappings[{idx}]: self-mapping ({from}->{to}) is not allowed");
+                    }
+                    parsed.push(piulink_client_app::key_mapping::KeyMappingRule { from, to });
+                }
+                Some(parsed)
+            } else if let Some(spec) = body.get("keyMap").and_then(Value::as_str) {
+                Some(
+                    piulink_client_app::key_mapping::parse_key_mapping_spec_strict(spec)
+                        .map_err(|e| anyhow::anyhow!("invalid keyMap: {e}"))?,
+                )
+            } else {
+                None
+            };
+            if preset_update.is_some() || rules_update.is_some() {
+                if let Some(host_uuid) = host_scope {
+                    let entry = ui.host_key_maps.entry(host_uuid).or_default();
+                    if let Some(p) = preset_update {
+                        entry.key_map_preset = Some(p);
+                    }
+                    if let Some(r) = rules_update {
+                        entry.key_mappings = Some(r);
+                    }
+                } else {
+                    if let Some(p) = preset_update {
+                        ui.key_map_preset = p;
+                    }
+                    if let Some(r) = rules_update {
+                        ui.key_mappings = r;
+                    }
+                }
             }
             crate::save_ui_prefs(&state.paths, &ui)?;
             let mut ipc_notes: Vec<String> = Vec::new();
@@ -1025,11 +1099,56 @@ fn dispatch_api(
         "hosts/save" => {
             let name = body["name"].as_str().unwrap_or("").trim();
             let address = body["address"].as_str().unwrap_or("").trim();
-            if name.is_empty() || address.is_empty() {
+            if address.is_empty() {
+                anyhow::bail!("host address is required");
+            }
+            if piulink_tunnel::mobile_compat::normalize_remote_code(address).is_some()
+                || address.contains("/join#")
+            {
+                let configured_servers = load_rendezvous_servers(&state.paths);
+                let effective_url = resolve_invite_or_remote_code(address, &configured_servers)?;
+                let parsed = invite::parse_invite_link(&effective_url)?;
+                let effective_name = if name.is_empty() {
+                    format!("Host-{}", &parsed.host_id[..8])
+                } else {
+                    name.to_string()
+                };
+                let (addr, port) =
+                    if let Some((hint_addr, hint_port)) = invite::best_local_hint(&parsed) {
+                        (hint_addr, hint_port)
+                    } else {
+                        match p2p_tunnel::resolve_presence_concurrent(&parsed, &configured_servers)
+                        {
+                            Ok((_, presence)) => {
+                                let best_ip = presence.addresses.first().cloned().unwrap_or_default();
+                                if best_ip.trim().is_empty() {
+                                    anyhow::bail!("远控码/邀请链接未解析到可用主机地址，请确认被控端在线或改用局域网地址");
+                                }
+                                (best_ip, None)
+                            }
+                            Err(err) => {
+                                anyhow::bail!("远控码/邀请链接解析失败，未能获取主机地址: {err}");
+                            }
+                        }
+                    };
+                if local_host::is_self_host_address(&addr) {
+                    anyhow::bail!(SELF_CONNECT_ERROR_MSG);
+                }
+                let rec = save_host_record(
+                    &state.paths,
+                    &parsed.host_id,
+                    &effective_name,
+                    &addr,
+                    port,
+                    None,
+                )?;
+                return Ok(serde_json::to_value(rec)?);
+            }
+            if name.is_empty() {
                 anyhow::bail!("host name and address are required");
             }
             if local_host::is_self_host_address(address) {
-                anyhow::bail!("不能连接本机作为远程主机。");
+                anyhow::bail!(SELF_CONNECT_ERROR_MSG);
             }
             let uuid = body["uuid"]
                 .as_str()
@@ -1051,13 +1170,14 @@ fn dispatch_api(
         }
         "hosts/import-invite" => {
             let url = body["url"].as_str().unwrap_or("");
-            let parsed = invite::parse_invite_link(url)?;
+            let configured_servers = load_rendezvous_servers(&state.paths);
+            let effective_url = resolve_invite_or_remote_code(url, &configured_servers)?;
+            let parsed = invite::parse_invite_link(&effective_url)?;
             let name = body["name"]
                 .as_str()
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("Host-{}", &parsed.host_id[..8]));
-            let configured_servers = load_rendezvous_servers(&state.paths);
             let (addr, port, resolved_server, resolved_addresses) =
                 if let Some((hint_addr, hint_port)) = invite::best_local_hint(&parsed) {
                     (hint_addr, hint_port, None, Vec::new())
@@ -1075,6 +1195,9 @@ fn dispatch_api(
                         }
                     }
                 };
+            if local_host::is_self_host_address(&addr) {
+                anyhow::bail!(SELF_CONNECT_ERROR_MSG);
+            }
             let rec = save_host_record(&state.paths, &parsed.host_id, &name, &addr, port, None)?;
             Ok(json!({
                 "host": rec,
@@ -1086,8 +1209,9 @@ fn dispatch_api(
         "hosts/p2p-resolve" => {
             state.cleanup_p2p_tunnels();
             let url = body["url"].as_str().unwrap_or("");
-            let parsed = invite::parse_invite_link(url)?;
             let configured_servers = load_rendezvous_servers(&state.paths);
+            let effective_url = resolve_invite_or_remote_code(url, &configured_servers)?;
+            let parsed = invite::parse_invite_link(&effective_url)?;
             let (winner, presence) =
                 p2p_tunnel::resolve_presence_concurrent(&parsed, &configured_servers)?;
             Ok(json!({
@@ -1098,8 +1222,9 @@ fn dispatch_api(
         "hosts/p2p-open" => {
             state.cleanup_p2p_tunnels();
             let url = body["url"].as_str().unwrap_or("");
-            let parsed = invite::parse_invite_link(url)?;
             let configured_servers = load_rendezvous_servers(&state.paths);
+            let effective_url = resolve_invite_or_remote_code(url, &configured_servers)?;
+            let parsed = invite::parse_invite_link(&effective_url)?;
             let identity = gamestream::ClientIdentity::load_or_create(&state.paths.identity_dir())?;
             let tunnel =
                 p2p_tunnel::connect_p2p_invite_with_servers(&parsed, &identity, &configured_servers)?;
@@ -1197,13 +1322,48 @@ fn dispatch_api(
             let uuid = body["uuid"].as_str().unwrap_or("");
             let port =
                 parse_valid_port(body.get("port"), "port")?.unwrap_or(DEFAULT_COMPANION_PORT);
-            let password = body.get("password").and_then(Value::as_str);
+            let explicit_password = body.get("password").and_then(Value::as_str);
+            let remember_password = body.get("rememberPassword").and_then(Value::as_bool);
             let invitation = body.get("invitation").and_then(Value::as_str);
             let request_approval = body
                 .get("requestApproval")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            let auth_timeout = if password.is_none() && request_approval {
+            let id_dir = state.paths.identity_dir();
+            let pwd_store_dir = id_dir.parent().unwrap_or(&id_dir);
+
+            // If no explicit password was supplied, try a remembered password once first.
+            if explicit_password.is_none() {
+                if let Some(saved_pwd) =
+                    crate::remembered_passwords::load_password(pwd_store_dir, uuid)
+                {
+                    let auto_res = crate::authorize_and_connect_host_with_options(
+                        &state.paths,
+                        uuid,
+                        port,
+                        Some(&saved_pwd),
+                        invitation,
+                        false,
+                        Duration::from_secs(15),
+                    );
+                    if let Ok(ref res) = auto_res {
+                        if res.ready_for_app_list
+                            || res.status == "Authorized"
+                            || res.status == "AlreadyAuthorized"
+                        {
+                            return Ok(serde_json::to_value(res)?);
+                        }
+                        if res.status == "RateLimited" {
+                            return Ok(serde_json::to_value(res)?);
+                        }
+                        if res.status == "PasswordRejected" || res.status == "InvalidPassword" {
+                            crate::remembered_passwords::remove_password(pwd_store_dir, uuid);
+                        }
+                    }
+                }
+            }
+
+            let auth_timeout = if explicit_password.is_none() && request_approval {
                 // No short timeout while waiting for interactive host owner approval.
                 Duration::from_secs(3600)
             } else {
@@ -1213,11 +1373,25 @@ fn dispatch_api(
                 &state.paths,
                 uuid,
                 port,
-                password,
+                explicit_password,
                 invitation,
                 request_approval,
                 auth_timeout,
             )?;
+            if let Some(pwd) = explicit_password {
+                if res.ready_for_app_list
+                    || res.status == "Authorized"
+                    || res.status == "AlreadyAuthorized"
+                {
+                    if remember_password == Some(true) {
+                        let _ = crate::remembered_passwords::save_password(pwd_store_dir, uuid, pwd);
+                    } else if remember_password == Some(false) {
+                        crate::remembered_passwords::remove_password(pwd_store_dir, uuid);
+                    }
+                } else if res.status == "PasswordRejected" || res.status == "InvalidPassword" {
+                    crate::remembered_passwords::remove_password(pwd_store_dir, uuid);
+                }
+            }
             Ok(serde_json::to_value(res)?)
         }
         "hosts/wake" => {
@@ -1242,7 +1416,7 @@ fn dispatch_api(
                 .preferred_address()
                 .ok_or_else(|| anyhow::anyhow!("host has no address"))?;
             if local_host::is_self_host_address(host) {
-                anyhow::bail!("不能连接本机作为远程主机。");
+                anyhow::bail!(SELF_CONNECT_ERROR_MSG);
             }
             let identity = gamestream::ClientIdentity::load_or_create(&state.paths.identity_dir())?;
             let apps = gamestream::fetch_app_list(
@@ -1266,7 +1440,7 @@ fn dispatch_api(
                 .preferred_address()
                 .ok_or_else(|| anyhow::anyhow!("host has no address"))?;
             if local_host::is_self_host_address(host) {
-                anyhow::bail!("不能连接本机作为远程主机。");
+                anyhow::bail!(SELF_CONNECT_ERROR_MSG);
             }
             let companion_port = rec.companion_port.unwrap_or(DEFAULT_COMPANION_PORT);
             let identity = gamestream::ClientIdentity::load_or_create(&state.paths.identity_dir())?;
@@ -1301,7 +1475,7 @@ fn dispatch_api(
                 .preferred_address()
                 .ok_or_else(|| anyhow::anyhow!("host has no address"))?;
             if local_host::is_self_host_address(host) {
-                anyhow::bail!("不能连接本机作为远程主机。");
+                anyhow::bail!(SELF_CONNECT_ERROR_MSG);
             }
             let global_prefs = load_prefs(&state.paths)?;
             let prefs = rec.effective_stream_prefs(&global_prefs);
@@ -1357,6 +1531,28 @@ fn dispatch_api(
             cfg.capture_system_keys = rec
                 .capture_system_keys
                 .unwrap_or(ui_prefs.capture_system_keys);
+            let req_key_map = body
+                .get("keyMap")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let req_key_map_preset = body
+                .get("keyMapPreset")
+                .and_then(Value::as_str)
+                .map(piulink_client_app::key_mapping::KeyMapPreset::parse);
+            let remote_is_macos = body
+                .get("remoteIsMacos")
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| {
+                    crate::infer_remote_is_macos(&rec.name, cfg.app_version.as_deref())
+                });
+            cfg.key_map = crate::resolve_effective_key_map_spec(
+                &ui_prefs,
+                Some(uuid),
+                remote_is_macos,
+                req_key_map_preset,
+                req_key_map,
+            );
             if let Some(raw_range) = body
                 .get("colorRange")
                 .and_then(Value::as_str)
@@ -1567,6 +1763,11 @@ fn dispatch_api(
             let action = body["action"].as_str().unwrap_or("status");
             let pw = body.get("password").and_then(Value::as_str);
             local_host::local_host_access_password(action, pw)
+        }
+        "local-host/rotate-temp-password" => local_host::rotate_local_host_temp_password(),
+        "local-host/set-temp-password" => {
+            let pw = body.get("password").and_then(Value::as_str).unwrap_or("");
+            local_host::set_local_host_temp_password(pw)
         }
         "local-host/ssh-approve" => {
             let id = body["id"].as_str().unwrap_or("");

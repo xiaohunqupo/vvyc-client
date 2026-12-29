@@ -770,7 +770,11 @@ pub(super) fn is_allowed_vdd_download_url(url: &str) -> bool {
     let host = authority.split(':').next().unwrap_or("").to_ascii_lowercase();
     matches!(
         host.as_str(),
-        "github.com" | "objects.githubusercontent.com" | "release-assets.githubusercontent.com"
+        "github.com"
+            | "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
+            | "piulink.atipiu.org"
+            | "atipiu.org"
     )
 }
 
@@ -998,9 +1002,155 @@ pub(super) fn vdd_release_download_urls(want_arm64: bool) -> Vec<String> {
     } else {
         "VirtualDisplayDriver-x64.Driver.Only.zip"
     };
-    vec![format!(
-        "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/{VDD_PINNED_VERSION}/{arch_asset}"
-    )]
+    vec![
+        format!(
+            "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/{VDD_PINNED_VERSION}/{arch_asset}"
+        ),
+        format!(
+            "https://piulink.atipiu.org/releases/drivers/vdd/{VDD_PINNED_VERSION}/{arch_asset}"
+        ),
+    ]
+}
+
+const MAX_VDD_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
+
+pub(super) fn verify_vdd_archive_sha256(path: &Path, expected_sha256: &str) -> Result<()> {
+    let expected = expected_sha256.trim().to_ascii_uppercase();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("驱动压缩包预期 SHA-256 格式无效: {expected_sha256}");
+    }
+    let actual = sha256_file_upper(path)?;
+    if actual != expected {
+        bail!("驱动压缩包 SHA-256 校验失败: expected {expected}, got {actual}");
+    }
+    Ok(())
+}
+
+pub(super) fn download_vdd_archive_to_file(url: &str, dest_path: &Path) -> Result<u64> {
+    download_vdd_archive_to_file_verified(url, dest_path, is_allowed_vdd_download_url, None)
+}
+
+pub(super) fn download_vdd_archive_to_file_checked(
+    url: &str,
+    dest_path: &Path,
+    allow_url: impl Fn(&str) -> bool,
+) -> Result<u64> {
+    download_vdd_archive_to_file_verified(url, dest_path, allow_url, None)
+}
+
+pub(super) fn download_vdd_archive_to_file_verified(
+    url: &str,
+    dest_path: &Path,
+    allow_url: impl Fn(&str) -> bool,
+    expected_sha256: Option<&str>,
+) -> Result<u64> {
+    use std::io::Read;
+
+    if !allow_url(url) {
+        bail!("拒绝非官方允许的 VDD 下载地址: {url}");
+    }
+
+    let cfg = ureq::Agent::config_builder()
+        .timeout_connect(Some(std::time::Duration::from_secs(15)))
+        .timeout_global(Some(std::time::Duration::from_secs(60)))
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .build();
+    let agent = ureq::Agent::new_with_config(cfg);
+    let user_agent = format!("PiuLink-Host/{}", env!("CARGO_PKG_VERSION"));
+
+    let mut current_url = url.to_string();
+    let mut resp = None;
+    for _ in 0..=10 {
+        let candidate = agent
+            .get(&current_url)
+            .header("User-Agent", &user_agent)
+            .header("Accept", "application/octet-stream, */*")
+            .call()
+            .map_err(|err| anyhow::anyhow!("网络请求失败: {err}"))?;
+        let status = candidate.status();
+        if status.is_redirection() {
+            let Some(loc) = candidate
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+            else {
+                bail!("HTTP {status}: 缺少 Location 重定向头");
+            };
+            if loc.starts_with("//") {
+                bail!("拒绝协议相对重定向地址: {loc}");
+            }
+            let next_url = if loc.starts_with("https://") || loc.starts_with("http://") {
+                loc.to_string()
+            } else if loc.starts_with('/') {
+                let scheme = if current_url.starts_with("https://") {
+                    "https://"
+                } else if current_url.starts_with("http://") {
+                    "http://"
+                } else {
+                    bail!("无法解析重定向源站: {current_url}");
+                };
+                let origin = current_url
+                    .strip_prefix(scheme)
+                    .and_then(|r| r.split('/').next())
+                    .map(|auth| format!("{scheme}{auth}"))
+                    .ok_or_else(|| anyhow::anyhow!("无法解析重定向源站: {current_url}"))?;
+                format!("{origin}{loc}")
+            } else {
+                bail!("不支持的相对重定向路径: {loc}");
+            };
+            if !allow_url(&next_url) {
+                bail!("拒绝重定向到非官方允许域名: {next_url}");
+            }
+            current_url = next_url;
+            continue;
+        }
+        resp = Some(candidate);
+        break;
+    }
+    let mut resp = resp.ok_or_else(|| anyhow::anyhow!("下载重定向次数超过上限"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let snippet = resp
+            .body_mut()
+            .read_to_string()
+            .unwrap_or_default()
+            .chars()
+            .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+            .collect::<String>()
+            .trim()
+            .chars()
+            .take(160)
+            .collect::<String>();
+        if snippet.is_empty() {
+            bail!("HTTP {status}");
+        }
+        bail!("HTTP {status}: {snippet}");
+    }
+    if let Some(parent) = dest_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut out = fs::File::create(dest_path)?;
+    let mut reader = resp.body_mut().as_reader().take(MAX_VDD_ARCHIVE_BYTES + 1);
+    let written = std::io::copy(&mut reader, &mut out)?;
+    drop(out);
+    if written == 0 {
+        let _ = fs::remove_file(dest_path);
+        bail!("下载响应体为空");
+    }
+    if written > MAX_VDD_ARCHIVE_BYTES {
+        let _ = fs::remove_file(dest_path);
+        bail!("驱动压缩包超过大小限制 ({} MiB)", MAX_VDD_ARCHIVE_BYTES / (1024 * 1024));
+    }
+    if let Some(expected) = expected_sha256 {
+        if let Err(err) = verify_vdd_archive_sha256(dest_path, expected) {
+            let _ = fs::remove_file(dest_path);
+            return Err(err);
+        }
+    }
+    Ok(written)
 }
 
 pub(super) fn find_vdd_assets_in_dir(
@@ -1097,11 +1247,13 @@ fn download_latest_vdd_release() -> Result<(PathBuf, Option<PathBuf>)> {
         }
         let _ = fs::remove_file(&zip_path);
         let _ = fs::remove_dir_all(&ext_dir);
-        let url_lit = url.replace('\'', "''");
+        if let Err(err) = download_vdd_archive_to_file(&url, &zip_path) {
+            let _ = fs::remove_file(&zip_path);
+            errors.push(format!("{url}: {err}"));
+            continue;
+        }
         let cmd = format!(
             "$ErrorActionPreference = 'Stop'; \
-             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13; \
-             Invoke-WebRequest -Uri '{url_lit}' -OutFile '{zip_lit}' -UseBasicParsing -TimeoutSec 30; \
              Add-Type -AssemblyName System.IO.Compression.FileSystem; \
              [System.IO.Directory]::CreateDirectory('{ext_lit}') | Out-Null; \
              $destFull = [IO.Path]::GetFullPath('{ext_lit}').TrimEnd('\\') + '\\'; \
@@ -1137,10 +1289,10 @@ fn download_latest_vdd_release() -> Result<(PathBuf, Option<PathBuf>)> {
             }
             Ok(output) => {
                 let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                errors.push(format!("{url}: {stderr}"));
+                errors.push(format!("{url}: 解压失败: {stderr}"));
             }
             Err(err) => {
-                errors.push(format!("{url}: {err}"));
+                errors.push(format!("{url}: 解压失败: {err}"));
             }
         }
     }
@@ -1803,6 +1955,110 @@ mod lease_marker_tests {
 
         // Second call when missing is a clean no-op.
         clear_owned_vdd_lease_marker_in(&dir);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_vdd_archive_rejects_protocol_relative_redirect() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let resp = "HTTP/1.1 302 Found\r\nLocation: //evil.example/vdd.zip\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "piulink-vdd-redir-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("vdd.zip");
+        let err = download_vdd_archive_to_file_checked(
+            &format!("http://{addr}/start"),
+            &dest,
+            |u| u.starts_with(&format!("http://{addr}/")),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("协议相对重定向"),
+            "expected protocol-relative redirect rejection, got: {err}"
+        );
+        assert!(!dest.exists());
+        srv.join().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_vdd_archive_verifies_expected_sha256_and_removes_on_mismatch() {
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let payload = b"fake-vdd-archive-payload-for-sha256-test";
+        let expected_hex: String = Sha256::digest(payload)
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload_copy = payload.to_vec();
+        let srv = std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf);
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload_copy.len()
+                    );
+                    let _ = stream.write_all(hdr.as_bytes());
+                    let _ = stream.write_all(&payload_copy);
+                }
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "piulink-vdd-sha256-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("vdd.zip");
+        let allow_local = |u: &str| u.starts_with(&format!("http://{addr}/"));
+
+        // Matching digest succeeds.
+        let written = download_vdd_archive_to_file_verified(
+            &format!("http://{addr}/ok"),
+            &dest,
+            allow_local,
+            Some(&expected_hex),
+        )
+        .unwrap();
+        assert_eq!(written as usize, payload.len());
+        assert_eq!(fs::read(&dest).unwrap(), payload);
+
+        // Mismatched digest fails and cleans up the downloaded file.
+        let bad_digest = "0".repeat(64);
+        let err = download_vdd_archive_to_file_verified(
+            &format!("http://{addr}/bad"),
+            &dest,
+            allow_local,
+            Some(&bad_digest),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("SHA-256"), "expected SHA-256 failure, got: {err}");
+        assert!(!dest.exists(), "mismatched archive should be deleted");
+
+        srv.join().unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 }

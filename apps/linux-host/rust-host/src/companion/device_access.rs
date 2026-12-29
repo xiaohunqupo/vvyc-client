@@ -1,4 +1,5 @@
 use super::approvals::{ApprovalDecision, PendingApprovalQueue};
+use super::auth::canonical_peer_ip;
 use super::CompanionServerConfig;
 use crate::host_state::{compute_cert_sha256_fingerprint, HostStateData, PairedDevice};
 use anyhow::{Context, Result};
@@ -7,12 +8,128 @@ use base64::Engine as _;
 use rand::RngCore;
 use rustls::{ServerConfig, ServerConnection, SignatureScheme};
 use serde::Deserialize;
+use std::collections::{HashMap, VecDeque};
 use std::io::{ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+pub(super) const PASSWORD_RATE_LIMIT_MAX_PER_PEER: usize = 12;
+pub(super) const PASSWORD_RATE_LIMIT_MAX_GLOBAL: usize = 60;
+pub(super) const PASSWORD_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
+pub(super) const PASSWORD_RATE_LIMIT_MAX_PEERS: usize = 1024;
+
+#[derive(Default)]
+struct PasswordRateLimitState {
+    per_peer: HashMap<String, VecDeque<Instant>>,
+    global: VecDeque<Instant>,
+}
+
+/// Sliding-window password failure rate limiter enforcing both per-peer
+/// (12 failures / 60s) and global (60 failures / 60s) caps with bounded
+/// peer tracking (1024 peers max, LRU eviction).
+#[derive(Default)]
+pub(super) struct PasswordFailureRateLimiter {
+    inner: Mutex<PasswordRateLimitState>,
+}
+
+impl PasswordFailureRateLimiter {
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(super) fn peer_key(peer_ip: IpAddr, client_fp: &str) -> String {
+        let canonical = canonical_peer_ip(peer_ip);
+        if canonical.is_loopback() {
+            format!("fp:{}", client_fp.trim().to_ascii_uppercase())
+        } else {
+            format!("ip:{canonical}")
+        }
+    }
+
+    fn prune_expired(queue: &mut VecDeque<Instant>, now: Instant) {
+        while let Some(&ts) = queue.front() {
+            if now.saturating_duration_since(ts) >= PASSWORD_RATE_LIMIT_WINDOW {
+                queue.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// Atomically reserves a password-attempt slot BEFORE running password verification
+    /// so concurrent brute-force requests share the exact burst quota without TOCTOU races.
+    /// Returns `Some(reserved_at)` when allowed, or `None` when per-peer or global limits
+    /// are exceeded.
+    pub(super) fn try_reserve(&self, peer_key: &str) -> Option<Instant> {
+        self.try_reserve_at(peer_key, Instant::now())
+    }
+
+    pub(super) fn try_reserve_at(&self, peer_key: &str, now: Instant) -> Option<Instant> {
+        let key = {
+            let trimmed = peer_key.trim();
+            if trimmed.is_empty() {
+                "local".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        Self::prune_expired(&mut state.global, now);
+        if state.global.len() >= PASSWORD_RATE_LIMIT_MAX_GLOBAL {
+            return None;
+        }
+        if let Some(attempts) = state.per_peer.get_mut(&key) {
+            Self::prune_expired(attempts, now);
+            if attempts.len() >= PASSWORD_RATE_LIMIT_MAX_PER_PEER {
+                return None;
+            }
+        }
+        if !state.per_peer.contains_key(&key)
+            && state.per_peer.len() >= PASSWORD_RATE_LIMIT_MAX_PEERS
+        {
+            state.per_peer.retain(|_, attempts| {
+                Self::prune_expired(attempts, now);
+                !attempts.is_empty()
+            });
+            if state.per_peer.len() >= PASSWORD_RATE_LIMIT_MAX_PEERS {
+                if let Some(oldest_key) = state
+                    .per_peer
+                    .iter()
+                    .min_by_key(|(_, attempts)| attempts.back().copied())
+                    .map(|(k, _)| k.clone())
+                {
+                    state.per_peer.remove(&oldest_key);
+                }
+            }
+        }
+        let attempts = state.per_peer.entry(key).or_default();
+        Self::prune_expired(attempts, now);
+        attempts.push_back(now);
+        state.global.push_back(now);
+        Some(now)
+    }
+
+    /// Clears the peer's failure history and refunds the reserved global slot on successful
+    /// password verification.
+    pub(super) fn record_success(&self, peer_key: &str, reserved_at: Instant) {
+        let key = {
+            let trimmed = peer_key.trim();
+            if trimmed.is_empty() {
+                "local"
+            } else {
+                trimmed
+            }
+        };
+        let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        state.per_peer.remove(key);
+        if let Some(pos) = state.global.iter().rposition(|&ts| ts == reserved_at) {
+            state.global.remove(pos);
+        }
+    }
+}
 
 /// Probes whether the client TCP socket has disconnected (EOF or reset) while waiting
 /// for interactive host-owner approval, without consuming any buffered data.
@@ -34,6 +151,36 @@ fn is_peer_disconnected(sock: &TcpStream) -> bool {
     }
 }
 
+pub(super) fn record_authorized_fingerprint(
+    config: &mut CompanionServerConfig,
+    client_fp: &str,
+    keep_trusted: bool,
+    now: Instant,
+) {
+    let normalized = client_fp.trim().to_ascii_uppercase();
+    if normalized.is_empty() {
+        return;
+    }
+    if keep_trusted {
+        if !config
+            .paired_fingerprints
+            .iter()
+            .any(|fp| fp.eq_ignore_ascii_case(&normalized))
+        {
+            config.paired_fingerprints.push(normalized);
+        }
+    } else {
+        config.insert_session_authorized_fingerprint(&normalized, now);
+    }
+}
+
+pub(super) fn revoke_replaced_fingerprint(config: &mut CompanionServerConfig, old_fp: &str) {
+    config
+        .paired_fingerprints
+        .retain(|fp| !fp.eq_ignore_ascii_case(old_fp));
+    config.remove_session_authorized_fingerprint(old_fp);
+}
+
 /// Implements PiuLink Device Access v1 (Marker `0x01`) wire-compatible with
 /// Windows Client (`apps/windows-client/rust-client/src/stream/access.rs`) and Android.
 pub(super) fn handle_device_access_v1(
@@ -41,6 +188,7 @@ pub(super) fn handle_device_access_v1(
     peer: SocketAddr,
     state: &Arc<RwLock<CompanionServerConfig>>,
     approvals: &PendingApprovalQueue,
+    password_limiter: &Arc<PasswordFailureRateLimiter>,
     stop: &Arc<AtomicBool>,
     tls_config: Option<&Arc<ServerConfig>>,
     deadline: Instant,
@@ -190,7 +338,7 @@ pub(super) fn handle_device_access_v1(
 
     let has_password_configured = disk_state
         .as_ref()
-        .is_some_and(|st| st.access_password_sha256.is_some());
+        .is_some_and(|st| st.has_any_password());
 
     let already_paired = has_password_configured
         && disk_state.as_ref().is_some_and(|st| {
@@ -214,12 +362,22 @@ pub(super) fn handle_device_access_v1(
     let decision: &'static str = if already_paired {
         "Authorized"
     } else if let Some(pw) = proof.password.as_deref().filter(|s| !s.is_empty()) {
-        if has_password_configured && disk_state.as_ref().is_some_and(|st| st.verify_access_password(pw)) {
-            // Auto-cancel any pending interactive approval from this same peer on password success.
-            approvals.cancel_for_fingerprint(&client_fp);
-            "Authorized"
+        let rate_key = PasswordFailureRateLimiter::peer_key(peer.ip(), &client_fp);
+        if let Some(reserved_at) = password_limiter.try_reserve(&rate_key) {
+            if has_password_configured
+                && disk_state
+                    .as_ref()
+                    .is_some_and(|st| st.verify_access_password(pw))
+            {
+                password_limiter.record_success(&rate_key, reserved_at);
+                // Auto-cancel any pending interactive approval from this same peer on password success.
+                approvals.cancel_for_fingerprint(&client_fp);
+                "Authorized"
+            } else {
+                "PasswordRejected"
+            }
         } else {
-            "PasswordRejected"
+            "RateLimited"
         }
     } else if proof.request_approval {
         // Never auto-authorize from `proof.invitation` alone: always require either host password
@@ -276,20 +434,14 @@ pub(super) fn handle_device_access_v1(
         // on Paired Devices when `has_password_configured == true`.
         let keep_trusted = already_paired && has_password_configured && !from_approval;
 
-        if keep_trusted {
-            if let Ok(mut guard) = state.write() {
-                if !guard
-                    .paired_fingerprints
-                    .iter()
-                    .any(|fp| fp.eq_ignore_ascii_case(&client_fp))
-                {
-                    guard.paired_fingerprints.push(client_fp.clone());
-                }
-            }
-        } else if let Ok(mut guard) = state.write() {
-            guard
-                .paired_fingerprints
-                .retain(|fp| !fp.eq_ignore_ascii_case(&client_fp));
+        // Grant the authorized client live Companion session access (display inventory,
+        // display selection, session routes) while persisting `trusted: keep_trusted`
+        // in host-state.json so one-time authorizations still require re-auth after restart.
+        // Single-session authorizations (`keep_trusted == false`) are stored only in
+        // `session_authorized_fingerprints` (with TTL + capacity cap) so they do not pollute
+        // `paired_fingerprints` and survive the 1s host-state.json reload loop in main.rs.
+        if let Ok(mut guard) = state.write() {
+            record_authorized_fingerprint(&mut guard, &client_fp, keep_trusted, Instant::now());
         }
 
         let mut replaced_cert_fp: Option<String> = None;
@@ -335,9 +487,7 @@ pub(super) fn handle_device_access_v1(
         }
         if let Some(ref old_fp) = replaced_cert_fp {
             if let Ok(mut guard) = state.write() {
-                guard
-                    .paired_fingerprints
-                    .retain(|fp| !fp.eq_ignore_ascii_case(old_fp));
+                revoke_replaced_fingerprint(&mut guard, old_fp);
             }
         }
 
@@ -382,4 +532,177 @@ pub(super) fn handle_device_access_v1(
         tls.flush()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn password_rate_limiter_locks_out_after_12_failures_and_respects_global_and_window() {
+        let limiter = PasswordFailureRateLimiter::new();
+        let t0 = Instant::now();
+
+        // 12 failed attempts for peer-a are allowed to be evaluated.
+        for i in 0..PASSWORD_RATE_LIMIT_MAX_PER_PEER {
+            assert!(
+                limiter.try_reserve_at("ip:192.168.1.50", t0).is_some(),
+                "attempt {} should be allowed",
+                i + 1
+            );
+        }
+        // 13th attempt within 60s window must be rate-limited.
+        assert!(
+            limiter.try_reserve_at("ip:192.168.1.50", t0 + Duration::from_secs(10)).is_none(),
+            "13th attempt within 60s must be locked out"
+        );
+
+        // Another peer is not affected by peer-a's per-peer lockout, and a successful login
+        // clears its failure state and refunds the global slot.
+        let reserved = limiter
+            .try_reserve_at("ip:192.168.1.51", t0 + Duration::from_secs(10))
+            .expect("independent peer should still be allowed");
+        limiter.record_success("ip:192.168.1.51", reserved);
+
+        // Once the 60s sliding window expires, peer-a can attempt again.
+        assert!(
+            limiter
+                .try_reserve_at("ip:192.168.1.50", t0 + PASSWORD_RATE_LIMIT_WINDOW)
+                .is_some(),
+            "peer-a should be unlocked after 60s sliding window"
+        );
+
+        // Global cap: 60 failures across distinct peers within a window locks out subsequent peers.
+        let global_limiter = PasswordFailureRateLimiter::new();
+        for idx in 0..PASSWORD_RATE_LIMIT_MAX_GLOBAL {
+            let key = format!("ip:10.0.{}.{}", idx / 256, idx % 256);
+            assert!(
+                global_limiter.try_reserve_at(&key, t0).is_some(),
+                "global attempt {} should be allowed",
+                idx + 1
+            );
+        }
+        assert!(
+            global_limiter.try_reserve_at("ip:10.1.0.1", t0).is_none(),
+            "61st global failure within 60s must be rate-limited"
+        );
+    }
+
+    #[test]
+    fn single_session_authorization_does_not_pollute_paired_fingerprints() {
+        let mut cfg = CompanionServerConfig::default();
+        let t0 = Instant::now();
+        let session_fp = "a".repeat(64);
+        let trusted_fp = "b".repeat(64);
+
+        // keep_trusted == false -> only session_authorized_fingerprints, never paired_fingerprints
+        record_authorized_fingerprint(&mut cfg, &session_fp, false, t0);
+        assert!(
+            cfg.paired_fingerprints.is_empty(),
+            "keep_trusted == false must not pollute paired_fingerprints"
+        );
+        assert_eq!(
+            cfg.active_session_authorized_fingerprints(t0),
+            vec![session_fp.to_ascii_uppercase()]
+        );
+
+        // keep_trusted == true -> paired_fingerprints only, does not consume session cap
+        record_authorized_fingerprint(&mut cfg, &trusted_fp, true, t0);
+        assert_eq!(cfg.paired_fingerprints, vec![trusted_fp.to_ascii_uppercase()]);
+        assert_eq!(cfg.session_authorized_fingerprints.len(), 1);
+        assert!(
+            !cfg.session_authorized_fingerprints
+                .contains_key(&trusted_fp.to_ascii_uppercase())
+        );
+    }
+
+    #[test]
+    fn replaced_cert_fp_rotation_removes_old_fingerprint_from_both_sets() {
+        let mut cfg = CompanionServerConfig::default();
+        let t0 = Instant::now();
+        let old_fp = "1".repeat(64);
+        let new_fp = "2".repeat(64);
+
+        cfg.paired_fingerprints.push(old_fp.clone());
+        cfg.insert_session_authorized_fingerprint(&old_fp, t0);
+        record_authorized_fingerprint(&mut cfg, &new_fp, false, t0);
+
+        revoke_replaced_fingerprint(&mut cfg, &old_fp.to_ascii_lowercase());
+
+        assert!(
+            !cfg.paired_fingerprints
+                .iter()
+                .any(|fp| fp.eq_ignore_ascii_case(&old_fp)),
+            "old fingerprint must be removed from paired_fingerprints"
+        );
+        assert!(
+            !cfg.session_authorized_fingerprints.contains_key(&old_fp),
+            "old fingerprint must be removed from session_authorized_fingerprints"
+        );
+        assert!(
+            cfg.session_authorized_fingerprints.contains_key(&new_fp),
+            "new fingerprint must remain authorized"
+        );
+    }
+
+    #[test]
+    fn session_authorized_fingerprints_enforce_ttl_and_capacity_eviction() {
+        use super::super::{
+            SESSION_AUTHORIZED_FINGERPRINT_MAX_ENTRIES, SESSION_AUTHORIZED_FINGERPRINT_TTL,
+        };
+
+        let mut cfg = CompanionServerConfig::default();
+        let t0 = Instant::now();
+
+        // Fill to capacity with strictly increasing timestamps.
+        for i in 0..SESSION_AUTHORIZED_FINGERPRINT_MAX_ENTRIES {
+            let fp = format!("{i:064X}");
+            cfg.insert_session_authorized_fingerprint(&fp, t0 + Duration::from_secs(i as u64));
+        }
+        assert_eq!(
+            cfg.session_authorized_fingerprints.len(),
+            SESSION_AUTHORIZED_FINGERPRINT_MAX_ENTRIES
+        );
+
+        // Refreshing an existing entry updates its timestamp without evicting anything.
+        let fp_0 = format!("{:064X}", 0usize);
+        let fp_1 = format!("{:064X}", 1usize);
+        cfg.insert_session_authorized_fingerprint(
+            &fp_0,
+            t0 + Duration::from_secs(SESSION_AUTHORIZED_FINGERPRINT_MAX_ENTRIES as u64),
+        );
+        assert_eq!(
+            cfg.session_authorized_fingerprints.len(),
+            SESSION_AUTHORIZED_FINGERPRINT_MAX_ENTRIES
+        );
+        assert!(cfg.session_authorized_fingerprints.contains_key(&fp_0));
+        assert!(cfg.session_authorized_fingerprints.contains_key(&fp_1));
+
+        // Inserting one more unique entry evicts the oldest entry (fp_1, since fp_0 was refreshed).
+        let fp_extra = format!("{:064X}", 999usize);
+        let t_extra = t0 + Duration::from_secs(SESSION_AUTHORIZED_FINGERPRINT_MAX_ENTRIES as u64 + 1);
+        cfg.insert_session_authorized_fingerprint(&fp_extra, t_extra);
+        assert_eq!(
+            cfg.session_authorized_fingerprints.len(),
+            SESSION_AUTHORIZED_FINGERPRINT_MAX_ENTRIES
+        );
+        assert!(
+            !cfg.session_authorized_fingerprints.contains_key(&fp_1),
+            "oldest entry fp_1 must be evicted on capacity overflow"
+        );
+        assert!(cfg.session_authorized_fingerprints.contains_key(&fp_0));
+        assert!(cfg.session_authorized_fingerprints.contains_key(&fp_extra));
+
+        // Just before TTL expires for fp_extra, fp_extra is still active while older entries expire.
+        let t_partial = t0 + SESSION_AUTHORIZED_FINGERPRINT_TTL + Duration::from_secs(5);
+        let active_partial = cfg.active_session_authorized_fingerprints(t_partial);
+        assert!(active_partial.contains(&fp_extra));
+        assert!(!active_partial.contains(&format!("{:064X}", 2usize)));
+
+        // After TTL expires for all entries, active list is empty and prune clears the map.
+        let t_expired = t_extra + SESSION_AUTHORIZED_FINGERPRINT_TTL;
+        assert!(cfg.active_session_authorized_fingerprints(t_expired).is_empty());
+        cfg.prune_expired_session_fingerprints(t_expired);
+        assert!(cfg.session_authorized_fingerprints.is_empty());
+    }
 }

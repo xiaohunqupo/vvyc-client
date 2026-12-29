@@ -115,6 +115,14 @@ impl Player {
         if let Some(id) = profile_id {
             command.env("PIULINK_PROFILE_ID", id.to_string());
         }
+        if let Some(spec) = parameters
+            .key_map
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            command.arg("--key-map").arg(spec);
+        }
         let job = create_job()?;
         let mut child = command.spawn().map_err(|_| "无法启动整合端播放器。")?;
         let last_stderr = spawn_stderr_tail(child.stderr.take());
@@ -417,7 +425,7 @@ impl Session {
                 break;
             }
         }
-        guard.lines.back().cloned()
+        summarize_stderr_lines(&guard.lines)
     }
 
     pub fn poll(&mut self) -> Result<Option<ExitStatus>, String> {
@@ -443,10 +451,12 @@ impl Session {
             }
         }
         if let Some(status) = status {
-            return status
-                .success()
-                .then_some(())
-                .ok_or_else(|| format!("播放器退出异常（{status}）。"));
+            return status.success().then_some(()).ok_or_else(|| {
+                match self.last_error() {
+                    Some(err) => format!("播放器退出异常（{status}：{err}）。"),
+                    None => format!("播放器退出异常（{status}）。"),
+                }
+            });
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -492,9 +502,122 @@ fn startup_notice(message: &[u8]) -> Result<StartupEvent, String> {
     }
 }
 
+fn is_stderr_note_line(line: &str) -> bool {
+    line.starts_with("note:")
+}
+
+fn is_backtrace_header(line: &str) -> bool {
+    line.eq_ignore_ascii_case("stack backtrace:") || line.eq_ignore_ascii_case("backtrace:")
+}
+
+fn summarize_stderr_lines(lines: &VecDeque<String>) -> Option<String> {
+    if let Some(panic_idx) = lines
+        .iter()
+        .rposition(|line| line.trim().contains("panicked at "))
+    {
+        let header = lines[panic_idx].trim();
+        let mut payload = Vec::new();
+        for line in lines.iter().skip(panic_idx + 1) {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if is_backtrace_header(trimmed)
+                || is_stderr_note_line(trimmed)
+                || trimmed.contains("panicked at ")
+            {
+                break;
+            }
+            payload.push(trimmed);
+            if payload.len() >= 3 {
+                break;
+            }
+        }
+        return if payload.is_empty() {
+            Some(header.to_owned())
+        } else {
+            Some(format!("{header} | {}", payload.join(" / ")))
+        };
+    }
+
+    for line in lines.iter().rev() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || is_stderr_note_line(trimmed) || is_backtrace_header(trimmed) {
+            continue;
+        }
+        return Some(trimmed.to_owned());
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summarize_stderr_lines_preserves_panic_location_and_skips_backtrace_note() {
+        // 1. Empty stderr.
+        assert_eq!(summarize_stderr_lines(&VecDeque::new()), None);
+
+        // 2. Single ordinary diagnostic line.
+        let simple = VecDeque::from(["PiuLink player: D3D11 device lost".to_string()]);
+        assert_eq!(
+            summarize_stderr_lines(&simple).as_deref(),
+            Some("PiuLink player: D3D11 device lost")
+        );
+
+        // 3. Standard panic + RUST_BACKTRACE hint note.
+        let standard_panic = VecDeque::from([
+            "thread 'main' panicked at src/window/mod.rs:42:13:".to_string(),
+            "swapchain creation failed".to_string(),
+            "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+                .to_string(),
+        ]);
+        assert_eq!(
+            summarize_stderr_lines(&standard_panic).as_deref(),
+            Some("thread 'main' panicked at src/window/mod.rs:42:13: | swapchain creation failed")
+        );
+
+        // 4. Panic with RUST_BACKTRACE=1 stack frames and trailing omitted-details note.
+        let backtrace_panic = VecDeque::from([
+            "thread 'main' panicked at src/d3d.rs:88:9:".to_string(),
+            "device removed: DXGI_ERROR_DEVICE_HUNG".to_string(),
+            "stack backtrace:".to_string(),
+            "   0: std::panicking::begin_panic_handler".to_string(),
+            "   1: core::panicking::panic_fmt".to_string(),
+            "note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace."
+                .to_string(),
+        ]);
+        assert_eq!(
+            summarize_stderr_lines(&backtrace_panic).as_deref(),
+            Some("thread 'main' panicked at src/d3d.rs:88:9: | device removed: DXGI_ERROR_DEVICE_HUNG")
+        );
+
+        // 5. Multi-line panic reason (e.g. assert_eq! failure) preserves full core message.
+        let multiline_panic = VecDeque::from([
+            "thread 'worker' panicked at src/render.rs:120:5:".to_string(),
+            "assertion `left == right` failed".to_string(),
+            "  left: 1920".to_string(),
+            " right: 1280".to_string(),
+            "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+                .to_string(),
+        ]);
+        assert_eq!(
+            summarize_stderr_lines(&multiline_panic).as_deref(),
+            Some(
+                "thread 'worker' panicked at src/render.rs:120:5: | assertion `left == right` failed / left: 1920 / right: 1280"
+            )
+        );
+
+        // 6. Note-only stderr should not surface bare `note:` lines as the core error.
+        let note_only = VecDeque::from([
+            "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+                .to_string(),
+            "note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace."
+                .to_string(),
+        ]);
+        assert_eq!(summarize_stderr_lines(&note_only), None);
+    }
 
     #[test]
     fn startup_requires_an_explicit_playing_first_frame_on_protocol_v1() {

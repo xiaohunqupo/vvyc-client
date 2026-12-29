@@ -46,6 +46,320 @@ pub struct AccessGrant {
     pub permit: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedRemoteCode {
+    pub service_base: String,
+    pub room: String,
+    pub host_id: String,
+    pub host_key: String,
+    pub addresses: Vec<String>,
+    pub lan_hints: String,
+    pub invite_url: String,
+}
+
+pub fn normalize_remote_code(raw: &str) -> Option<String> {
+    let digits: String = raw
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace() && *c != '-')
+        .collect();
+    if digits.len() != 9 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let first = digits.as_bytes()[0];
+    if !(b'1'..=b'9').contains(&first) {
+        return None;
+    }
+    Some(digits)
+}
+
+pub fn format_remote_code(code: &str) -> String {
+    match normalize_remote_code(code) {
+        Some(c) => format!("{} {} {}", &c[0..3], &c[3..6], &c[6..9]),
+        None => code.trim().to_string(),
+    }
+}
+
+pub fn derive_remote_code(host_id: &str) -> String {
+    let digest = Sha256::digest(
+        format!(
+            "piulink-remote-code-v1\n{}",
+            host_id.trim().to_ascii_lowercase()
+        )
+        .as_bytes(),
+    );
+    let mut buf = [0u8; 8];
+    buf.copy_from_slice(&digest[..8]);
+    let val = u64::from_be_bytes(buf);
+    format!("{:09}", 100_000_000u64 + (val % 900_000_000u64))
+}
+
+pub fn build_invite_url_from_resolved_code(
+    service_base_url: &str,
+    room: &str,
+    host_id: &str,
+    host_key: &str,
+    lan_hints: &str,
+) -> Result<String, String> {
+    let base = service_base(service_base_url, false)?;
+    build_invite_url_with_base(&base, room, host_id, host_key, lan_hints)
+}
+
+fn build_invite_url_with_base(
+    base: &str,
+    room: &str,
+    host_id: &str,
+    host_key: &str,
+    lan_hints: &str,
+) -> Result<String, String> {
+    let room = room.trim();
+    if room.len() != 64
+        || !room
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err("invalid room identifier".into());
+    }
+    let host_uuid =
+        Uuid::parse_str(host_id.trim()).map_err(|_| "invalid host identifier".to_string())?;
+    let host_id = host_uuid.to_string();
+    let host_key_upper = host_key.trim().to_ascii_uppercase();
+    if !valid_pin(&host_key_upper) {
+        return Err("服务端未返回有效主机公钥指纹，已拒绝不安全降级连接".to_string());
+    }
+    let placeholder = "0".repeat(64);
+    let hints = lan_hints.trim();
+    Ok(format!(
+        "{base}join#{room}.{host_id}.{host_key_upper}.{placeholder}.{hints}"
+    ))
+}
+
+fn map_resolve_code_status(code: u16) -> (u8, String) {
+    match code {
+        400 => (3, "请输入有效的 9 位数字远控码".to_string()),
+        404 => (2, "未找到该远控码或目标主机当前离线".to_string()),
+        429 => (2, "查询过于频繁，请稍后重试".to_string()),
+        code => (1, format!("远控码查询服务返回异常（HTTP {code}）")),
+    }
+}
+
+fn map_resolve_code_error(err: ureq::Error) -> (u8, String) {
+    match err {
+        ureq::Error::StatusCode(code) => map_resolve_code_status(code),
+        other => (0, format!("无法连接远控码查询服务（{other}）")),
+    }
+}
+
+fn build_lan_hints_from_addresses(addresses: &[String]) -> String {
+    let mut hints = String::new();
+    let mut count = 0usize;
+    for addr in addresses {
+        let trimmed = addr.trim();
+        if trimmed.is_empty() || parse_local_hint(trimmed).is_none() {
+            continue;
+        }
+        let extra = if hints.is_empty() {
+            trimmed.len()
+        } else {
+            trimmed.len() + 1
+        };
+        if hints.len() + extra > 192 {
+            break;
+        }
+        if !hints.is_empty() {
+            hints.push('~');
+        }
+        hints.push_str(trimmed);
+        count += 1;
+        if count >= 4 {
+            break;
+        }
+    }
+    hints
+}
+
+fn sanitize_lan_hints(raw_hints: &str) -> String {
+    let mut hints = String::new();
+    let mut count = 0usize;
+    let mut seen: Vec<&str> = Vec::new();
+    for item in raw_hints.split('~') {
+        let trimmed = item.trim();
+        if trimmed.is_empty() || seen.contains(&trimmed) || parse_local_hint(trimmed).is_none() {
+            continue;
+        }
+        let extra = if hints.is_empty() {
+            trimmed.len()
+        } else {
+            trimmed.len() + 1
+        };
+        if hints.len() + extra > 192 {
+            break;
+        }
+        if !hints.is_empty() {
+            hints.push('~');
+        }
+        hints.push_str(trimmed);
+        seen.push(trimmed);
+        count += 1;
+        if count >= 4 {
+            break;
+        }
+    }
+    hints
+}
+
+fn resolve_remote_code_single(
+    client: &ureq::Agent,
+    base: &str,
+    payload: &[u8],
+) -> Result<ResolvedRemoteCode, (u8, String)> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ResolveCodeReply {
+        room: String,
+        host_id: String,
+        #[serde(default)]
+        host_key: String,
+        #[serde(default)]
+        addresses: Vec<String>,
+        #[serde(default)]
+        lan_hints: String,
+    }
+
+    let url = format!("{base}v1/resolve-code");
+    match client
+        .post(&url)
+        .content_type("application/json")
+        .send(payload)
+    {
+        Ok(resp) if resp.status().as_u16() == 200 => {
+            let reply: ResolveCodeReply = resp
+                .into_body()
+                .into_with_config()
+                .limit(16 * 1024)
+                .read_json()
+                .map_err(|e| (1, format!("远控码查询响应无效（{e}）")))?;
+            let sanitized = sanitize_lan_hints(&reply.lan_hints);
+            let lan_hints = if sanitized.is_empty() {
+                build_lan_hints_from_addresses(&reply.addresses)
+            } else {
+                sanitized
+            };
+            let host_key_upper = reply.host_key.trim().to_ascii_uppercase();
+            let invite_url = build_invite_url_with_base(
+                base,
+                &reply.room,
+                &reply.host_id,
+                &host_key_upper,
+                &lan_hints,
+            )
+            .map_err(|e| (1, format!("远控码查询响应无效（{e}）")))?;
+            let host_id = Uuid::parse_str(reply.host_id.trim())
+                .map(|u| u.to_string())
+                .unwrap_or_else(|_| reply.host_id.trim().to_owned());
+            Ok(ResolvedRemoteCode {
+                service_base: base.to_owned(),
+                room: reply.room.trim().to_owned(),
+                host_id,
+                host_key: host_key_upper,
+                addresses: reply.addresses,
+                lan_hints,
+                invite_url,
+            })
+        }
+        Ok(resp) => Err(map_resolve_code_status(resp.status().as_u16())),
+        Err(err) => Err(map_resolve_code_error(err)),
+    }
+}
+
+fn resolve_remote_code_on_bases(
+    bases: &[String],
+    code: &str,
+) -> Result<ResolvedRemoteCode, String> {
+    if bases.is_empty() {
+        return Err("无法连接远控码查询服务".to_string());
+    }
+
+    let client: ureq::Agent = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .proxy(None)
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
+        .into();
+
+    let payload = serde_json::to_vec(&serde_json::json!({ "code": code }))
+        .map_err(|e| e.to_string())?;
+
+    if bases.len() == 1 {
+        return resolve_remote_code_single(&client, &bases[0], &payload)
+            .map_err(|(_, msg)| msg);
+    }
+
+    let payload = Arc::new(payload);
+    let (tx, rx) = mpsc::channel();
+    for base in bases {
+        let client_c = client.clone();
+        let base_c = base.clone();
+        let payload_c = payload.clone();
+        let tx_c = tx.clone();
+        std::thread::spawn(move || {
+            let res = resolve_remote_code_single(&client_c, &base_c, payload_c.as_slice());
+            let _ = tx_c.send(res);
+        });
+    }
+    drop(tx);
+
+    let mut best_err: Option<(u8, String)> = None;
+    for _ in 0..bases.len() {
+        let Ok(res) = rx.recv() else {
+            break;
+        };
+        match res {
+            Ok(resolved) => return Ok(resolved),
+            Err(err) => record_invite_error(&mut best_err, err),
+        }
+    }
+
+    Err(best_err
+        .map(|(_, msg)| msg)
+        .unwrap_or_else(|| "无法连接远控码查询服务".to_string()))
+}
+
+pub fn resolve_remote_code(
+    servers: &[String],
+    raw_code: &str,
+) -> Result<ResolvedRemoteCode, String> {
+    let code = normalize_remote_code(raw_code)
+        .ok_or_else(|| "请输入有效的 9 位数字远控码".to_string())?;
+
+    let mut bases: Vec<String> = Vec::new();
+    for raw in servers {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(base) = service_base(trimmed, false) {
+            if !bases
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&base))
+            {
+                bases.push(base);
+            }
+        }
+    }
+    if bases.is_empty() {
+        if servers.iter().all(|s| s.trim().is_empty()) {
+            bases.push("https://47.93.41.226:8443/piulink/".to_owned());
+            bases.push("https://atipiu.org:8443/piulink/".to_owned());
+        } else {
+            return Err("未配置有效的远控服务器地址".to_string());
+        }
+    }
+
+    resolve_remote_code_on_bases(&bases, &code)
+}
+
 mod b64_bytes {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     use serde::{Deserialize, Deserializer, Serializer};
@@ -154,20 +468,46 @@ pub fn parse_access_invite(link: &str) -> Result<AccessInvite, String> {
     if !valid_pin(parts[2]) || !valid_pin(parts[3]) || parts[4].len() > 192 {
         return Err("invalid device invitation".into());
     }
+    let is_remote_code_invite = parts[3].bytes().all(|b| b == b'0');
     let mut lan_only = false;
+    let mut valid_hints: Vec<&str> = Vec::new();
     if !parts[4].is_empty() {
         for (index, hint) in parts[4].split('~').enumerate() {
-            if index >= 4 {
+            if !is_remote_code_invite && index >= 4 {
                 return Err("invalid device invitation".into());
             }
-            lan_only |= parse_local_hint(hint).ok_or("invalid local address hint")?;
+            if valid_hints.len() >= 4 {
+                break;
+            }
+            let trimmed = hint.trim();
+            if trimmed.is_empty() {
+                if !is_remote_code_invite {
+                    return Err("invalid local address hint".into());
+                }
+                continue;
+            }
+            if let Some(explicit_port) = parse_local_hint(trimmed) {
+                if !is_remote_code_invite {
+                    lan_only |= explicit_port;
+                }
+                if !valid_hints.contains(&trimmed) {
+                    valid_hints.push(trimmed);
+                }
+            } else if is_remote_code_invite || trimmed.parse::<IpAddr>().is_ok() {
+                // Skip non-local bare IP hints (e.g. public IPv6 2000::/3 or public IPv4
+                // leaked by older hosts) and invalid remote-code hints instead of rejecting
+                // the entire invitation.
+                continue;
+            } else {
+                return Err("invalid local address hint".into());
+            }
         }
     }
     Ok(AccessInvite {
         host_id: host_uuid.to_string(),
         host_key: parts[2].to_owned(),
         secret: parts[3].to_owned(),
-        hints: parts[4].to_owned(),
+        hints: valid_hints.join("~"),
         lan_only,
     })
 }
@@ -395,6 +735,7 @@ pub fn start_invite(
 
     let client: ureq::Agent = ureq::Agent::config_builder()
         .max_redirects(0)
+        .proxy(None)
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(10)))
         .build()
@@ -583,9 +924,9 @@ pub fn start_invite(
 
     TunnelSession::start(cfg, None).map_err(|err| {
         if !details.host_key.is_empty() && peer.public_direct.as_deref() == Some("enabled") {
-            format!("主机报告公网入口已开启，但本次 P2P 打洞未成功（{err}）。请尝试切换网络，并检查当前网络是否允许 UDP")
+            format!("主机报告公网入口已开启，但本次 P2P 打洞未成功（{err}）。请尝试切换网络，并检查当前网络是否允许 UDP。如果愿意给个机会的话，请先升级到最新版本；若问题仍然存在，欢迎加 QQ 群 1132220579 @群主定向微调。")
         } else {
-            format!("本次 P2P 打洞未成功（{err}），暂时无法确认主机公网入口状态。请在被控电脑检查「允许公网直连」")
+            format!("本次 P2P 打洞未成功（{err}），暂时无法确认主机公网入口状态。请在被控电脑检查「允许公网直连」。如果愿意给个机会的话，请先升级到最新版本；若问题仍然存在，欢迎加 QQ 群 1132220579 @群主定向微调。")
         }
     })
 }
@@ -769,6 +1110,7 @@ mod tests {
 
         let client: ureq::Agent = ureq::Agent::config_builder()
             .max_redirects(0)
+            .proxy(None)
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(3)))
             .build()
@@ -840,5 +1182,281 @@ mod tests {
         assert_eq!(best, Some((2, "offline".into())));
         record_invite_error(&mut best, (3, "disabled".into()));
         assert_eq!(best, Some((3, "disabled".into())));
+    }
+
+    #[test]
+    fn normalize_and_format_remote_code_behaviour() {
+        use super::{format_remote_code, normalize_remote_code};
+
+        assert_eq!(
+            normalize_remote_code("123 456 789"),
+            Some("123456789".to_string())
+        );
+        assert_eq!(
+            normalize_remote_code(" 987-654-321\t\n"),
+            Some("987654321".to_string())
+        );
+        assert_eq!(
+            normalize_remote_code("555000111"),
+            Some("555000111".to_string())
+        );
+        // Leading zero is rejected.
+        assert_eq!(normalize_remote_code("012345678"), None);
+        // Wrong length or non-digits rejected.
+        assert_eq!(normalize_remote_code("12345678"), None);
+        assert_eq!(normalize_remote_code("1234567890"), None);
+        assert_eq!(normalize_remote_code("12345a789"), None);
+        assert_eq!(normalize_remote_code(""), None);
+
+        assert_eq!(format_remote_code("123456789"), "123 456 789");
+        assert_eq!(format_remote_code("123-456-789"), "123 456 789");
+        assert_eq!(format_remote_code("  bad-code  "), "bad-code");
+    }
+
+    #[test]
+    fn derive_remote_code_is_deterministic_case_insensitive_and_valid() {
+        use super::{derive_remote_code, normalize_remote_code};
+
+        let id_lower = "550e8400-e29b-41d4-a716-446655440000";
+        let id_upper = "  550E8400-E29B-41D4-A716-446655440000  ";
+        let code1 = derive_remote_code(id_lower);
+        let code2 = derive_remote_code(id_upper);
+        assert_eq!(code1, code2);
+        assert_eq!(code1.len(), 9);
+        assert_eq!(normalize_remote_code(&code1), Some(code1.clone()));
+        assert!((b'1'..=b'9').contains(&code1.as_bytes()[0]));
+
+        let other = derive_remote_code("550e8400-e29b-41d4-a716-446655440001");
+        assert_ne!(code1, other);
+    }
+
+    #[test]
+    fn build_invite_url_from_resolved_code_roundtrips_through_parse_access_invite() {
+        use super::{build_invite_url_from_resolved_code, parse_access_invite};
+
+        let base = "https://atipiu.org:8443/piulink/";
+        let room = "a".repeat(64);
+        let host_id = "550e8400-e29b-41d4-a716-446655440000";
+        let host_key = "B".repeat(64);
+        let hints = "192.168.1.42~10.0.0.7";
+
+        // Full pinned invite with LAN hints.
+        let url_pinned =
+            build_invite_url_from_resolved_code(base, &room, host_id, &host_key, hints).unwrap();
+        let parsed = parse_access_invite(&url_pinned).unwrap();
+        assert_eq!(parsed.host_id, host_id);
+        assert_eq!(parsed.host_key, host_key);
+        assert_eq!(parsed.secret, "0".repeat(64));
+        assert_eq!(parsed.hints, hints);
+        assert!(!parsed.lan_only);
+
+        // Full pinned invite with empty LAN hints.
+        let url_no_hints =
+            build_invite_url_from_resolved_code(base, &room, host_id, &host_key, "").unwrap();
+        let parsed_no_hints = parse_access_invite(&url_no_hints).unwrap();
+        assert_eq!(parsed_no_hints.host_id, host_id);
+        assert_eq!(parsed_no_hints.host_key, host_key);
+        assert_eq!(parsed_no_hints.hints, "");
+
+        // Full pinned invite with custom-port LAN hints stays P2P-capable (lan_only == false).
+        let custom_port_hints = "192.168.1.42:45691~10.0.0.7:48989";
+        let url_custom_port = build_invite_url_from_resolved_code(
+            base,
+            &room,
+            host_id,
+            &host_key,
+            custom_port_hints,
+        )
+        .unwrap();
+        let parsed_custom_port = parse_access_invite(&url_custom_port).unwrap();
+        assert_eq!(parsed_custom_port.hints, custom_port_hints);
+        assert!(!parsed_custom_port.lan_only);
+
+        // Missing or invalid host_key MUST be rejected (no silent unpinned downgrade).
+        assert_eq!(
+            build_invite_url_from_resolved_code(base, &room, host_id, "", hints).unwrap_err(),
+            "服务端未返回有效主机公钥指纹，已拒绝不安全降级连接"
+        );
+        assert_eq!(
+            build_invite_url_from_resolved_code(base, &room, host_id, "not-a-pin", hints)
+                .unwrap_err(),
+            "服务端未返回有效主机公钥指纹，已拒绝不安全降级连接"
+        );
+
+        // Invalid room or host_id rejected.
+        assert!(build_invite_url_from_resolved_code(base, "short", host_id, &host_key, "").is_err());
+        assert!(build_invite_url_from_resolved_code(base, &room, "not-a-uuid", &host_key, "").is_err());
+
+        // Invalid individual lanHints (public IPv6 2000::/3, public IPv4) are skipped instead of
+        // rejecting the entire invite code.
+        let mixed_hints = "2408:8207:1234::1~192.168.1.42~114.242.10.20~fd00::5";
+        let url_mixed =
+            build_invite_url_from_resolved_code(base, &room, host_id, &host_key, mixed_hints)
+                .unwrap();
+        let parsed_mixed = parse_access_invite(&url_mixed).unwrap();
+        assert_eq!(parsed_mixed.hints, "192.168.1.42~fd00::5");
+        assert!(!parsed_mixed.lan_only);
+    }
+
+    #[test]
+    fn resolve_remote_code_on_bases_handles_fallback_and_errors() {
+        use super::resolve_remote_code_on_bases;
+
+        let room = "f".repeat(64);
+        let host_id = "550e8400-e29b-41d4-a716-446655440000";
+        let host_key = "A".repeat(64);
+
+        fn read_http_post(s: &mut std::net::TcpStream) {
+            let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut req = Vec::new();
+            let mut buf = [0u8; 512];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            while let Ok(n) = s.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let end = pos + 4;
+                        header_end = Some(end);
+                        let hdr = String::from_utf8_lossy(&req[..pos]);
+                        for line in hdr.lines() {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.eq_ignore_ascii_case("content-length") {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(end) = header_end {
+                    if req.len() >= end + content_len {
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Server 1 returns 404, Server 2 returns 200 OK.
+        let srv1 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr1 = srv1.local_addr().unwrap();
+        let t1 = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = srv1.accept() {
+                read_http_post(&mut s);
+                let _ = s.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                let _ = s.flush();
+            }
+        });
+
+        let srv2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr2 = srv2.local_addr().unwrap();
+        let room_c = room.clone();
+        let host_key_c = host_key.clone();
+        let t2 = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = srv2.accept() {
+                read_http_post(&mut s);
+                let body = format!(
+                    r#"{{"room":"{room_c}","hostId":"{host_id}","hostKey":"{host_key_c}","addresses":["192.168.1.10"],"lanHints":"8.8.8.8~192.168.1.10:48989~127.0.0.1~invalid"}}"#
+                );
+                let _ = s.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                    .as_bytes(),
+                );
+                let _ = s.flush();
+            }
+        });
+
+        let base1 = format!("http://{addr1}/piulink/");
+        let base2 = format!("http://{addr2}/piulink/");
+        let resolved = resolve_remote_code_on_bases(&[base1, base2.clone()], "123456789").unwrap();
+        assert_eq!(resolved.service_base, base2);
+        assert_eq!(resolved.room, room);
+        assert_eq!(resolved.host_id, host_id);
+        assert_eq!(resolved.host_key, host_key);
+        assert_eq!(resolved.lan_hints, "192.168.1.10:48989");
+        assert!(resolved.invite_url.starts_with(&format!("{base2}join#{room}.{host_id}.{host_key}.")));
+        let https_url = super::build_invite_url_from_resolved_code(
+            "https://atipiu.org:8443/piulink/",
+            &resolved.room,
+            &resolved.host_id,
+            &resolved.host_key,
+            &resolved.lan_hints,
+        )
+        .unwrap();
+        let parsed = super::parse_access_invite(&https_url).unwrap();
+        assert_eq!(parsed.hints, "192.168.1.10:48989");
+        assert!(!parsed.lan_only);
+        let _ = t1.join();
+        let _ = t2.join();
+
+        // Concurrent racing: slow server 1 (2s delay) must not block fast server 2.
+        let slow_srv = TcpListener::bind("127.0.0.1:0").unwrap();
+        let slow_addr = slow_srv.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = slow_srv.accept() {
+                read_http_post(&mut s);
+                std::thread::sleep(Duration::from_secs(2));
+                let _ = s.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                let _ = s.flush();
+            }
+        });
+        let fast_srv = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fast_addr = fast_srv.local_addr().unwrap();
+        let room_c2 = room.clone();
+        let host_key_c2 = host_key.clone();
+        let t_fast = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = fast_srv.accept() {
+                read_http_post(&mut s);
+                let body = format!(
+                    r#"{{"room":"{room_c2}","hostId":"{host_id}","hostKey":"{host_key_c2}","addresses":["192.168.1.10"],"lanHints":"192.168.1.10"}}"#
+                );
+                let _ = s.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                    .as_bytes(),
+                );
+                let _ = s.flush();
+            }
+        });
+        let started = Instant::now();
+        let fast_base = format!("http://{fast_addr}/piulink/");
+        let raced = resolve_remote_code_on_bases(
+            &[format!("http://{slow_addr}/piulink/"), fast_base.clone()],
+            "123456789",
+        )
+        .unwrap();
+        assert_eq!(raced.service_base, fast_base);
+        assert!(started.elapsed() < Duration::from_millis(1200));
+        let _ = t_fast.join();
+
+        // 429 friendly message check.
+        let srv3 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr3 = srv3.local_addr().unwrap();
+        let t3 = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = srv3.accept() {
+                read_http_post(&mut s);
+                let _ = s.write_all(
+                    b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                let _ = s.flush();
+            }
+        });
+        let err = resolve_remote_code_on_bases(&[format!("http://{addr3}/piulink/")], "123456789")
+            .unwrap_err();
+        assert_eq!(err, "查询过于频繁，请稍后重试");
+        let _ = t3.join();
     }
 }

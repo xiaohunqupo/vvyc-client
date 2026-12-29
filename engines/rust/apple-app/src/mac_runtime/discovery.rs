@@ -1,6 +1,9 @@
 use super::paths::{host_profile_dir, local_rfc1918_ipv4s};
 use super::MacRuntime;
-use crate::state::{DeviceEntry, DiscoveredHost};
+use crate::state::{
+    parse_arp_an_lan_ipv4s, parse_dns_sd_addr_ips, parse_dns_sd_browse_instances,
+    parse_dns_sd_lookup_targets, DeviceEntry, DiscoveredHost,
+};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fs;
@@ -75,11 +78,15 @@ pub fn parse_serverinfo_xml(xml: &str) -> Option<ServerInfo> {
     })
 }
 
-fn fetch_serverinfo(ip: IpAddr, port: u16) -> Option<ServerInfo> {
+fn fetch_serverinfo_with_timeout(
+    ip: IpAddr,
+    port: u16,
+    connect_timeout: Duration,
+) -> Option<ServerInfo> {
     let addr = SocketAddr::new(ip, port);
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(700)).ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    let mut stream = TcpStream::connect_timeout(&addr, connect_timeout).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(1200)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(600)));
     let host_hdr = match ip {
         IpAddr::V4(v4) => format!("{v4}:{port}"),
         IpAddr::V6(v6) => format!("[{v6}]:{port}"),
@@ -91,12 +98,24 @@ fn fetch_serverinfo(ip: IpAddr, port: u16) -> Option<ServerInfo> {
     let mut buf = Vec::with_capacity(8192);
     let _ = stream.take(16384).read_to_end(&mut buf);
     let text = String::from_utf8_lossy(&buf);
+    if !text.starts_with("HTTP/") {
+        return None;
+    }
     let body = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or(&text);
     parse_serverinfo_xml(body)
 }
 
+fn fetch_serverinfo(ip: IpAddr, port: u16) -> Option<ServerInfo> {
+    fetch_serverinfo_with_timeout(ip, port, Duration::from_millis(1200))
+}
+
 fn run_dns_sd_bounded(args: &[&str], budget: Duration) -> String {
-    let Ok(mut child) = Command::new("dns-sd")
+    let bin = if std::path::Path::new("/usr/bin/dns-sd").exists() {
+        "/usr/bin/dns-sd"
+    } else {
+        "dns-sd"
+    };
+    let Ok(mut child) = Command::new(bin)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -105,14 +124,18 @@ fn run_dns_sd_bounded(args: &[&str], budget: Duration) -> String {
     else {
         return String::new();
     };
+    let stdout = child.stdout.take();
+    let reader = thread::spawn(move || {
+        let mut out = String::new();
+        if let Some(mut s) = stdout {
+            let _ = s.read_to_string(&mut out);
+        }
+        out
+    });
     thread::sleep(budget);
     let _ = child.kill();
-    let mut out = String::new();
-    if let Some(mut s) = child.stdout.take() {
-        let _ = s.read_to_string(&mut out);
-    }
     let _ = child.wait();
-    out
+    reader.join().unwrap_or_default()
 }
 
 pub fn local_host_uniqueid() -> Option<String> {
@@ -199,83 +222,208 @@ pub fn is_self_host_address(raw_target: &str) -> bool {
     local_all_interface_ips().contains(&ip)
 }
 
-pub fn discover_lan_hosts() -> Vec<DiscoveredHost> {
-    let self_ips = local_all_interface_ips();
-    let self_uid = local_host_uniqueid();
-    let browse_out = run_dns_sd_bounded(&["-B", "_nvstream._tcp", "local."], Duration::from_millis(700));
-    let mut instances = BTreeSet::new();
-    for line in browse_out.lines() {
-        // Format: Timestamp A/R Flags if Domain ServiceType InstanceName
-        if let Some(idx) = line.find("_nvstream._tcp.") {
-            let name = line[idx + "_nvstream._tcp.".len()..].trim();
-            if !name.is_empty() && line.contains(" Add ") {
-                instances.insert(name.to_owned());
+fn is_ipv6_link_local(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V6(v6) if (v6.segments()[0] & 0xffc0) == 0xfe80)
+}
+
+fn resolve_mdns_host_ips(host_clean: &str, port: u16) -> Vec<IpAddr> {
+    let mut ips: Vec<IpAddr> = Vec::new();
+    if let Ok(ip) = host_clean.parse::<IpAddr>() {
+        ips.push(ip);
+        return ips;
+    }
+    if let Ok(addrs) = (host_clean, port).to_socket_addrs() {
+        let mut sorted: Vec<SocketAddr> = addrs.collect();
+        sorted.sort_by_key(|a| if a.is_ipv4() { 0 } else { 1 });
+        for sa in sorted {
+            let ip = sa.ip();
+            if !is_ipv6_link_local(ip) && !ips.contains(&ip) {
+                ips.push(ip);
             }
         }
+    }
+    if !ips.iter().any(IpAddr::is_ipv4) {
+        let host_dot = if host_clean.ends_with('.') {
+            host_clean.to_owned()
+        } else {
+            format!("{host_clean}.")
+        };
+        let out = run_dns_sd_bounded(&["-G", "v4v6", &host_dot], Duration::from_millis(750));
+        for ip in parse_dns_sd_addr_ips(&out) {
+            if !is_ipv6_link_local(ip) && !ips.contains(&ip) {
+                ips.push(ip);
+            }
+        }
+        ips.sort_by_key(|ip| if ip.is_ipv4() { 0 } else { 1 });
+    }
+    ips
+}
+
+fn arp_table_lan_ipv4s() -> Vec<Ipv4Addr> {
+    let Ok(out) = Command::new("/usr/sbin/arp").arg("-an").output() else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    parse_arp_an_lan_ipv4s(&String::from_utf8_lossy(&out.stdout))
+}
+
+pub fn discover_lan_hosts() -> Vec<DiscoveredHost> {
+    discover_lan_hosts_with_port(None)
+}
+
+pub fn discover_lan_hosts_with_port(custom_port: Option<u16>) -> Vec<DiscoveredHost> {
+    let self_ips = local_all_interface_ips();
+    let self_uid = local_host_uniqueid();
+    let fallback_port = custom_port.unwrap_or(58989);
+
+    // Run mDNS browse and ARP neighbor collection concurrently so LAN discovery
+    // succeeds even when routers block mDNS multicast or Bonjour is unavailable.
+    let arp_handle = thread::spawn(arp_table_lan_ipv4s);
+    let browse_out =
+        run_dns_sd_bounded(&["-B", "_nvstream._tcp", "local."], Duration::from_millis(1200));
+    let instances = parse_dns_sd_browse_instances(&browse_out);
+
+    // Resolve up to 16 mDNS instances in parallel.
+    let mut lookup_handles = Vec::new();
+    for instance in instances.into_iter().take(16) {
+        let self_ips_clone = self_ips.clone();
+        lookup_handles.push(thread::spawn(move || {
+            let lookup_out = run_dns_sd_bounded(
+                &["-L", &instance, "_nvstream._tcp", "local."],
+                Duration::from_millis(700),
+            );
+            let mut results: Vec<(String, String, ServerInfo)> = Vec::new();
+            for (host_clean, srv_port) in parse_dns_sd_lookup_targets(&lookup_out) {
+                let ips = resolve_mdns_host_ips(&host_clean, srv_port);
+                let mut ports_to_try = vec![srv_port];
+                if let Some(cp) = custom_port {
+                    if cp != srv_port {
+                        ports_to_try.push(cp);
+                    }
+                }
+                let mut verified = false;
+                'ip_loop: for ip in ips {
+                    if ip.is_loopback()
+                        || self_ips_clone.contains(&ip)
+                        || is_ipv6_link_local(ip)
+                        || matches!(ip, IpAddr::V4(v4) if is_clash_tun_ipv4(v4) || v4.is_link_local())
+                    {
+                        continue;
+                    }
+                    for &port in &ports_to_try {
+                        if let Some(info) = fetch_serverinfo(ip, port) {
+                            let ep = match ip {
+                                IpAddr::V4(v4) => format!("{v4}:{port}"),
+                                IpAddr::V6(v6) => format!("[{v6}]:{port}"),
+                            };
+                            results.push((instance.clone(), ep, info));
+                            verified = true;
+                            break 'ip_loop;
+                        }
+                    }
+                }
+                let _ = verified;
+            }
+            results
+        }));
     }
 
     let mut seen_addrs = BTreeSet::new();
     let mut seen_uids = BTreeSet::new();
     let mut discovered = Vec::new();
-    for instance in instances.into_iter().take(16) {
-        let lookup_out = run_dns_sd_bounded(
-            &["-L", &instance, "_nvstream._tcp", "local."],
-            Duration::from_millis(450),
-        );
-        for line in lookup_out.lines() {
-            if let Some(pos) = line.find("can be reached at ") {
-                let rest = &line[pos + "can be reached at ".len()..];
-                let host_port = rest.split_whitespace().next().unwrap_or("");
-                if let Some((host, port_str)) = host_port.rsplit_once(':') {
-                    let Ok(port) = port_str.parse::<u16>() else {
-                        continue;
-                    };
-                    let host_clean = host.trim_end_matches('.');
-                    if let Ok(addrs) = (host_clean, port).to_socket_addrs() {
-                        // Prefer IPv4 first
-                        let mut sorted: Vec<SocketAddr> = addrs.collect();
-                        sorted.sort_by_key(|a| if a.is_ipv4() { 0 } else { 1 });
-                        for sa in sorted {
-                            if sa.ip().is_loopback()
-                                || self_ips.contains(&sa.ip())
-                                || matches!(sa.ip(), IpAddr::V4(v4) if is_clash_tun_ipv4(v4))
-                            {
-                                continue;
-                            }
-                            let ep = match sa.ip() {
-                                IpAddr::V4(v4) => format!("{v4}:{port}"),
-                                IpAddr::V6(v6) => format!("[{v6}]:{port}"),
-                            };
-                            if !seen_addrs.insert(ep.clone()) {
-                                continue;
-                            }
-                            if let Some(info) = fetch_serverinfo(sa.ip(), port) {
-                                if self_uid
-                                    .as_deref()
-                                    .is_some_and(|uid| !uid.is_empty() && uid.eq_ignore_ascii_case(&info.uniqueid))
-                                {
-                                    break;
-                                }
-                                if !info.uniqueid.is_empty() && !seen_uids.insert(info.uniqueid.to_ascii_lowercase()) {
-                                    break;
-                                }
-                                let name = if info.hostname.is_empty() {
-                                    instance.clone()
-                                } else {
-                                    info.hostname
-                                };
-                                discovered.push(DiscoveredHost {
-                                    name,
-                                    address: ep,
-                                });
-                                break;
-                            }
-                        }
-                    }
-                }
+
+    fn push_candidate(
+        self_uid: Option<&str>,
+        seen_addrs: &mut BTreeSet<String>,
+        seen_uids: &mut BTreeSet<String>,
+        discovered: &mut Vec<DiscoveredHost>,
+        fallback_name: String,
+        ep: String,
+        info: ServerInfo,
+    ) {
+        if self_uid
+            .is_some_and(|uid| !uid.is_empty() && uid.eq_ignore_ascii_case(&info.uniqueid))
+        {
+            return;
+        }
+        if !info.uniqueid.is_empty() && !seen_uids.insert(info.uniqueid.to_ascii_lowercase()) {
+            return;
+        }
+        if !seen_addrs.insert(ep.clone()) {
+            return;
+        }
+        let name = if info.hostname.is_empty() {
+            fallback_name
+        } else {
+            info.hostname
+        };
+        discovered.push(DiscoveredHost { name, address: ep });
+    }
+
+    for handle in lookup_handles {
+        if let Ok(items) = handle.join() {
+            for (instance, ep, info) in items {
+                push_candidate(
+                    self_uid.as_deref(),
+                    &mut seen_addrs,
+                    &mut seen_uids,
+                    &mut discovered,
+                    instance,
+                    ep,
+                    info,
+                );
             }
         }
     }
+
+    // Probe active LAN ARP neighbors on the configured discovery port (default 58989)
+    // in parallel, catching hosts whose mDNS advertisements were dropped or disabled.
+    let arp_ips: Vec<Ipv4Addr> = arp_handle
+        .join()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|v4| {
+            let ip = IpAddr::V4(*v4);
+            let ep = format!("{v4}:{fallback_port}");
+            !v4.is_loopback()
+                && !v4.is_link_local()
+                && !is_clash_tun_ipv4(*v4)
+                && !self_ips.contains(&ip)
+                && !seen_addrs.contains(&ep)
+        })
+        .take(64)
+        .collect();
+
+    if !arp_ips.is_empty() {
+        let mut probe_handles = Vec::with_capacity(arp_ips.len());
+        for v4 in arp_ips {
+            probe_handles.push(thread::spawn(move || {
+                fetch_serverinfo_with_timeout(
+                    IpAddr::V4(v4),
+                    fallback_port,
+                    Duration::from_millis(400),
+                )
+                .map(|info| (v4, info))
+            }));
+        }
+        for handle in probe_handles {
+            if let Ok(Some((v4, info))) = handle.join() {
+                let ep = format!("{v4}:{fallback_port}");
+                push_candidate(
+                    self_uid.as_deref(),
+                    &mut seen_addrs,
+                    &mut seen_uids,
+                    &mut discovered,
+                    v4.to_string(),
+                    ep,
+                    info,
+                );
+            }
+        }
+    }
+
     discovered
 }
 

@@ -51,6 +51,7 @@ pub enum Button {
     Leave,
     Controls,
     ExitFullscreen,
+    ShowToolbar,
     DismissGuide,
     DisplayTab(i32),
     MoreDisplays,
@@ -100,6 +101,7 @@ pub struct Chrome {
     body: HFONT,
     heading: HFONT,
     waiting: loading::Palette,
+    host_name: Option<String>,
 }
 
 impl Chrome {
@@ -130,6 +132,7 @@ impl Chrome {
             body: font(14, 400),
             heading: font(25, 700),
             waiting: loading::Palette::new(dark_appearance()),
+            host_name: None,
         }
     }
 
@@ -142,7 +145,15 @@ impl Chrome {
             body: std::ptr::null_mut(),
             heading: std::ptr::null_mut(),
             waiting: loading::Palette::new(true),
+            host_name: None,
         }
+    }
+
+    pub fn with_host_name(mut self, host_name: Option<String>) -> Self {
+        self.host_name = host_name
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        self
     }
 
     pub fn viewport(&self, mut area: RECT, fullscreen: bool) -> RECT {
@@ -214,9 +225,23 @@ pub unsafe fn set_fullscreen(window: HWND, fullscreen: bool) {
         show_toolbar: bool,
         show_guide: bool,
     ) -> Button {
+        self.button_with_hud(area, point, fullscreen, loading, show_toolbar, show_guide, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn button_with_hud(
+        &self,
+        area: RECT,
+        point: (i32, i32),
+        fullscreen: bool,
+        loading: bool,
+        show_toolbar: bool,
+        show_guide: bool,
+        hud: Option<RECT>,
+    ) -> Button {
         let screens = crate::stream_bar::capture_display_items();
         let pending = crate::stream_bar::pending_capture_target();
-        self.button_with_displays(
+        self.button_with_displays_and_hud(
             area,
             point,
             fullscreen,
@@ -225,11 +250,37 @@ pub unsafe fn set_fullscreen(window: HWND, fullscreen: bool) {
             show_guide,
             &screens,
             pending,
+            hud,
         )
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn button_with_displays(
+        &self,
+        area: RECT,
+        point: (i32, i32),
+        fullscreen: bool,
+        loading: bool,
+        show_toolbar: bool,
+        show_guide: bool,
+        screens: &[DisplayItem],
+        pending: Option<(Option<usize>, i32)>,
+    ) -> Button {
+        self.button_with_displays_and_hud(
+            area,
+            point,
+            fullscreen,
+            loading,
+            show_toolbar,
+            show_guide,
+            screens,
+            pending,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn button_with_displays_and_hud(
         &self,
         area: RECT,
         (x, y): (i32, i32),
@@ -239,6 +290,7 @@ pub unsafe fn set_fullscreen(window: HWND, fullscreen: bool) {
         show_guide: bool,
         screens: &[DisplayItem],
         pending: Option<(Option<usize>, i32)>,
+        hud: Option<RECT>,
     ) -> Button {
         if !fullscreen && (0..self.s(TITLE_HEIGHT)).contains(&y) {
             for button in [Button::Close, Button::Maximize, Button::Minimize] {
@@ -259,6 +311,9 @@ pub unsafe fn set_fullscreen(window: HWND, fullscreen: bool) {
             }
         }
         let viewport = self.viewport(area, fullscreen);
+        if fullscreen && !loading && !show_toolbar && inside(self.fullscreen_restore_handle(viewport), x, y) {
+            return Button::ShowToolbar;
+        }
         let fs_layout =
             (fullscreen && !loading && show_toolbar).then(|| self.fullscreen_layout(viewport, screens, pending));
         let toolbar = fs_layout.as_ref().map(|layout| layout.panel);
@@ -269,7 +324,7 @@ pub unsafe fn set_fullscreen(window: HWND, fullscreen: bool) {
             }
         }
         if !loading && show_guide {
-            if let Some(panel) = self.guide_panel(viewport, fullscreen, toolbar) {
+            if let Some(panel) = self.guide_panel_avoiding_hud(viewport, fullscreen, toolbar, hud) {
                 if inside(self.guide_dismiss_button(panel), x, y) {
                     return Button::DismissGuide;
                 }
@@ -744,24 +799,31 @@ pub unsafe fn set_fullscreen(window: HWND, fullscreen: bool) {
         );
         let controls = self.title_controls(area);
         if tabs_layout.show_brand_subtitle {
+            let subtitle = self.host_name.as_deref().unwrap_or("远程桌面");
+            let max_sub_right = if let Some(first_slot) = tabs_layout.slots.first() {
+                (first_slot.bounds.left - s(10)).max(s(124))
+            } else {
+                (controls.left - s(12)).max(s(124))
+            };
+            let sub_w = (max_sub_right - s(124)).clamp(s(68), s(260));
             if playing {
                 dot(dc, s(115), bottom / 2, s(3).max(2), EMERALD);
                 text(
                     dc,
-                    rect(s(124), 0, s(68), bottom),
+                    rect(s(124), 0, sub_w, bottom),
                     self.body,
-                    "远程桌面",
+                    subtitle,
                     MUTED,
-                    DT_LEFT,
+                    DT_LEFT | DT_END_ELLIPSIS,
                 );
             } else {
                 text(
                     dc,
-                    rect(s(113), 0, s(68), bottom),
+                    rect(s(113), 0, sub_w, bottom),
                     self.body,
-                    "远程桌面",
+                    subtitle,
                     MUTED,
-                    DT_LEFT,
+                    DT_LEFT | DT_END_ELLIPSIS,
                 );
             }
         }
@@ -964,18 +1026,43 @@ pub unsafe fn set_fullscreen(window: HWND, fullscreen: bool) {
         }
     }
 
+    pub fn fullscreen_restore_handle(&self, area: RECT) -> RECT {
+        let width = self.s(56).min((area.right - area.left - self.s(16)).max(self.s(28)));
+        let height = self.s(6).max(4);
+        rect((area.left + area.right - width) / 2, self.s(2), width, height)
+    }
+
+    pub unsafe fn paint_fullscreen_restore_handle(&self, dc: HDC, area: RECT, hovered: bool) {
+        let handle = self.fullscreen_restore_handle(area);
+        let pill = (handle.bottom - handle.top).max(2);
+        let fill_color = if hovered { CARD_ACTIVE } else { CARD };
+        let rim = if hovered { GLACIER } else { BORDER };
+        rounded(dc, handle, pill, fill_color, Some(rim));
+    }
+
     pub fn fullscreen_hover(&self, area: RECT, (x, y): (i32, i32), shown: bool) -> bool {
         let panel = self.fullscreen_panel(area);
-        let bottom = if shown {
-            panel.bottom + self.s(8)
+        let enter_pad = self.s(24);
+        let (left, right, bottom) = if shown {
+            let exit_pad = enter_pad + self.s(8);
+            (
+                (panel.left - exit_pad).max(area.left),
+                (panel.right + exit_pad).min(area.right),
+                (panel.bottom + self.s(8)).max(self.s(16)),
+            )
         } else {
-            self.s(12)
+            (
+                (panel.left - enter_pad).max(area.left),
+                (panel.right + enter_pad).min(area.right),
+                self.s(16),
+            )
         };
         inside(
             RECT {
+                left,
                 top: 0,
+                right,
                 bottom,
-                ..panel
             },
             x,
             y,
@@ -1165,17 +1252,41 @@ pub unsafe fn set_fullscreen(window: HWND, fullscreen: bool) {
         fullscreen: bool,
         toolbar: Option<RECT>,
     ) -> Option<RECT> {
+        self.guide_panel_avoiding_hud(viewport, fullscreen, toolbar, None)
+    }
+
+    pub fn guide_panel_avoiding_hud(
+        &self,
+        viewport: RECT,
+        fullscreen: bool,
+        toolbar: Option<RECT>,
+        hud: Option<RECT>,
+    ) -> Option<RECT> {
         let margin = self.s(12);
         let avail_w = viewport.right - viewport.left - margin * 2;
-        let preferred_w = if fullscreen { self.s(504) } else { self.s(446) };
+        let preferred_w = if fullscreen { self.s(620) } else { self.s(540) };
         let width = preferred_w.min(avail_w);
         let height = self.s(36);
-        let top = match toolbar {
+        let mut left = (viewport.left + viewport.right - width) / 2;
+        let mut top = match toolbar {
             Some(bar) => bar.bottom + self.s(8),
             None => viewport.top + self.s(10),
         };
+        if let Some(hud_rect) = hud {
+            let gap = self.s(8);
+            let horiz_overlap = left < hud_rect.right + gap && left + width > hud_rect.left - gap;
+            let vert_overlap = top < hud_rect.bottom + gap && top + height > hud_rect.top - gap;
+            if horiz_overlap && vert_overlap {
+                let shifted_left = hud_rect.right + self.s(10);
+                if shifted_left + width + margin <= viewport.right {
+                    left = shifted_left;
+                } else {
+                    top = hud_rect.bottom + gap;
+                }
+            }
+        }
         (width >= self.s(240) && top + height + margin <= viewport.bottom)
-            .then(|| rect((viewport.left + viewport.right - width) / 2, top, width, height))
+            .then(|| rect(left, top, width, height))
     }
 
     pub fn guide_dismiss_button(&self, panel: RECT) -> RECT {
@@ -1203,9 +1314,9 @@ pub unsafe fn set_fullscreen(window: HWND, fullscreen: bool) {
             bottom: panel.bottom,
         };
         let hint = if fullscreen {
-            "全屏模式 · 移至顶部居中呼出控制栏 · F11 退出全屏 · Ctrl+Alt+Esc 断开"
+            "全屏模式 · F11 退出全屏 · Ctrl+Alt+Shift+Z 释放鼠标 · 移至顶部居中打开串流控制"
         } else {
-            "全屏后移至顶部居中可呼出退出按钮，或按 F11 快速退出全屏"
+            "点击右上角「串流控制」调画质 · F11 全屏 · Ctrl+Alt+Shift+Z 释放鼠标"
         };
         text(dc, text_area, self.body, hint, FG, DT_LEFT);
         self.action(
@@ -1225,7 +1336,7 @@ pub unsafe fn set_fullscreen(window: HWND, fullscreen: bool) {
         toolbar: Option<RECT>,
     ) -> Option<RECT> {
         let margin = self.s(12);
-        let max_width = if simple { self.s(272) } else { self.s(356) };
+        let max_width = if simple { self.s(272) } else { self.s(384) };
         let avail_w = (area.right - area.left - 2 * margin).max(0);
         let width = max_width.min(avail_w);
         let height = if simple { self.s(54) } else { self.s(94) };
@@ -1242,6 +1353,14 @@ pub unsafe fn set_fullscreen(window: HWND, fullscreen: bool) {
             .then(|| rect(left, top, width, height))
     }
 
+    pub(crate) fn compact_hud_line(line: &str, narrow: bool) -> std::borrow::Cow<'_, str> {
+        if narrow && line.contains("  ·  ") {
+            std::borrow::Cow::Owned(line.replace("  ·  ", " · "))
+        } else {
+            std::borrow::Cow::Borrowed(line)
+        }
+    }
+
     pub(crate) fn title_font(&self) -> HFONT {
         self.title
     }
@@ -1256,15 +1375,17 @@ pub unsafe fn set_fullscreen(window: HWND, fullscreen: bool) {
 
     pub unsafe fn paint_performance(&self, dc: HDC, panel: RECT, lines: &[String; 4]) {
         rounded(dc, panel, self.s(14), CARD, Some(BORDER));
+        let narrow = (panel.right - panel.left) < self.s(356);
         for (index, row_text) in lines.iter().enumerate() {
             if row_text.is_empty() {
                 continue;
             }
-            let left = panel.left + self.s(14);
+            let display_text = Self::compact_hud_line(row_text, narrow);
+            let left = panel.left + self.s(12);
             let row = rect(
                 left,
                 panel.top + self.s(7 + 20 * index as i32),
-                panel.right - left - self.s(12),
+                panel.right - left - self.s(10),
                 self.s(20),
             );
             let (font, color) = if index == 0 {
@@ -1272,7 +1393,7 @@ pub unsafe fn set_fullscreen(window: HWND, fullscreen: bool) {
             } else {
                 (self.body, FG)
             };
-            text(dc, row, font, row_text, color, DT_LEFT);
+            text(dc, row, font, &display_text, color, DT_LEFT);
         }
     }
 
@@ -2005,6 +2126,7 @@ mod tests {
                 body: null_mut(),
                 heading: null_mut(),
                 waiting: loading::Palette::new(false),
+                host_name: None,
             };
             let s = |value| scale(dpi, value);
             let area = rect(0, 0, s(330), s(370));
@@ -2055,6 +2177,7 @@ mod tests {
             body: null_mut(),
             heading: null_mut(),
             waiting: loading::Palette::new(true),
+            host_name: None,
         };
         let area = rect(0, 0, 1280, 720);
         let center = |b: RECT| ((b.left + b.right) / 2, (b.top + b.bottom) / 2);
@@ -2095,6 +2218,56 @@ mod tests {
     }
 
     #[test]
+    fn guide_panel_avoids_detailed_hud_at_150_dpi_and_expands_width() {
+        let chrome = Chrome {
+            dpi: 144, // 150% DPI
+            title: null_mut(),
+            body: null_mut(),
+            heading: null_mut(),
+            waiting: loading::Palette::new(true),
+            host_name: None,
+        };
+        // Windowed 1280x780 at 150% DPI
+        let area = rect(0, 0, 1280, 780);
+        let viewport = chrome.viewport(area, false);
+        let hud = chrome.performance_panel(viewport, false, None).unwrap();
+        let guide = chrome
+            .guide_panel_avoiding_hud(viewport, false, None, Some(hud))
+            .unwrap();
+        assert!(
+            guide.right - guide.left >= chrome.scale_px(540),
+            "guide banner should be wide enough at 1280px to avoid truncating Chinese hint"
+        );
+        let overlaps = guide.left < hud.right
+            && guide.right > hud.left
+            && guide.top < hud.bottom
+            && guide.bottom > hud.top;
+        assert!(!overlaps, "guide banner must not overlap detailed HUD");
+        let dismiss = chrome.guide_dismiss_button(guide);
+        let center = |r: RECT| ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        assert_eq!(
+            chrome.button_with_hud(area, center(dismiss), false, false, false, true, Some(hud)),
+            Button::DismissGuide
+        );
+
+        // Narrow borderless 520x420 at 150% DPI
+        let narrow_vp = rect(0, 0, 520, 420);
+        let bar = Some(chrome.fullscreen_panel(narrow_vp));
+        let narrow_hud = chrome.performance_panel(narrow_vp, false, bar).unwrap();
+        let narrow_guide = chrome
+            .guide_panel_avoiding_hud(narrow_vp, true, bar, Some(narrow_hud))
+            .unwrap();
+        assert!(
+            narrow_guide.top >= narrow_hud.bottom,
+            "narrow borderless guide banner must drop below detailed HUD"
+        );
+        assert_eq!(
+            Chrome::compact_hud_line("主机 —  ·  解码 0.2 ms  ·  绘制 0.0 ms  ·  日志记录中", true),
+            "主机 — · 解码 0.2 ms · 绘制 0.0 ms · 日志记录中"
+        );
+    }
+
+    #[test]
     fn drop_hover_panel_geometry_and_label_formatting() {
         let chrome = Chrome {
             dpi: 96,
@@ -2102,6 +2275,7 @@ mod tests {
             body: null_mut(),
             heading: null_mut(),
             waiting: loading::Palette::new(true),
+            host_name: None,
         };
         let viewport = rect(0, 40, 1280, 720);
         let panel = chrome.drop_hover_panel(viewport).expect("drop hover panel");
@@ -2138,6 +2312,7 @@ mod tests {
             body: null_mut(),
             heading: null_mut(),
             waiting: loading::Palette::new(true),
+            host_name: None,
         };
         let area = rect(0, 0, 1280, 720);
         let single = make_screens(&[("1. DELL U2723QE", true)]);
@@ -2199,6 +2374,7 @@ mod tests {
                 body: null_mut(),
                 heading: null_mut(),
                 waiting: loading::Palette::new(true),
+                host_name: None,
             };
             let s = |v| scale(dpi, v);
             let area = rect(0, 0, s(1280), s(720));
@@ -2280,6 +2456,7 @@ mod tests {
             body: null_mut(),
             heading: null_mut(),
             waiting: loading::Palette::new(true),
+            host_name: None,
         };
         let dual = make_screens(&[("1. DELL U2723QE", true), ("2. LG 27GP950", false)]);
 
@@ -2341,6 +2518,7 @@ mod tests {
             body: null_mut(),
             heading: null_mut(),
             waiting: loading::Palette::new(true),
+            host_name: None,
         };
         let area = rect(0, 0, 1920, 1080);
         let single_layout = chrome.fullscreen_layout(area, &[], None);
@@ -2429,6 +2607,7 @@ mod tests {
             body: null_mut(),
             heading: null_mut(),
             waiting: loading::Palette::new(true),
+            host_name: None,
         };
         let w = 900i32;
         let h = 60i32;
@@ -2505,6 +2684,29 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_restore_handle_hits_show_toolbar_and_hover_reveals_controls() {
+        let chrome = Chrome {
+            dpi: 96,
+            title: null_mut(),
+            body: null_mut(),
+            heading: null_mut(),
+            waiting: loading::Palette::new(true),
+            host_name: None,
+        };
+        let area = rect(0, 0, 1920, 1080);
+        let handle = chrome.fullscreen_restore_handle(area);
+        let cx = (handle.left + handle.right) / 2;
+        let cy = (handle.top + handle.bottom) / 2;
+        assert_eq!(
+            chrome.button_with_displays(area, (cx, cy), true, false, false, false, &[], None),
+            Button::ShowToolbar
+        );
+        assert!(chrome.fullscreen_hover(area, (cx, cy), false));
+        assert!(chrome.fullscreen_hover(area, (cx, 15), false));
+        assert!(!chrome.fullscreen_hover(area, (cx, 40), false));
+    }
+
+    #[test]
     fn borderless_window_hit_test_preserves_top_center_hover_and_edge_resize() {
         let chrome = Chrome {
             dpi: 96,
@@ -2512,6 +2714,7 @@ mod tests {
             body: null_mut(),
             heading: null_mut(),
             waiting: loading::Palette::new(true),
+            host_name: None,
         };
         let area = rect(0, 0, 1280, 720);
         let screens: Vec<DisplayItem> = Vec::new();
@@ -2603,6 +2806,7 @@ mod tests {
             body: null_mut(),
             heading: null_mut(),
             waiting: loading::Palette::new(true),
+            host_name: None,
         };
         let center = |r: RECT| ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
         for screen_count in [5usize, 6, 8] {
@@ -2727,6 +2931,65 @@ mod tests {
         assert_eq!(hit_test_fullscreen_bar(&overlapping, 110, 20), Button::Controls);
         assert_eq!(hit_test_fullscreen_bar(&overlapping, 60, 20), Button::ExitFullscreen);
         assert_eq!(hit_test_fullscreen_bar(&overlapping, 20, 20), Button::DisplayTab(1000));
+    }
+
+    #[test]
+    fn fullscreen_hover_exit_region_strictly_contains_enter_region_without_edge_oscillation() {
+        let _guard = crate::stream_bar::DISPLAY_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for dpi in [96, 120, 144, 192] {
+            let chrome = Chrome {
+                dpi,
+                title: null_mut(),
+                body: null_mut(),
+                heading: null_mut(),
+                waiting: loading::Palette::new(true),
+                host_name: None,
+            };
+            for width in [800, 1920] {
+                let area = rect(0, 0, width, 900);
+                let panel = chrome.fullscreen_panel(area);
+                let enter_pad = chrome.s(24);
+                let enter_left = (panel.left - enter_pad).max(area.left);
+                let enter_right = (panel.right + enter_pad).min(area.right);
+                let enter_bottom = chrome.s(16);
+
+                // Every point in the left and right 24-lp edge bands that enters hover
+                // must remain hovered once shown (no 2-state oscillation).
+                let left_band = enter_left..panel.left;
+                let right_band = panel.right..enter_right;
+                for x in left_band.chain(right_band) {
+                    for y in [0, enter_bottom / 2, enter_bottom - 1] {
+                        let entered = chrome.fullscreen_hover(area, (x, y), false);
+                        assert!(
+                            entered,
+                            "dpi={dpi} w={width} ({x},{y}) should enter hover"
+                        );
+                        let stayed = chrome.fullscreen_hover(area, (x, y), true);
+                        assert!(
+                            stayed,
+                            "dpi={dpi} w={width} ({x},{y}) flickered: entered=true but stayed=false"
+                        );
+                    }
+                }
+
+                // Exhaustively verify hysteresis invariant across the top band:
+                // fullscreen_hover(pt, false) => fullscreen_hover(pt, true).
+                for y in 0..=(enter_bottom + 4) {
+                    let scan_left = (enter_left - 4).max(area.left);
+                    let scan_right = (enter_right + 4).min(area.right);
+                    for x in scan_left..scan_right {
+                        if chrome.fullscreen_hover(area, (x, y), false) {
+                            assert!(
+                                chrome.fullscreen_hover(area, (x, y), true),
+                                "dpi={dpi} w={width} ({x},{y}) violated hysteresis superset invariant"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

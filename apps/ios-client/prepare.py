@@ -28,16 +28,26 @@ def main():
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
         checkout = Path(temp) / "src"
-        subprocess.run(["git", "init", "-q", str(checkout)], check=True)
 
         def git(*args):
             subprocess.run(["git", "-C", str(checkout), *args], check=True)
 
-        git("config", "core.autocrlf", "false")
-        git("remote", "add", "origin", UPSTREAM)
-        git("fetch", "--depth=1", "origin", REVISION)
-        git("checkout", "--detach", REVISION)
-        git("submodule", "update", "--init", "--recursive", "--depth", "1")
+        cache_env = os.environ.get("PIULINK_IOS_UPSTREAM_CACHE", "").strip()
+        default_cache = Path.home() / ".cache" / "piulink-ios-upstream" / REVISION
+        cache_dir = Path(cache_env).expanduser() if cache_env else default_cache
+        if cache_dir.is_dir() and (cache_dir / ".git").exists():
+            shutil.copytree(cache_dir, checkout, symlinks=True)
+            git("config", "core.autocrlf", "false")
+            git("reset", "--hard", REVISION)
+            git("clean", "-fdx")
+            git("submodule", "foreach", "--recursive", "git reset --hard && git clean -fdx")
+        else:
+            subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+            git("config", "core.autocrlf", "false")
+            git("remote", "add", "origin", UPSTREAM)
+            git("fetch", "--depth=1", "origin", REVISION)
+            git("checkout", "--detach", REVISION)
+            git("submodule", "update", "--init", "--recursive", "--depth", "1")
         def apply_patch(name, *options):
             patch = Path(temp) / (name + ".patch")
             patch.write_bytes((sources / patch.name).read_bytes().replace(b"\r\n", b"\n"))
@@ -179,7 +189,7 @@ def main():
         # Set the iOS build number in the editable project as well as CI, derived from MARKETING_VERSION.
         project_text = "".join(lines)
         import re
-        marketing_version = "0.7.9"
+        marketing_version = "0.8.1"
         ver_parts = [int(part) for part in marketing_version.split(".")]
         build_version = str(ver_parts[0] * 10000 + ver_parts[1] * 100 + ver_parts[2])
         project_text, count = re.subn(
@@ -279,6 +289,44 @@ def main():
         apply_patch("live-session-video-mode")
         apply_patch("host-devices")
         apply_patch("apple-audit-fixes")
+        connection_m = checkout / "Limelight/Stream/Connection.m"
+        conn_text = connection_m.read_text(encoding="utf-8")
+        old_open_head = (
+            "static int openAudioOutput(int rate, uint8_t channels, uint16_t samples) {\n"
+            "    SDL_AudioSpec want, have;\n\n"
+            '    SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");'
+        )
+        new_open_head = (
+            "static int openAudioOutput(int rate, uint8_t channels, uint16_t samples) {\n"
+            "    SDL_AudioSpec want, have;\n\n"
+            "    if (audioDevice != 0) {\n"
+            "        SDL_CloseAudioDevice(audioDevice);\n"
+            "        audioDevice = 0;\n"
+            "    }\n\n"
+            '    SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");'
+        )
+        assert conn_text.count(old_open_head) == 1, "Expected openAudioOutput header anchor in Connection.m"
+        conn_text = conn_text.replace(old_open_head, new_open_head, 1)
+        old_open_call = (
+            "    audioDevice = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);\n"
+            "    if (audioDevice == 0) {\n"
+            '        Log(LOG_E, @"Failed to open audio device: %s\\n", SDL_GetError());\n'
+            "        ArCleanup();\n"
+            "        return -1;\n"
+            "    }"
+        )
+        new_open_call = (
+            "    SDL_AudioDeviceID openedDevice = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);\n"
+            "    if (openedDevice == 0) {\n"
+            '        Log(LOG_E, @"Failed to open audio device: %s\\n", SDL_GetError());\n'
+            "        ArCleanup();\n"
+            "        return -1;\n"
+            "    }\n"
+            "    audioDevice = openedDevice;"
+        )
+        assert conn_text.count(old_open_call) == 1, "Expected SDL_OpenAudioDevice anchor in Connection.m"
+        conn_text = conn_text.replace(old_open_call, new_open_call, 1)
+        connection_m.write_text(conn_text, encoding="utf-8")
         apply_patch("stream-connecting-matte")
         apply_patch("plan1-landscape-screen-off")
         stream_vc = checkout / "Limelight/ViewControllers/StreamFrameViewController.m"
@@ -965,9 +1013,6 @@ def main():
                 "    }\n"
                 "    return UIInterfaceOrientationMaskLandscape;\n"
                 "}",
-                "- (UIRectEdge)preferredScreenEdgesDeferringSystemGestures {\n"
-                "    return UIRectEdgeAll;\n"
-                "}\n\n"
                 "- (UIInterfaceOrientationMask)supportedInterfaceOrientations {\n"
                 "    NSInteger mode = [NSUserDefaults.standardUserDefaults integerForKey:@\"PiuLink.StreamOrientation\"];\n"
                 "    if (mode == 1) return UIInterfaceOrientationMaskLandscape;\n"
@@ -1085,6 +1130,92 @@ def main():
                 vc_text = vc_text.replace(old_c, new_c)
             stream_vc.write_bytes(vc_text.encode("utf-8"))
         apply_patch("matte-settings-wiring")
+        # Fit the stream video viewport above the soft keyboard (landscape & portrait)
+        # and hide the bottom shortcut bar while the keyboard accessory bar is active.
+        stream_vc = checkout / "Limelight/ViewControllers/StreamFrameViewController.m"
+        kb_vc_text = stream_vc.read_text(encoding="utf-8")
+        if "_plKeyboardOverlapHeight" not in kb_vc_text:
+            kb_ivar_anchor = "    CGSize _keyboardSize;"
+            if kb_ivar_anchor not in kb_vc_text:
+                raise ValueError("Missing _keyboardSize ivar anchor for keyboard viewport inset")
+            kb_vc_text = kb_vc_text.replace(
+                kb_ivar_anchor,
+                kb_ivar_anchor + "\n    CGFloat _plKeyboardOverlapHeight;",
+                1,
+            )
+            kb_obs_anchor = "    [self installStreamMenu];"
+            if kb_obs_anchor not in kb_vc_text:
+                raise ValueError("Missing installStreamMenu anchor for keyboard notification observers")
+            kb_vc_text = kb_vc_text.replace(
+                kb_obs_anchor,
+                kb_obs_anchor + """
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(plHandleKeyboardFrameChange:)
+                                                 name:UIKeyboardWillChangeFrameNotification
+                                               object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(plHandleKeyboardWillHide:)
+                                                 name:UIKeyboardWillHideNotification
+                                               object:nil];""",
+                1,
+            )
+            kb_layout_anchor = (
+                "- (void)layoutStreamViewport {\n"
+                "    CGRect viewport = self.view.bounds;\n"
+                "    if (!_streamView || CGRectIsEmpty(viewport)) return;"
+            )
+            if kb_layout_anchor not in kb_vc_text:
+                raise ValueError("Missing layoutStreamViewport anchor for keyboard viewport inset")
+            kb_vc_text = kb_vc_text.replace(
+                kb_layout_anchor,
+                """- (void)plApplyKeyboardOverlap:(CGFloat)overlap duration:(NSTimeInterval)duration curve:(UIViewAnimationCurve)curve {
+    CGFloat clamped = MAX(0.0, overlap);
+    CGFloat maxAllowed = MAX(0.0, self.view.bounds.size.height - 120.0);
+    if (clamped > maxAllowed) clamped = maxAllowed;
+    if (fabs(_plKeyboardOverlapHeight - clamped) < 0.5) return;
+    _plKeyboardOverlapHeight = clamped;
+    BOOL keyboardVisible = _plKeyboardOverlapHeight > 1.0;
+    if (_bottomShortcutBar) {
+        _bottomShortcutBar.hidden = keyboardVisible || !_streamMenuReady || _streamMenuOpen || ![self isStreamBottomBarEnabled];
+    }
+    UIViewAnimationOptions opts = ((UIViewAnimationOptions)curve << 16) | UIViewAnimationOptionBeginFromCurrentState;
+    if (duration > 0.01) {
+        [UIView animateWithDuration:duration delay:0 options:opts animations:^{
+            [self layoutStreamViewport];
+            [self->_streamView layoutIfNeeded];
+        } completion:nil];
+    } else {
+        [self layoutStreamViewport];
+    }
+}
+
+- (void)plHandleKeyboardFrameChange:(NSNotification *)notification {
+    NSDictionary *info = notification.userInfo;
+    CGRect endScreen = [info[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    CGRect endInView = [self.view convertRect:endScreen fromView:nil];
+    CGRect intersection = CGRectIntersection(self.view.bounds, endInView);
+    CGFloat overlap = CGRectIsNull(intersection) ? 0.0 : CGRectGetHeight(intersection);
+    NSTimeInterval duration = [info[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
+    UIViewAnimationCurve curve = (UIViewAnimationCurve)[info[UIKeyboardAnimationCurveUserInfoKey] integerValue];
+    [self plApplyKeyboardOverlap:overlap duration:duration curve:curve];
+}
+
+- (void)plHandleKeyboardWillHide:(NSNotification *)notification {
+    NSDictionary *info = notification.userInfo;
+    NSTimeInterval duration = [info[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
+    UIViewAnimationCurve curve = (UIViewAnimationCurve)[info[UIKeyboardAnimationCurveUserInfoKey] integerValue];
+    [self plApplyKeyboardOverlap:0.0 duration:duration curve:curve];
+}
+
+- (void)layoutStreamViewport {
+    CGRect viewport = self.view.bounds;
+    if (!_streamView || CGRectIsEmpty(viewport)) return;
+    if (_plKeyboardOverlapHeight > 1.0 && viewport.size.height > _plKeyboardOverlapHeight + 80.0) {
+        viewport.size.height -= _plKeyboardOverlapHeight;
+    }""",
+                1,
+            )
+            stream_vc.write_bytes(kb_vc_text.encode("utf-8"))
         if not args.sources_only:
             if sys.platform != "darwin":
                 parser.error("Building the iOS transport requires Xcode. Use --sources-only to inspect the sources.")

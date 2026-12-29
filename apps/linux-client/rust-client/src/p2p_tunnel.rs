@@ -216,6 +216,7 @@ fn post_rendezvous_at<T: DeserializeOwned>(
         .max_redirects(0)
         .http_status_as_error(false)
         .timeout_global(Some(DIRECTORY_TIMEOUT))
+        .proxy(None)
         .build()
         .into();
     let header_val = Zeroizing::new(format!("Bearer {room}"));
@@ -631,7 +632,7 @@ pub fn connect_p2p_invite_with_servers(
             forward_host: "127.0.0.1".into(),
             private_companion: false,
             private_file_transfer_port: 0,
-            allow_ephemeral_port_fallback: false,
+            allow_ephemeral_port_fallback: true,
             ephemeral_file_port: false,
             reverse_file_target_port: 0,
             tcp_ports: Vec::new(),
@@ -647,8 +648,12 @@ pub fn connect_p2p_invite_with_servers(
     if !session.alive() {
         bail!("P2P tunnel started but is not alive");
     }
+    let actual_address = session
+        .listen_host()
+        .parse::<Ipv4Addr>()
+        .unwrap_or(local_address);
     Ok(P2pTunnelHandle {
-        local_address,
+        local_address: actual_address,
         host_id: invite.host_id.clone(),
         lease_id: opened.lease_id,
         service_base: opened.service_base,

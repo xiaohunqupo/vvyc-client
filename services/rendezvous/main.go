@@ -20,6 +20,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 var extraStunServers = parseExtraStun(os.Getenv("PIULINK_EXTRA_STUN"))
@@ -130,10 +131,40 @@ const maxRooms = 4096
 
 var credential = regexp.MustCompile("^[0-9a-f]{64}$")
 var uuid = regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+var remoteCodePattern = regexp.MustCompile("^[1-9][0-9]{8}$")
+var hostKeyPattern = regexp.MustCompile("^[0-9A-F]{64}$")
+
+func isValidLanHints(s string) bool {
+	if len(s) > 192 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x21 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
 
 type presence struct {
 	HostID    string   `json:"hostId"`
 	Addresses []string `json:"addresses"`
+}
+type publishRequest struct {
+	HostID     string   `json:"hostId"`
+	Addresses  []string `json:"addresses"`
+	RemoteCode string   `json:"remoteCode,omitempty"`
+	HostKey    string   `json:"hostKey,omitempty"`
+	LanHints   string   `json:"lanHints,omitempty"`
+}
+type codeEntry struct {
+	room      string
+	hostID    string
+	hostKey   string
+	addresses []string
+	lanHints  string
+	until     time.Time
+	peer      string
 }
 type entry struct {
 	presence
@@ -142,12 +173,15 @@ type entry struct {
 }
 type directory struct {
 	sync.Mutex
-	rooms          map[string]entry
-	now            func() time.Time
-	webRooms       map[string]*webRoom
-	resolveLimiter *ipRateLimiter
-	webHostLimiter *ipRateLimiter
-	webIceLimiter  *ipRateLimiter
+	rooms                    map[string]entry
+	codes                    map[string]codeEntry
+	now                      func() time.Time
+	webRooms                 map[string]*webRoom
+	resolveLimiter           *ipRateLimiter
+	codeResolveLimiter       *ipRateLimiter
+	codeResolveGlobalLimiter *ipRateLimiter
+	webHostLimiter           *ipRateLimiter
+	webIceLimiter            *ipRateLimiter
 }
 
 func (d *directory) resolveRateLimiter() *ipRateLimiter {
@@ -157,6 +191,24 @@ func (d *directory) resolveRateLimiter() *ipRateLimiter {
 		d.resolveLimiter = newIPRateLimiter(60, time.Minute, 4096)
 	}
 	return d.resolveLimiter
+}
+
+func (d *directory) codeResolveRateLimiter() *ipRateLimiter {
+	d.Lock()
+	defer d.Unlock()
+	if d.codeResolveLimiter == nil {
+		d.codeResolveLimiter = newIPRateLimiter(20, time.Minute, 4096)
+	}
+	return d.codeResolveLimiter
+}
+
+func (d *directory) codeResolveGlobalRateLimiter() *ipRateLimiter {
+	d.Lock()
+	defer d.Unlock()
+	if d.codeResolveGlobalLimiter == nil {
+		d.codeResolveGlobalLimiter = newIPRateLimiter(300, time.Minute, 1)
+	}
+	return d.codeResolveGlobalLimiter
 }
 
 func (d *directory) webHostRateLimiterLocked() *ipRateLimiter {
@@ -182,6 +234,11 @@ func (d *directory) pruneExpired(now time.Time) {
 			delete(d.rooms, k)
 		}
 	}
+	for k, v := range d.codes {
+		if !now.Before(v.until) {
+			delete(d.codes, k)
+		}
+	}
 	for k, v := range d.webRooms {
 		if !now.Before(v.until) {
 			delete(d.webRooms, k)
@@ -189,6 +246,8 @@ func (d *directory) pruneExpired(now time.Time) {
 	}
 	onlineHosts := len(d.rooms)
 	limiter := d.resolveLimiter
+	codeResolveLimiter := d.codeResolveLimiter
+	codeResolveGlobalLimiter := d.codeResolveGlobalLimiter
 	webHostLimiter := d.webHostLimiter
 	webIceLimiter := d.webIceLimiter
 	d.Unlock()
@@ -196,6 +255,12 @@ func (d *directory) pruneExpired(now time.Time) {
 	defaultUsageStats.MaybeFlush(now)
 	if limiter != nil {
 		limiter.prune(now)
+	}
+	if codeResolveLimiter != nil {
+		codeResolveLimiter.prune(now)
+	}
+	if codeResolveGlobalLimiter != nil {
+		codeResolveGlobalLimiter.prune(now)
 	}
 	if webHostLimiter != nil {
 		webHostLimiter.prune(now)
@@ -234,12 +299,15 @@ func (d *directory) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if r.URL.Path == prefix+"v1/resolve-code" {
+		d.handleResolveCode(w, r)
+		return
+	}
 	bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || !credential.MatchString(bearer) {
 		w.WriteHeader(401)
 		return
 	}
-	var p presence
 	if strings.HasPrefix(r.URL.Path, prefix+"v2/") {
 		punches.serve(w, r, bearer, d)
 		return
@@ -250,16 +318,29 @@ func (d *directory) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case prefix + "v1/publish":
+		var req publishRequest
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
 		decoder.DisallowUnknownFields()
-		if decoder.Decode(&p) != nil || !errors.Is(decoder.Decode(new(any)), io.EOF) ||
-			!uuid.MatchString(p.HostID) || len(p.Addresses) > 12 {
+		if decoder.Decode(&req) != nil || !errors.Is(decoder.Decode(new(any)), io.EOF) ||
+			!uuid.MatchString(req.HostID) || len(req.Addresses) > 12 {
+			w.WriteHeader(400)
+			return
+		}
+		if req.RemoteCode != "" && (!remoteCodePattern.MatchString(req.RemoteCode) || req.HostKey == "") {
+			w.WriteHeader(400)
+			return
+		}
+		if req.HostKey != "" && !hostKeyPattern.MatchString(req.HostKey) {
+			w.WriteHeader(400)
+			return
+		}
+		if req.LanHints != "" && !isValidLanHints(req.LanHints) {
 			w.WriteHeader(400)
 			return
 		}
 		seen := map[string]bool{}
 		addresses := []string{}
-		for _, addr := range p.Addresses {
+		for _, addr := range req.Addresses {
 			ip, valid := candidate(addr)
 			if !valid {
 				w.WriteHeader(400)
@@ -278,7 +359,10 @@ func (d *directory) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(400)
 			return
 		}
-		p.Addresses = addresses
+		p := presence{
+			HostID:    req.HostID,
+			Addresses: addresses,
+		}
 		key := roomKey(bearer, p.HostID)
 		peer := resolvePeerIP(r)
 		d.Lock()
@@ -308,6 +392,28 @@ func (d *directory) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		d.rooms[key] = entry{p, now.Add(lease), peer}
+		if req.RemoteCode != "" {
+			if d.codes == nil {
+				d.codes = make(map[string]codeEntry)
+			}
+			existing, exists := d.codes[req.RemoteCode]
+			if !exists || !now.Before(existing.until) || existing.room == key {
+				for c, ce := range d.codes {
+					if ce.room == key && c != req.RemoteCode {
+						delete(d.codes, c)
+					}
+				}
+				d.codes[req.RemoteCode] = codeEntry{
+					room:      key,
+					hostID:    p.HostID,
+					hostKey:   req.HostKey,
+					addresses: addresses,
+					lanHints:  req.LanHints,
+					until:     now.Add(lease),
+					peer:      peer,
+				}
+			}
+		}
 		defaultUsageStats.RecordPublish(key, len(d.rooms), now)
 		w.WriteHeader(204)
 	case prefix + "v1/revoke":
@@ -325,6 +431,11 @@ func (d *directory) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		now := d.now()
 		d.Lock()
 		delete(d.rooms, key)
+		for c, ce := range d.codes {
+			if ce.room == key {
+				delete(d.codes, c)
+			}
+		}
 		d.Unlock()
 		punches.revokeRoom(key, now)
 		w.WriteHeader(204)
@@ -365,9 +476,89 @@ func (d *directory) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (d *directory) handleResolveCode(w http.ResponseWriter, r *http.Request) {
+	now := d.now()
+	peer := resolvePeerIP(r)
+	if peer == "" {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if ok, retry := d.codeResolveRateLimiter().allow(peer, now); !ok {
+		secs := int(retry.Seconds()) + 1
+		if secs < 1 {
+			secs = 1
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
+	if ok, retry := d.codeResolveGlobalRateLimiter().allow("0.0.0.0", now); !ok {
+		secs := int(retry.Seconds()) + 1
+		if secs < 1 {
+			secs = 1
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
+	var req struct {
+		Code string `json:"code"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&req) != nil || !errors.Is(decoder.Decode(new(any)), io.EOF) {
+		w.WriteHeader(400)
+		return
+	}
+	cleaned := strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || r == '-' || r == '－' || r == '–' || r == '—' {
+			return -1
+		}
+		return r
+	}, req.Code)
+	if !remoteCodePattern.MatchString(cleaned) {
+		w.WriteHeader(400)
+		return
+	}
+	d.Lock()
+	ce, exists := d.codes[cleaned]
+	if exists && !now.Before(ce.until) {
+		delete(d.codes, cleaned)
+		exists = false
+	}
+	d.Unlock()
+	if !exists {
+		w.WriteHeader(404)
+		return
+	}
+	defaultUsageStats.RecordResolve(ce.room, peer, now)
+	resp := struct {
+		Room      string   `json:"room"`
+		HostID    string   `json:"hostId"`
+		HostKey   string   `json:"hostKey"`
+		Addresses []string `json:"addresses"`
+		LanHints  string   `json:"lanHints"`
+	}{
+		Room:      ce.room,
+		HostID:    ce.hostID,
+		HostKey:   ce.hostKey,
+		Addresses: ce.addresses,
+		LanHints:  ce.lanHints,
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(resp); err != nil {
+		log.Printf("encode v1/resolve-code response failed: %v", err)
+	}
+}
+
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "--public-status-proxy" {
-		log.Fatal(servePublicStatusProxy())
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		if err := servePublicStatusProxy(ctx); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 	stun, err := net.ListenUDP("udp4", &net.UDPAddr{Port: 3478})
 	if err != nil {
@@ -401,7 +592,12 @@ func main() {
 	bgCtx, cancelBg := context.WithCancel(ctx)
 	defer cancelBg()
 
-	d := &directory{rooms: make(map[string]entry), webRooms: make(map[string]*webRoom), now: time.Now}
+	d := &directory{
+		rooms:    make(map[string]entry),
+		codes:    make(map[string]codeEntry),
+		webRooms: make(map[string]*webRoom),
+		now:      time.Now,
+	}
 	var bgWG sync.WaitGroup
 	bgWG.Add(2)
 	go func() {
@@ -472,7 +668,9 @@ func serveHTTPWithGracefulShutdown(ctx context.Context, server *http.Server, ln 
 	select {
 	case err := <-errCh:
 		waitBg()
-		stats.Flush(time.Now())
+		if stats != nil {
+			stats.Flush(time.Now())
+		}
 		return err
 	case <-ctx.Done():
 		if shutdownTimeout <= 0 {
@@ -486,7 +684,9 @@ func serveHTTPWithGracefulShutdown(ctx context.Context, server *http.Server, ln 
 		}
 		serveErr := <-errCh
 		waitBg()
-		stats.Flush(time.Now())
+		if stats != nil {
+			stats.Flush(time.Now())
+		}
 		if shutdownErr != nil {
 			return shutdownErr
 		}

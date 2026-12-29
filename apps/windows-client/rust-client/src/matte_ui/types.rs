@@ -212,6 +212,12 @@ pub(super) enum ModalKind {
     HostPassword,
     About,
     RemoveDeviceConfirm,
+    SelfStreamConfirm {
+        target: String,
+        name: String,
+        app_name: Option<String>,
+        app_id: Option<u32>,
+    },
     HostInviteQr,
 }
 
@@ -237,6 +243,7 @@ pub(super) struct PendingPrompt {
     pub(super) prompt: Prompt,
     pub(super) reply: Option<std_mpsc::Sender<Answer>>,
     pub(super) password_input: Zeroizing<String>,
+    pub(super) remember_password: bool,
 }
 
 impl Drop for PendingPrompt {
@@ -290,6 +297,10 @@ pub(super) enum RouteOpResult {
 pub(super) enum UiEvent {
     OpenHostAccess,
     DevicesLoaded(Result<Vec<Device>, String>),
+    DeviceReachability {
+        target: String,
+        online: bool,
+    },
     RefreshSelectedDraft {
         target: String,
     },

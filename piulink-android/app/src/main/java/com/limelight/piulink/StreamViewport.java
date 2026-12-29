@@ -6,7 +6,7 @@ import java.nio.ByteOrder;
 
 /** Maps the Rust viewport transform to Android's original, untransformed video origin. */
 public final class StreamViewport {
-    public static final float MAX_ZOOM = 6f;
+    public static final float MAX_ZOOM = 16f;
 
     private static final int INITIALIZE = 0;
     private static final int LAYOUT = 1;
@@ -16,6 +16,7 @@ public final class StreamViewport {
     private static final int CAPTURE_CHANGED = 5;
     private static final int PAN = 6;
     private static final int SET_KEEP_KEYBOARD_ZOOM = 7;
+    private static final int PINCH_AND_PAN = 8;
 
     private static final int NATIVE_SIZE = probeNativeSize();
 
@@ -144,8 +145,8 @@ public final class StreamViewport {
             } else {
                 manualX = manualY = 0;
             }
-            pointerX = Float.NaN;
         }
+        pointerX = Float.NaN;
         updateFallback();
     }
 
@@ -167,8 +168,42 @@ public final class StreamViewport {
         if (zoom <= 1f) return;
         float baseX = (keyboard && keepKeyboardZoom) ? x : manualX;
         float baseY = (keyboard && keepKeyboardZoom) ? y : manualY;
-        manualX = bound(baseX + dx, width * zoom, left, right);
-        manualY = bound(baseY + dy, height * zoom, top, bottom);
+        manualX = boundFree(baseX + dx, width * zoom, left, right);
+        manualY = boundFree(baseY + dy, height * zoom, top, bottom);
+        pointerX = Float.NaN;
+        updateFallback();
+    }
+
+    public void pinchAndPan(float factor, float anchorX, float anchorY, float dx, float dy) {
+        if (zoomLocked) return;
+        if (state != null) {
+            step(PINCH_AND_PAN, factor, anchorX, anchorY, dx, dy, 0, false);
+            return;
+        }
+        if (width <= 0 || !Float.isFinite(dx) || !Float.isFinite(dy)) return;
+        if (scale > 0 && factor > 0 && Float.isFinite(factor)
+                && Float.isFinite(anchorX) && Float.isFinite(anchorY)) {
+            boolean autoKeyboard = keyboard && !keepKeyboardZoom && !keyboardManualZoom;
+            float next = Math.max(1f, Math.min(MAX_ZOOM, scale * factor));
+            manualX = anchorX - (anchorX - x) * next / scale;
+            manualY = anchorY - (anchorY - y) * next / scale;
+            zoom = next;
+            if (autoKeyboard) keyboardManualZoom = true;
+            if (zoom == 1f) {
+                if (keyboard && !keepKeyboardZoom) {
+                    manualX = (left + right - width) / 2f;
+                    manualY = (top + bottom - height) / 2f;
+                } else {
+                    manualX = manualY = 0;
+                }
+                pointerX = Float.NaN;
+            }
+        }
+        if (zoom > 1f) {
+            manualX += dx;
+            manualY += dy;
+        }
+        pointerX = Float.NaN;
         updateFallback();
     }
 
@@ -211,8 +246,13 @@ public final class StreamViewport {
             // Keep the user's current zoom and pan while the keyboard is open,
             // then continue from the displayed state after a manual gesture.
             scale = zoom;
-            x = bound(manualX, width * scale, left, right);
-            y = bound(manualY, height * scale, top, bottom);
+            if (zoom > 1f) {
+                x = boundFree(manualX, width * scale, left, right);
+                y = boundFree(manualY, height * scale, top, bottom);
+            } else {
+                x = bound(manualX, width * scale, left, right);
+                y = bound(manualY, height * scale, top, bottom);
+            }
         } else if (keyboard && !Float.isFinite(caretX)) {
             // With keep-zoom off, opening the keyboard resets the presentation to
             // a stable full-width view instead of silently preserving the previous
@@ -233,8 +273,13 @@ public final class StreamViewport {
             centerCaret = false;
         } else {
             scale = zoom;
-            x = manualX = bound(manualX, width * scale, left, right);
-            y = manualY = bound(manualY, height * scale, top, bottom);
+            if (zoom > 1f) {
+                x = manualX = boundFree(manualX, width * scale, left, right);
+                y = manualY = boundFree(manualY, height * scale, top, bottom);
+            } else {
+                x = manualX = bound(manualX, width * scale, left, right);
+                y = manualY = bound(manualY, height * scale, top, bottom);
+            }
         }
     }
 
@@ -247,5 +292,14 @@ public final class StreamViewport {
     private static float bound(float offset, float size, float start, float end) {
         if (size <= end - start) return (start + end - size) / 2;
         return Math.max(end - size, Math.min(start, offset));
+    }
+
+    private static float boundFree(float offset, float size, float start, float end) {
+        float viewLen = end - start;
+        float minVisible = Math.min(viewLen * 0.25f, size * 0.5f);
+        float minOffset = start + minVisible - size;
+        float maxOffset = end - minVisible;
+        if (minOffset > maxOffset) return (start + end - size) / 2f;
+        return Math.max(minOffset, Math.min(maxOffset, offset));
     }
 }

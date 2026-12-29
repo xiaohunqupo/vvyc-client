@@ -38,6 +38,8 @@ impl P2pRendezvousRunner {
         owner: String,
         profile_dir: PathBuf,
         direct_bin: Option<PathBuf>,
+        host_key: String,
+        lan_hints: String,
     ) -> Self {
         let bases = crate::state::normalize_rendezvous_server_list(&service_bases);
         let mut stops = Vec::with_capacity(bases.len());
@@ -49,6 +51,8 @@ impl P2pRendezvousRunner {
             let owner_bg = owner.clone();
             let profile_dir_bg = profile_dir.clone();
             let direct_bin_bg = direct_bin.clone();
+            let host_key_bg = host_key.clone();
+            let lan_hints_bg = lan_hints.clone();
             let handle = thread::spawn(move || {
                 run_loop(
                     stop_bg,
@@ -57,6 +61,8 @@ impl P2pRendezvousRunner {
                     owner_bg,
                     profile_dir_bg,
                     direct_bin_bg,
+                    host_key_bg,
+                    lan_hints_bg,
                 );
             });
             stops.push(stop);
@@ -780,12 +786,50 @@ fn decrypt_offer_secret(profile_dir: &PathBuf, wrapped_b64: &str) -> Option<Vec<
 }
 
 fn p2p_log(msg: &str) {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-    let dir = PathBuf::from(home).join("Library/Logs/PiuLink");
-    let _ = fs::create_dir_all(&dir);
-    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(dir.join("host.log")) {
-        let _ = writeln!(f, "[p2p] {msg}");
+    crate::mac_runtime::append_disk_log("host.log", &format!("[p2p] {msg}"));
+}
+
+fn format_lan_hint_addr(addr: &str) -> String {
+    let trimmed = addr.trim();
+    if trimmed.contains(':') && !trimmed.starts_with('[') {
+        format!("[{trimmed}]")
+    } else {
+        trimmed.to_string()
     }
+}
+
+fn format_lan_hints(addresses: &[String]) -> String {
+    const MAX_HINTS: usize = 4;
+    const MAX_BYTES: usize = 192;
+    let mut seen: Vec<String> = Vec::with_capacity(MAX_HINTS);
+    let mut out = String::new();
+    for addr in addresses {
+        let trimmed = addr.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let formatted = format_lan_hint_addr(trimmed);
+        if seen.contains(&formatted) {
+            continue;
+        }
+        let extra = if out.is_empty() {
+            formatted.len()
+        } else {
+            1 + formatted.len()
+        };
+        if out.len() + extra > MAX_BYTES {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('~');
+        }
+        out.push_str(&formatted);
+        seen.push(formatted);
+        if seen.len() == MAX_HINTS {
+            break;
+        }
+    }
+    out
 }
 
 struct ActiveDirectChild {
@@ -825,6 +869,8 @@ fn run_loop(
     owner: String,
     profile_dir: PathBuf,
     direct_bin: Option<PathBuf>,
+    host_key: String,
+    lan_hints: String,
 ) {
     let base = if service_base.ends_with('/') {
         service_base
@@ -833,6 +879,7 @@ fn run_loop(
     };
     let publish_url = format!("{base}v1/publish");
     let poll_url = format!("{base}v2/host");
+    let remote_code = piulink_tunnel::mobile_compat::derive_remote_code(&host_id);
     let mut bypass_cache = DirectBypassCache::from_base_url(&base);
     let mut last_publish = Instant::now() - Duration::from_secs(60);
     let mut consecutive_failures: u32 = 0;
@@ -848,7 +895,18 @@ fn run_loop(
 
         if last_publish.elapsed() >= Duration::from_secs(60) {
             let addresses = collect_local_candidate_ips();
-            let body = json!({ "hostId": host_id, "addresses": addresses });
+            let effective_lan_hints = if !lan_hints.is_empty() {
+                lan_hints.clone()
+            } else {
+                format_lan_hints(&addresses)
+            };
+            let body = json!({
+                "hostId": host_id,
+                "addresses": addresses,
+                "remoteCode": remote_code,
+                "hostKey": host_key,
+                "lanHints": effective_lan_hints,
+            });
             match curl_post_json(&publish_url, &owner, &body, &[], 12, &mut bypass_cache) {
                 Some((code, _, _)) if (200..300).contains(&code) => {
                     last_publish = Instant::now();
@@ -1305,5 +1363,15 @@ en2: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
             compute_invite_room(owner, host_id).as_deref(),
             Some("04e76a5fcf9e96f80c3a3c36e21a719f3fc4371bee4e3b7c969532ec7aa9f683")
         );
+    }
+
+    #[test]
+    fn format_lan_hints_brackets_ipv6_and_avoids_mid_ip_truncation() {
+        let hints = format_lan_hints(&[
+            "192.168.1.50".to_string(),
+            "2001:db8::42".to_string(),
+            "[2001:db8::99]".to_string(),
+        ]);
+        assert_eq!(hints, "192.168.1.50~[2001:db8::42]~[2001:db8::99]");
     }
 }

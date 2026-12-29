@@ -135,6 +135,12 @@ impl PlaybackHooks for Hooks {
         }
     }
 
+    fn decoder_backend(&mut self, backend: &'static str) {
+        if let Ok(mut performance) = self.controls.performance.lock() {
+            performance.decoder_backend = Some(backend);
+        }
+    }
+
     fn service_presentation(&mut self) -> io::Result<()> {
         if self.telemetry.is_none() && self.sequence > 0 {
             self.maybe_connect_telemetry(Instant::now());
@@ -224,6 +230,10 @@ impl PlaybackHooks for Hooks {
                 .controls
                 .file_transfer_intent
                 .swap(false, Ordering::AcqRel);
+            let open_unlock_screen = self
+                .controls
+                .unlock_screen_intent
+                .swap(false, Ordering::AcqRel);
             let switch_codec = self
                 .controls
                 .codec_switch_intent
@@ -234,6 +244,10 @@ impl PlaybackHooks for Hooks {
                 .lock()
                 .ok()
                 .and_then(|mut slot| slot.take());
+            let remote_scale = self
+                .controls
+                .remote_scale_intent
+                .swap(0, Ordering::AcqRel);
             let pending_drops: Vec<_> = self
                 .controls
                 .pending_drops
@@ -262,6 +276,13 @@ impl PlaybackHooks for Hooks {
                     pipe_failed = true;
                 }
             }
+            if open_unlock_screen {
+                if let Err(err) = pipe.request_open_unlock_screen() {
+                    eprintln!("WARN: open unlock screen IPC request failed: {err}");
+                    stream_bar::push_hot_apply_toast("打开解锁屏幕窗口失败");
+                    pipe_failed = true;
+                }
+            }
             if switch_codec != 0 {
                 let codec = crate::stream_panel::codec_label(switch_codec.saturating_sub(1));
                 if let Err(err) = pipe.request_switch_codec(codec) {
@@ -278,6 +299,13 @@ impl PlaybackHooks for Hooks {
                     target.fullscreen,
                 ) {
                     eprintln!("WARN: auto-fit IPC request failed: {err}");
+                    pipe_failed = true;
+                }
+            }
+            if remote_scale >= 100 {
+                if let Err(err) = pipe.request_remote_display_scale(remote_scale) {
+                    eprintln!("WARN: remote display scale IPC request failed: {err}");
+                    stream_bar::push_hot_apply_toast("远端显示缩放请求发送失败");
                     pipe_failed = true;
                 }
             }

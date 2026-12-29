@@ -69,7 +69,11 @@ struct AddPcPageV2 {
     } catch (_e) {
       this.isDarkMode = false;
     }
-    this.canScanQr = QrShareService.isScanQrCodeSupported();
+    try {
+      this.canScanQr = QrShareService.isScanQrCodeSupported();
+    } catch (_e) {
+      this.canScanQr = false;
+    }
     try {
       const params = AppNav.topParams<AddPcPageParams>();
       if (params && params.initialInput && params.initialInput.trim().length > 0) {
@@ -172,7 +176,7 @@ struct AddPcPageV2 {
         .fontColor(this.cText())
         .width('100%')
 
-      Text('支持 PiuLink 邀请链接、远程演示链接、IPv4/IPv6 地址、端口或主机名')
+      Text('支持 9 位远程代码、PiuLink 邀请链接、远程演示链接、IPv4/IPv6 地址或主机名')
         .fontSize(12.5)
         .fontColor(this.cSub())
         .width('100%')
@@ -245,7 +249,7 @@ struct AddPcPageV2 {
       // 主机地址 / 邀请链接输入框
       Column() {
         Row() {
-          Text('主机地址或邀请链接')
+          Text('9 位远程代码、主机地址或邀请链接')
             .fontSize(13)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.inputFocused ? this.cBlue() : this.cSub())
@@ -260,7 +264,7 @@ struct AddPcPageV2 {
             .fillColor(this.inputFocused || this.ipAddress ? this.cBlue() : this.cMute())
             .margin({ right: 10 })
 
-          TextInput({ placeholder: '邀请链接、IP、IP:端口 或主机名', text: this.ipAddress })
+          TextInput({ placeholder: '9 位远程代码、邀请链接、IP 或主机名', text: this.ipAddress })
             .layoutWeight(1)
             .height(44)
             .fontSize(14)
@@ -589,10 +593,15 @@ struct AddPcPageV2 {
     const localInvite = DeviceAccess.parseInvite(value);
     const parsedInvite = InviteService.parseInvite(value);
     const isPresentation = DeviceAccess.isPresentationLink(value);
+    const remoteCode = InviteService.normalizeRemoteCode(value);
 
-    this.isInviteInput = Boolean(localInvite || (parsedInvite && !parsedInvite.isPresentation && !isPresentation));
+    this.isInviteInput = Boolean(
+      localInvite ||
+      (parsedInvite && !parsedInvite.isPresentation && !isPresentation) ||
+      remoteCode !== null
+    );
 
-    if (localInvite || parsedInvite || isPresentation) {
+    if (localInvite || parsedInvite || isPresentation || remoteCode !== null) {
       this.isValidInput = true;
       this.errorMessage = '';
       return;
@@ -674,6 +683,16 @@ struct AddPcPageV2 {
         return;
       }
 
+      const remoteCode = InviteService.normalizeRemoteCode(address);
+      if (remoteCode) {
+        this.statusMessage = '正在解析 9 位远程代码...';
+        const resolvedCode = await InviteService.resolveRemoteCode(remoteCode);
+        address = resolvedCode.inviteUrl;
+        if (enteredPassword.length > 0) {
+          setPendingAccessPassword(enteredPassword, resolvedCode.hostId);
+        }
+      }
+
       const rawInput = address;
       const localInvite = DeviceAccess.parseInvite(address);
       const parsedInvite = InviteService.parseInvite(address);
@@ -692,7 +711,7 @@ struct AddPcPageV2 {
             this.statusMessage = '正在建立 P2P 打洞直连隧道...';
             const tunnel = await this.startAuthenticatedP2pTunnel(rawInput, inviteUuid, ctx);
             if (!tunnel || !tunnel.localAddress) {
-              throw new Error('P2P 打洞直连隧道建立失败，请检查网络或确认主机在线。');
+              throw new Error('P2P 打洞直连隧道建立失败，请检查网络或确认主机在线。如果愿意给个机会的话，请先升级到最新版本；若问题仍然存在，欢迎加 QQ 群 1132220579 @群主定向微调。');
             }
             startedTunnelHandle = tunnel.handle;
             address = tunnel.localAddress;
@@ -795,6 +814,10 @@ struct AddPcPageV2 {
           this.statusMessage = '正在使用密码授权...';
           const bestAddr = selectBestAddress(result);
           const info = await NvHttp.fromComputer(result, ctx).getServerInfo();
+          if (info.uniqueId && result.uuid &&
+            info.uniqueId.trim().toLowerCase() !== result.uuid.trim().toLowerCase()) {
+            throw new Error('目标主机标识不匹配，已取消自动密码授权。');
+          }
           const manager = new PairingManager(bestAddr, result.uuid, ctx, result.httpPort);
           await manager.initialize();
           const host = parseAddressAndPort(bestAddr).host;

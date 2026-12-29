@@ -105,6 +105,8 @@ pub struct PlayerConfig {
     #[serde(default = "default_capture_system_keys")]
     pub capture_system_keys: String,
     #[serde(default)]
+    pub key_map: Option<String>,
+    #[serde(default)]
     pub app_name: Option<String>,
     #[serde(default)]
     pub session_id: Option<String>,
@@ -198,6 +200,7 @@ impl Default for PlayerConfig {
             background_gamepad: false,
             quit_after: false,
             capture_system_keys: default_capture_system_keys(),
+            key_map: None,
             app_name: None,
             session_id: None,
             host_pin: None,
@@ -281,6 +284,14 @@ fn parse_audio_config_channels(val: &str) -> u8 {
         "7.1-surround" | "7.1" | "8" => 8,
         _ => 2,
     }
+}
+
+fn normalize_codec_name(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| !matches!(c, '.' | '-' | '_' | ' ' | '\t'))
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
 }
 
 impl PlayerConfig {
@@ -384,6 +395,18 @@ impl PlayerConfig {
             "fullscreen" | "always" | "never" => normalized_capture_keys,
             _ => default_capture_system_keys(),
         };
+        self.key_map = self
+            .key_map
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                std::env::var("PIULINK_KEY_MAP")
+                    .ok()
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            });
         Ok(())
     }
 
@@ -413,10 +436,10 @@ impl PlayerConfig {
     }
 
     pub fn supported_video_formats_with_av1(&self, av1_hw: bool) -> u32 {
-        let codec = self.codec.trim().to_ascii_lowercase();
+        let codec = normalize_codec_name(&self.codec);
         let mut mask = match codec.as_str() {
-            "h264" | "h.264" | "avc" => VIDEO_FORMAT_H264,
-            "hevc" | "h265" | "h.265" => {
+            "h264" | "avc" => VIDEO_FORMAT_H264,
+            "hevc" | "h265" => {
                 let mut m = VIDEO_FORMAT_H265;
                 if self.hdr {
                     m |= VIDEO_FORMAT_H265_MAIN10;
@@ -683,6 +706,14 @@ fn parse_stream_subcommand(args: &[String]) -> Result<CliAction, String> {
                     .get(i)
                     .ok_or("--capture-system-keys requires never|fullscreen|always")?
                     .clone();
+            }
+            "--key-map" => {
+                i += 1;
+                cfg.key_map = Some(
+                    args.get(i)
+                        .ok_or("--key-map requires a key mapping spec")?
+                        .clone(),
+                );
             }
             "--keep-awake" => cfg.keep_awake = true,
             "--no-keep-awake" => cfg.keep_awake = false,
@@ -956,6 +987,14 @@ fn parse_direct_flags(args: &[String]) -> Result<CliAction, String> {
                     .ok_or("--capture-system-keys requires never|fullscreen|always")?
                     .clone();
             }
+            "--key-map" => {
+                i += 1;
+                cfg.key_map = Some(
+                    args.get(i)
+                        .ok_or("--key-map requires a key mapping spec")?
+                        .clone(),
+                );
+            }
             "--stats-overlay" => cfg.show_performance_overlay = true,
             "--headless" | "--headless-smoke" => cfg.headless = true,
             "--headless-frames" => {
@@ -1012,6 +1051,9 @@ fn parse_direct_flags(args: &[String]) -> Result<CliAction, String> {
         if let Some(sock) = cfg.ipc_socket {
             stdin_cfg.ipc_socket = Some(sock);
         }
+        if let Some(km) = cfg.key_map {
+            stdin_cfg.key_map = Some(km);
+        }
         if has_endpoint_override {
             stdin_cfg.endpoint = cfg.endpoint;
         }
@@ -1055,6 +1097,8 @@ mod tests {
             "--yuv444",
             "--capture-system-keys",
             "fullscreen",
+            "--key-map",
+            "91=162,162=91,20=162",
             "--no-performance-overlay",
             "--hdr",
             "--absolute-mouse",
@@ -1088,6 +1132,7 @@ mod tests {
         assert!(!cfg.mute_on_focus_loss);
         assert!(!cfg.background_gamepad);
         assert_eq!(cfg.capture_system_keys, "fullscreen");
+        assert_eq!(cfg.key_map.as_deref(), Some("91=162,162=91,20=162"));
     }
 
     #[test]
@@ -1181,5 +1226,42 @@ mod tests {
         assert_ne!(without_hw & VIDEO_FORMAT_H265, 0);
         assert_ne!(without_hw & VIDEO_FORMAT_H265_MAIN10, 0);
         assert_ne!(without_hw & VIDEO_FORMAT_H264, 0);
+    }
+
+    #[test]
+    fn codec_normalization_handles_ui_dotted_and_spaced_variants() {
+        for raw in ["H.264", "h.264", "h264", "H-264", "H 264", "h_264", "AVC", " avc "] {
+            let mut cfg = PlayerConfig::default();
+            cfg.codec = raw.into();
+            let mask = cfg.supported_video_formats_with_av1(true);
+            assert_eq!(
+                mask, VIDEO_FORMAT_H264,
+                "expected strict H.264 mask for codec '{raw}', got {mask:#x}"
+            );
+        }
+        for raw in ["H.265", "h.265", "h265", "H-265", "H 265", "h_265", "HEVC", " hevc "] {
+            let mut cfg = PlayerConfig::default();
+            cfg.codec = raw.into();
+            assert_eq!(
+                cfg.supported_video_formats_with_av1(true),
+                VIDEO_FORMAT_H265,
+                "expected HEVC mask for codec '{raw}'"
+            );
+            cfg.hdr = true;
+            assert_eq!(
+                cfg.supported_video_formats_with_av1(true),
+                VIDEO_FORMAT_H265 | VIDEO_FORMAT_H265_MAIN10,
+                "expected HEVC+HDR mask for codec '{raw}'"
+            );
+        }
+        for raw in ["AV1", "av1", "av-1", "av_1", "av 1"] {
+            let mut cfg = PlayerConfig::default();
+            cfg.codec = raw.into();
+            assert_eq!(
+                cfg.supported_video_formats_with_av1(true),
+                VIDEO_FORMAT_AV1_MAIN8,
+                "expected AV1 mask for codec '{raw}'"
+            );
+        }
     }
 }

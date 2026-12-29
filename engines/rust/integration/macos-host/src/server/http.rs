@@ -367,6 +367,9 @@ impl Host {
                 let (launch_code, launch_body, launch_message) =
                     self.launch(cert, local, remote, args, path == "/resume")?;
                 if launch_code == 200 {
+                    if path == "/launch" {
+                        self.remote_scale_percent.store(0, Ordering::Release);
+                    }
                     if let Ok(state) = self.identity.state() {
                         if let Ok(Some(name)) = paired_clients::name_for_cert(&state, cert) {
                             println!("Client session active: {name}");
@@ -392,6 +395,7 @@ impl Host {
                     stopping.join();
                 }
                 if cancelled {
+                    self.remote_scale_percent.store(0, Ordering::Release);
                     println!("Client session ended");
                 }
                 (
@@ -526,9 +530,12 @@ impl Host {
     pub(super) fn server_info(&self, local: HostAddress, remote: HostAddress, paired: bool) -> String {
         let app = self.sessions.current_application().unwrap_or(0);
         let codecs = self.sessions.codecs();
-        let mac = paired
-            .then(|| enrollment_transport::wake_mac(local, remote))
-            .flatten();
+        let mac = if paired {
+            enrollment_transport::wake_mac(local, remote)
+                .or_else(enrollment_transport::primary_wake_mac)
+        } else {
+            None
+        };
         let state = if app == 0 {
             "SUNSHINE_SERVER_FREE"
         } else {

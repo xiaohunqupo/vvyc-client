@@ -104,27 +104,63 @@ pub(super) fn discover(cancelled: &AtomicBool) -> Result<Vec<Device>, String> {
 }
 
 fn local_host_uniqueid() -> Option<String> {
-    let base = std::env::var_os("LOCALAPPDATA")?;
-    let path = std::path::PathBuf::from(base)
-        .join("vvyc")
-        .join("RustHost")
-        .join("state.json");
-    let raw = std::fs::read_to_string(path).ok()?;
-    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    val.get("root")
-        .and_then(|r| r.get("uniqueid"))
-        .and_then(serde_json::Value::as_str)
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
+    let mut candidates = Vec::new();
+    if let Some(base) = std::env::var_os("LOCALAPPDATA") {
+        let base = std::path::PathBuf::from(base);
+        candidates.push(base.join("vvyc").join("RustHost").join("state.json"));
+        candidates.push(base.join("PiuLink").join("RustHost").join("state.json"));
+    }
+    if let Some(program_data) =
+        std::env::var_os("ProgramData").or_else(|| std::env::var_os("PROGRAMDATA"))
+    {
+        let pd = std::path::PathBuf::from(program_data);
+        candidates.push(pd.join("ATIPiu Labs").join("PiuLink Host").join("state.json"));
+        candidates.push(pd.join("PiuLink").join("RustHost").join("state.json"));
+    }
+    for path in candidates {
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        if let Some(uid) = val
+            .get("root")
+            .and_then(|r| r.get("uniqueid"))
+            .and_then(serde_json::Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+        {
+            return Some(uid);
+        }
+    }
+    None
 }
 
-pub(crate) fn is_self_host_address(raw_target: &str) -> bool {
-    if cfg!(test)
+pub(crate) fn self_connect_allowed() -> bool {
+    cfg!(test)
         || std::env::var("PIULINK_ALLOW_SELF_CONNECT").as_deref() == Ok("1")
         || crate::vvyc::relay_loopback_allowed()
-    {
+}
+
+fn matches_local_computer_name(host: &str) -> bool {
+    let Ok(local_name) = std::env::var("COMPUTERNAME") else {
+        return false;
+    };
+    let local_name = local_name.trim();
+    if local_name.is_empty() {
         return false;
     }
+    let stripped = match host.rsplit_once('.') {
+        Some((prefix, suffix)) if !prefix.is_empty() && suffix.eq_ignore_ascii_case("local") => {
+            prefix
+        }
+        _ => host,
+    };
+    host.eq_ignore_ascii_case(local_name) || stripped.eq_ignore_ascii_case(local_name)
+}
+
+pub(crate) fn matches_self_host_address(raw_target: &str) -> bool {
     let trimmed = raw_target.trim();
     if trimmed.is_empty()
         || trimmed.starts_with("http://")
@@ -144,14 +180,24 @@ pub(crate) fn is_self_host_address(raw_target: &str) -> bool {
         trimmed
     };
     let host_no_zone = host_part.split('%').next().unwrap_or(host_part);
-    if host_no_zone.eq_ignore_ascii_case("localhost") {
+    if host_no_zone.eq_ignore_ascii_case("localhost")
+        || matches_local_computer_name(host_no_zone)
+    {
         return true;
     }
     let Ok(ip) = host_no_zone.parse::<IpAddr>() else {
         return false;
     };
-    if ip.is_loopback() || ip.is_unspecified() {
+    let is_exact_localhost = match ip {
+        IpAddr::V4(v4) => v4 == Ipv4Addr::LOCALHOST,
+        IpAddr::V6(v6) => v6 == std::net::Ipv6Addr::LOCALHOST,
+    };
+    if is_exact_localhost || ip.is_unspecified() {
         return true;
+    }
+    // PiuLink P2P virtual tunnels bind 127.1..=254.y.z; never classify them as local machine.
+    if matches!(ip, IpAddr::V4(v4) if v4.is_loopback()) {
+        return false;
     }
     match ip {
         IpAddr::V4(v4) => ipv4_interfaces()
@@ -159,6 +205,13 @@ pub(crate) fn is_self_host_address(raw_target: &str) -> bool {
             .unwrap_or(false),
         IpAddr::V6(_) => false,
     }
+}
+
+pub(crate) fn is_self_host_address(raw_target: &str) -> bool {
+    if self_connect_allowed() {
+        return false;
+    }
+    matches_self_host_address(raw_target)
 }
 
 fn candidates(interfaces: &[Interface]) -> Vec<Ipv4Addr> {
@@ -383,7 +436,7 @@ fn parse_host_name(xml: &roxmltree::Document<'_>) -> Option<String> {
 }
 
 pub(super) fn is_self_host_invite(invite: &Invite<'_>) -> bool {
-    if cfg!(test) || std::env::var("PIULINK_ALLOW_SELF_CONNECT").as_deref() == Ok("1") {
+    if self_connect_allowed() {
         return false;
     }
     invite
@@ -477,6 +530,14 @@ impl<'a> Invite<'a> {
         let is_upper_hex = |byte: u8| byte.is_ascii_digit() || (b'A'..=b'F').contains(&byte);
         let (room, id, host_key, access_secret, hints) = match parts.as_slice() {
             [room, id] => (*room, *id, None, None, ""),
+            [room, id, key, secret]
+                if key.len() == 64
+                    && key.bytes().all(is_upper_hex)
+                    && secret.len() == 64
+                    && secret.bytes().all(is_upper_hex) =>
+            {
+                (*room, *id, Some(*key), Some(*secret), "")
+            }
             [room, id, key, secret, hints]
                 if key.len() == 64
                     && key.bytes().all(is_upper_hex)
@@ -490,7 +551,7 @@ impl<'a> Invite<'a> {
         if room.len() != 64
             || !room.bytes().all(is_lower_hex)
             || id.len() != 36
-            || hints.len() > 192
+            || hints.len() > 256
         {
             return Err(invalid());
         }
@@ -500,12 +561,10 @@ impl<'a> Invite<'a> {
         } else {
             hints
                 .split('~')
-                .map(|hint| parse_hint(hint).ok_or_else(invalid))
-                .collect::<Result<_, _>>()?
+                .filter_map(parse_hint)
+                .take(4)
+                .collect()
         };
-        if hints.len() > 4 {
-            return Err(invalid());
-        }
         Ok(Self {
             authority,
             room,
@@ -1325,13 +1384,22 @@ mod tests {
             invite.replace("https://", "http://"),
             invite.replace("example.org:", "example.org@elsewhere.org:"),
             invite.replace("example.org:", "example.org/path:"),
-            invite.replace("192.168.1.2", "127.0.0.1"),
-            invite.replace("192.168.1.2", "8.8.8.8"),
-            invite.replace("192.168.1.2", "::ffff:192.168.1.2"),
-            invite.replace("192.168.1.2", "192.168.1.2:80"),
-            invite.replace("192.168.1.2", "192.168.1.2:99999"),
         ] {
             assert!(Invite::parse(&bad).is_err());
+        }
+        // Non-local or invalid-port hints are skipped individually by `filter_map(parse_hint)`
+        // instead of rejecting the entire invite, preserving remaining valid hints.
+        for skipped in [
+            "127.0.0.1",
+            "8.8.8.8",
+            "::ffff:192.168.1.2",
+            "192.168.1.2:80",
+            "192.168.1.2:99999",
+        ] {
+            let mixed = invite.replace("192.168.1.2", skipped);
+            let parsed = Invite::parse(&mixed).unwrap();
+            assert_eq!(parsed.hints.len(), 1);
+            assert_eq!(parsed.hints[0].address.to_string(), "fd00::7");
         }
     }
 

@@ -16,6 +16,21 @@ use super::types::*;
 pub(super) fn render_discovered_modal(mut state: Signal<MatteUiState>) -> Element {
     let s = state.read();
     let found = s.discovered.clone();
+    let existing_addrs: Vec<String> = s
+        .devices
+        .iter()
+        .map(|d| d.address.trim().to_ascii_lowercase())
+        .filter(|a| !a.is_empty())
+        .collect();
+    let existing_hosts: Vec<String> = s
+        .devices
+        .iter()
+        .filter_map(|d| {
+            crate::devices::Endpoint::parse_persisted(&d.address)
+                .ok()
+                .map(|ep| ep.host.to_ascii_lowercase())
+        })
+        .collect();
     let busy = s.busy;
     drop(s);
 
@@ -33,20 +48,35 @@ pub(super) fn render_discovered_modal(mut state: Signal<MatteUiState>) -> Elemen
                     {
                         let name = dev.name.clone();
                         let addr = dev.address.clone();
+                        let addr_lower = addr.trim().to_ascii_lowercase();
+                        let host_lower = crate::devices::Endpoint::parse_persisted(&addr)
+                            .ok()
+                            .map(|ep| ep.host.to_ascii_lowercase());
+                        let already_added = existing_addrs.iter().any(|a| a == &addr_lower)
+                            || host_lower
+                                .as_deref()
+                                .is_some_and(|h| existing_hosts.iter().any(|eh| eh == h));
                         rsx! {
                             button {
                                 r#type: "button",
                                 class: "p-list-item",
-                                disabled: busy,
+                                disabled: busy || already_added,
                                 onclick: move |_| {
                                     spawn_action(state, Action::Save(name.clone(), addr.clone()), "正在保存发现的电脑…");
                                 },
                                 Icon { kind: IconKind::Monitor, size: 17 }
                                 span {
-                                    strong { "{dev.name}" }
+                                    strong {
+                                        "{dev.name}"
+                                        if already_added {
+                                            span { class: "p-badge", style: "margin-left: 6px;", "已添加" }
+                                        }
+                                    }
                                     small { "{dev.address}" }
                                 }
-                                Icon { kind: IconKind::ArrowRight, size: 16 }
+                                if !already_added {
+                                    Icon { kind: IconKind::ArrowRight, size: 16 }
+                                }
                             }
                         }
                     }
@@ -482,16 +512,16 @@ pub(super) fn render_unlock_credential_modal(mut state: Signal<MatteUiState>) ->
         div { class: "p-modal-body",
             p { class: "p-note", style: "margin-top: 0;",
                 if has_saved {
-                    "已为此设备在本机加密保存 Windows 锁屏 PIN 或登录密码。发起远控时若检测到电脑处于锁屏状态，将自动输入并回车解锁；电脑未锁屏时不会发送任何按键。"
+                    "已为此设备在本机加密保存锁屏密码或 PIN（支持 Windows / Linux / macOS）。发起远控遇到锁屏时将自动解锁；未锁屏时不会发送按键。你也可以在下方重新输入并点击「立即解锁」。"
                 } else {
-                    "保存此电脑的 Windows 锁屏 PIN 或登录密码后，远控遇到锁屏将自动唤醒并输入密码回车解锁。密码仅使用当前系统用户 DPAPI 加密存储在本地，不会上传到远端电脑。"
+                    "输入这台电脑的系统登录密码或 PIN（支持 Windows / Linux / macOS）即可远程解锁当前锁屏桌面；点击「保存并解锁」会将密码使用当前系统用户 DPAPI 加密存储在本地，后续远控自动解锁。"
                 }
             }
-            label { class: "p-form-field", "Windows 锁屏 PIN 或密码" }
+            label { class: "p-form-field", "系统登录密码或 PIN" }
             input {
                 r#type: "password",
                 class: "p-field",
-                placeholder: if has_saved { "输入新密码以更新（当前已保存）" } else { "输入 Windows 锁屏 PIN 或密码" },
+                placeholder: if has_saved { "输入密码以立即解锁或更新（当前已保存）" } else { "输入远程电脑的系统登录密码或 PIN" },
                 value: "{unlock_val}",
                 oninput: move |e| {
                     let mut st = state.write();
@@ -535,6 +565,44 @@ pub(super) fn render_unlock_credential_modal(mut state: Signal<MatteUiState>) ->
                     "清除密码"
                 }
             }
+            {
+                let target_now = target.clone();
+                let use_saved_only = has_saved && unlock_val.is_empty();
+                rsx! {
+                    button {
+                        r#type: "button",
+                        class: if use_saved_only { "p-btn p-primary" } else { "p-btn p-ghost" },
+                        disabled: busy || target_now.is_empty() || (unlock_val.is_empty() && !has_saved),
+                        onclick: move |_| {
+                            let cred = {
+                                let mut st = state.write();
+                                let val = Zeroizing::new(st.edit_unlock_input.clone());
+                                clear_host_passwords(&mut st);
+                                val
+                            };
+                            if cred.is_empty() && !has_saved {
+                                state.write().edit_error = "请输入系统登录密码或 PIN。".to_string();
+                                return;
+                            }
+                            let status = if cred.is_empty() {
+                                "正在使用已保存密码解锁远程桌面…"
+                            } else {
+                                "正在发送解锁指令…"
+                            };
+                            spawn_action(
+                                state,
+                                Action::UnlockRemote {
+                                    id: target_now.clone(),
+                                    credential: cred,
+                                    save: false,
+                                },
+                                status,
+                            );
+                        },
+                        if use_saved_only { "使用已保存密码解锁" } else { "仅立即解锁" }
+                    }
+                }
+            }
             button {
                 r#type: "button",
                 class: "p-btn p-primary",
@@ -547,19 +615,20 @@ pub(super) fn render_unlock_credential_modal(mut state: Signal<MatteUiState>) ->
                         val
                     };
                     if cred.is_empty() {
-                        state.write().edit_error = "请输入 Windows 锁屏 PIN 或密码。".to_string();
+                        state.write().edit_error = "请输入系统登录密码或 PIN。".to_string();
                         return;
                     }
                     spawn_action(
                         state,
-                        Action::SetUnlockCredential {
+                        Action::UnlockRemote {
                             id: target.clone(),
-                            credential: Some(cred),
+                            credential: cred,
+                            save: true,
                         },
-                        "正在保存解锁密码…",
+                        "正在保存并解锁远程桌面…",
                     );
                 },
-                "保存密码"
+                "保存并解锁"
             }
         }
     }
@@ -577,8 +646,19 @@ pub(super) fn send_prompt_decision(
             .as_ref()
             .is_some_and(|p| p.prompt.kind == "authorize");
     if keep_auth_open {
+        let mut to_save: Option<(String, Zeroizing<String>)> = None;
+        let mut to_remove: Option<String> = None;
         if let Some(p) = st.pending_prompt.as_mut() {
+            let host_key = p.prompt.host.clone();
+            let remember = p.remember_password;
             p.password_input.zeroize();
+            if let Some(ref pwd) = password {
+                if remember && !pwd.trim().is_empty() {
+                    to_save = Some((host_key, Zeroizing::new(pwd.trim().to_string())));
+                } else {
+                    to_remove = Some(host_key);
+                }
+            }
             if let Some(tx) = p.reply.take() {
                 let _ = tx.send(Answer {
                     id: p.prompt.id,
@@ -588,6 +668,14 @@ pub(super) fn send_prompt_decision(
                     text: None,
                     applied: false,
                 });
+            }
+        }
+        if let Some(pair) = to_save {
+            st.pending_remember_password = Some(pair);
+        } else if let Some(host_key) = to_remove {
+            st.pending_remember_password = None;
+            if let Ok(store) = crate::devices::password_store::PasswordStore::local() {
+                store.remove(&host_key);
             }
         }
         clear_host_passwords(&mut st);
@@ -628,6 +716,7 @@ pub(super) fn render_auth_prompt_modal(mut state: Signal<MatteUiState>) -> Eleme
     let fp = pending.prompt.fingerprint.clone();
     let status = pending.prompt.status.clone();
     let pwd = pending.password_input.clone();
+    let remember_pwd = pending.remember_password;
     let verifying = pending.reply.is_none();
     drop(s);
 
@@ -688,6 +777,22 @@ pub(super) fn render_auth_prompt_modal(mut state: Signal<MatteUiState>) -> Eleme
                         }
                         if let Some(err_text) = pwd_error {
                             p { class: "p-form-error", role: "alert", style: "margin:0", "{err_text}" }
+                        }
+                        label {
+                            class: "p-check-row",
+                            style: "display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--piu-text-secondary);cursor:pointer;user-select:none;",
+                            input {
+                                r#type: "checkbox",
+                                id: "p-auth-remember-pwd",
+                                checked: remember_pwd,
+                                disabled: verifying,
+                                onchange: move |e| {
+                                    if let Some(p) = state.write().pending_prompt.as_mut() {
+                                        p.remember_password = e.checked();
+                                    }
+                                },
+                            }
+                            span { "记住密码（本地 DPAPI 加密保存，下次自动验证）" }
                         }
                         button {
                             r#type: "button",

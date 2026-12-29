@@ -315,6 +315,8 @@ pub fn stream(
     let mut last_sent_cursor_shape: Option<u32> = None;
     let epoch = Instant::now();
     let loop_timer = crate::network_send::Timer::open()?;
+    let loop_wake = crate::windows_timer::WakeEvent::open()?;
+    control.set_wake(Some(loop_wake.clone()));
     let sender = Sender {
         source: local_ip,
         timer: crate::network_send::Timer::open()?,
@@ -546,6 +548,7 @@ pub fn stream(
                     )?,
                 };
                 input.select_target(target)?;
+                started.frames.set_wake(Some(loop_wake.clone()));
                 capture = Some(started);
                 capture_generation = display_generation;
                 if audio_route.is_none() {
@@ -644,6 +647,7 @@ pub fn stream(
                     secure_switch.reset();
                     stall_idr_requested = false;
                     stall_restart_requested = false;
+                    next.frames.set_wake(Some(loop_wake.clone()));
                     *capture = next;
                     if !matches!(capture.source, DesktopSource::Gdi { .. }) {
                         gdi_fallback_since = None;
@@ -764,6 +768,22 @@ pub fn stream(
             capture.sync_cursor();
             refresh.apply_range(mode, capture);
             if capture.native_rate() {
+                if capture.rate_request.is_none() {
+                    let wan_link = mode.packet <= 1024 || mode.link_kbps < 30_000;
+                    if let Some(relief_kbps) =
+                        refresh.take_idr_storm_relief(mode.bitrate_kbps, wan_link)
+                    {
+                        eprintln!(
+                            "WAN IDR recovery relief: stepping encoder bitrate {} -> {} kbps (storm_count={})",
+                            mode.bitrate_kbps, relief_kbps, refresh.idr_storm_count
+                        );
+                        let (noop_tx, _noop_rx) = mpsc::channel();
+                        capture.request_rate(
+                            crate::video_control::RateRequest::Manual(relief_kbps),
+                            noop_tx,
+                        );
+                    }
+                }
                 if let Some(pipe) = capture.child.stdin_mut() {
                     refresh.recover_native_queue(&capture.frames, pipe);
                 }
@@ -786,6 +806,7 @@ pub fn stream(
                     }
                     let captured = capture.presentation_time(frame.pts);
                     let next_wire = video_tx.next_wire_frame(&frame)?;
+                    let frame_bytes = frame.data.len();
                     let target_update = frame.target_update;
                     let is_key = frame.key;
                     let native_index = frame.native_index;
@@ -803,6 +824,7 @@ pub fn stream(
                         true
                     };
                     if enqueued {
+                        refresh.observe_sent_frame(frame_bytes);
                         capture.record_sent(native_index, next_wire);
                         if let Some(kbps) = target_update {
                             rates.reply(1, kbps, &control, key)?;
@@ -894,8 +916,18 @@ pub fn stream(
                 }
             }
         }
-        loop_timer
-            .wait_until(Instant::now() + Duration::from_micros(500))?;
+        // Event-driven wait: wakes immediately on any incoming video frame or
+        // control/input packet via loop_wake (zero added latency), and caps
+        // background polling to 8 ms when idle instead of spinning at 2000 Hz.
+        let sleep_budget = if !connected
+            || dest.is_none()
+            || capture.as_ref().is_some_and(|c| c.first.is_some())
+        {
+            Duration::from_millis(1)
+        } else {
+            Duration::from_millis(8)
+        };
+        let _ = loop_timer.event_before(loop_wake.handle(), Instant::now() + sleep_budget)?;
     }
     if connected && stop.load(Ordering::Acquire) {
         // GameStream's graceful termination reason is big endian inside the control record.

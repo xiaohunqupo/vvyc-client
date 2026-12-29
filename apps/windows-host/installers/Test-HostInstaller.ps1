@@ -331,29 +331,34 @@ if ($rust) {
     if (-not $fwTable) {
         throw 'Host MSI is missing WixFirewallException table for inbound UDP firewall rules.'
     }
-    $fwView = $database.OpenView(('SELECT `Name`, `Program`, `Port`, `Protocol` FROM `{0}`' -f $fwTable))
+    $fwView = $database.OpenView(('SELECT `Name`, `Profile`, `Program`, `Port`, `Protocol` FROM `{0}`' -f $fwTable))
     $fwView.Execute()
     $rules = @()
     while ($row = $fwView.Fetch()) {
         $rules += [pscustomobject]@{
             Name = $row.StringData(1)
-            Program = $row.StringData(2)
-            Port = $row.StringData(3)
-            Protocol = $row.StringData(4)
+            Profile = [string]$row.StringData(2)
+            Program = $row.StringData(3)
+            Port = $row.StringData(4)
+            Protocol = $row.StringData(5)
         }
     }
     $fwView.Close()
+    $duplicateNames = @($rules | Group-Object Name | Where-Object { $_.Count -gt 1 } | ForEach-Object Name)
+    if ($duplicateNames.Count -gt 0) {
+        throw "Host MSI contains duplicate firewall rule names (Windows Firewall keeps only one per name): $($duplicateNames -join ', ')"
+    }
     $requiredRules = @(
-        @{ Name = 'VV远程 stream pairing TLS'; Program = 'vvyc-stream-host.exe'; Port = '58984'; Protocol = '6' }
-        @{ Name = 'VV远程 stream discovery'; Program = 'vvyc-stream-host.exe'; Port = '58989'; Protocol = '6' }
-        @{ Name = 'VV远程 stream session'; Program = 'vvyc-stream-host.exe'; Port = '59010'; Protocol = '6' }
-        @{ Name = 'VV远程 video'; Program = 'vvyc-stream-host.exe'; Port = '58998'; Protocol = '17' }
-        @{ Name = 'VV远程 stream control'; Program = 'vvyc-stream-host.exe'; Port = '58999'; Protocol = '17' }
-        @{ Name = 'VV远程 audio'; Program = 'vvyc-stream-host.exe'; Port = '59000'; Protocol = '17' }
-        @{ Name = 'VV远程 browser direct access'; Program = 'vvyc-web-host.exe'; Port = '62620-62635'; Protocol = '17' }
-        @{ Name = 'VV远程 display discovery'; Program = 'vvyc-host.exe'; Port = '58011'; Protocol = '6' }
-        @{ Name = 'VV远程 file transfer'; Program = 'vvyc-host.exe'; Port = '58012'; Protocol = '6' }
-        @{ Name = 'VV远程 direct P2P tunnel'; Program = 'vvyc-direct.exe'; Port = ''; Protocol = '17' }
+        @{ Name = 'VV远程 stream pairing TLS (Private)'; Program = 'vvyc-stream-host.exe'; Port = '58984'; Protocol = '6' }
+        @{ Name = 'VV远程 stream discovery (Private)'; Program = 'vvyc-stream-host.exe'; Port = '58989'; Protocol = '6' }
+        @{ Name = 'VV远程 stream session (Private)'; Program = 'vvyc-stream-host.exe'; Port = '59010'; Protocol = '6' }
+        @{ Name = 'VV远程 video (Private)'; Program = 'vvyc-stream-host.exe'; Port = '58998'; Protocol = '17' }
+        @{ Name = 'VV远程 stream control (Private)'; Program = 'vvyc-stream-host.exe'; Port = '58999'; Protocol = '17' }
+        @{ Name = 'VV远程 audio (Private)'; Program = 'vvyc-stream-host.exe'; Port = '59000'; Protocol = '17' }
+        @{ Name = 'VV远程 browser direct access (Private)'; Program = 'vvyc-web-host.exe'; Port = '62620-62635'; Protocol = '17' }
+        @{ Name = 'VV远程 display discovery (Private)'; Program = 'vvyc-host.exe'; Port = '58011'; Protocol = '6' }
+        @{ Name = 'VV远程 file transfer (Private)'; Program = 'vvyc-host.exe'; Port = '58012'; Protocol = '6' }
+        @{ Name = 'VV远程 direct P2P tunnel (Private)'; Program = 'vvyc-direct.exe'; Port = ''; Protocol = '17' }
     )
     foreach ($required in $requiredRules) {
         $matched = @($rules | Where-Object {
@@ -365,6 +370,11 @@ if ($rust) {
         if ($matched.Count -lt 1) {
             throw "Host MSI is missing inbound firewall rule '$($required.Name)' for $($required.Program) port '$($required.Port)'."
         }
+    }
+    $directFirewall = @($rules | Where-Object { $_.Name -like 'VV远程 direct P2P tunnel*' -and $_.Program -like '*vvyc-direct.exe*' })
+    $directProfiles = @($directFirewall | ForEach-Object Profile | Select-Object -Unique)
+    if ($directFirewall.Count -lt 2 -or $directProfiles.Count -lt 2) {
+        throw 'Host MSI must define distinct inbound UDP firewall rules for vvyc-direct.exe on Private and Domain profiles.'
     }
 }
 $view = $database.OpenView("SELECT ``Target`` FROM ``CustomAction`` WHERE ``Action``='CleanupLegacyVvRemoteHostOnUninstall'")

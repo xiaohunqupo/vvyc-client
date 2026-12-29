@@ -71,6 +71,10 @@ pub struct StreamSettings {
     pub share_clipboard: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub display_uninitialized: bool,
+    #[serde(default)]
+    pub key_map_preset: String,
+    #[serde(default)]
+    pub key_mappings: Vec<crate::key_mapping::KeyMappingRule>,
     #[serde(flatten)]
     pub extras: crate::profile_settings::StreamExtras,
 }
@@ -92,6 +96,8 @@ impl Default for StreamSettings {
             enable_vsync: false,
             share_clipboard: true,
             display_uninitialized: false,
+            key_map_preset: String::new(),
+            key_mappings: Vec::new(),
             extras: crate::profile_settings::StreamExtras::default(),
         }
     }
@@ -140,6 +146,11 @@ pub enum Action {
         id: String,
         credential: Option<zeroize::Zeroizing<String>>,
     },
+    UnlockRemote {
+        id: String,
+        credential: zeroize::Zeroizing<String>,
+        save: bool,
+    },
     Configure(String, StreamSettings, Option<String>),
     SetAppFavorite {
         profile: uuid::Uuid,
@@ -181,6 +192,7 @@ pub enum Reply {
         favorite: bool,
     },
     Displays(Vec<Display>),
+    RemoteUnlock(String),
     StreamClosed,
     StreamRouteUnavailable(String),
     StreamInterrupted(crate::stream::RecoveryPeer),
@@ -249,11 +261,12 @@ impl Backend {
             | Action::Wake(..) => return devices::handle(action, cancelled),
             Action::Edit(id, name, address) => return devices::edit(id, name, address, cancelled),
             Action::Save(name, address) => {
+                let address = resolve_saved_address(address)?;
                 return if address.contains("://") {
-                    let route = invite::resolve(address, "", cancelled)?;
-                    devices::save_invite_route(name, address, &route, cancelled)
+                    let route = invite::resolve(&address, "", cancelled)?;
+                    devices::save_invite_route(name, &address, &route, cancelled)
                 } else {
-                    devices::save(name, address, cancelled).map_err(devices::SaveError::message)
+                    devices::save(name, &address, cancelled).map_err(devices::SaveError::message)
                 };
             }
             Action::SetUnlockCredential { id, credential } => {
@@ -262,6 +275,63 @@ impl Backend {
                     credential.as_deref().map(String::as_str),
                     cancelled,
                 );
+            }
+            Action::UnlockRemote {
+                id,
+                credential,
+                save,
+            } => {
+                let target = devices::profile_target_by_id(id);
+                if credential.is_empty() && *save {
+                    return Err("解锁密码不能为空。".into());
+                }
+                if *save {
+                    devices::set_unlock_credential(id, Some(credential.as_str()), cancelled)?;
+                }
+                let route = devices::routes::resolve_for_stream(&target, cancelled)?;
+                let companion_port = route
+                    .tunnel
+                    .as_ref()
+                    .and_then(crate::invite::Route::forwarded_companion_port)
+                    .unwrap_or(0);
+                let send_unlock = |peer: &native_session::PairedHost| -> Result<String, String> {
+                    if credential.is_empty() {
+                        let profile_id = id
+                            .parse::<uuid::Uuid>()
+                            .map_err(|_| "设备 ID 无效，无法读取已保存的解锁密码。".to_owned())?;
+                        let host_id = peer
+                            .host_id()
+                            .parse::<uuid::Uuid>()
+                            .map_err(|_| "无法识别远端主机身份，请手动输入密码解锁。".to_owned())?;
+                        let saved = devices::unlock_store::load(
+                            profile_id,
+                            host_id,
+                            peer.pinned_host_fingerprint(),
+                        )?
+                        .ok_or_else(|| {
+                            "未找到与当前主机匹配的已保存解锁密码，请重新输入系统登录密码或 PIN。"
+                                .to_owned()
+                        })?;
+                        peer.trigger_remote_unlock(saved.as_str(), companion_port, Some(cancelled))
+                    } else {
+                        peer.trigger_remote_unlock(
+                            credential.as_str(),
+                            companion_port,
+                            Some(cancelled),
+                        )
+                    }
+                };
+                let outcome = match &route.paired_peer {
+                    Some(peer) => send_unlock(peer)?,
+                    None => {
+                        let peer = native_session::PairedHost::discover_cancellable(
+                            &route.address,
+                            Some(cancelled),
+                        )?;
+                        send_unlock(&peer)?
+                    }
+                };
+                return Ok(Reply::RemoteUnlock(outcome));
             }
             Action::Apps(target) => {
                 let route = devices::routes::resolve_for_stream(target, cancelled)?;
@@ -342,7 +412,17 @@ impl Backend {
                 reconfigure_from,
                 reconfigure,
             } => {
-                let profile_id = target.parse().ok();
+                let profile_id: Option<uuid::Uuid> = target.parse().ok();
+                let device_label = devices::cli::hosts().ok().and_then(|list| {
+                    list.into_iter()
+                        .find(|d| {
+                            d.id.eq_ignore_ascii_case(target)
+                                || d.address.eq_ignore_ascii_case(target)
+                                || d.name.eq_ignore_ascii_case(target)
+                        })
+                        .map(|d| d.name)
+                        .filter(|n| !n.trim().is_empty())
+                });
                 let offer_history =
                     route_id.is_none() && profile_id.is_some() && reconfigure_from.is_none();
                 let resolve = || match route_id {
@@ -374,7 +454,7 @@ impl Backend {
                                 settings,
                                 privacy: *privacy && !*view_only,
                                 view_only: *view_only,
-                                label: None,
+                                label: device_label.as_deref(),
                                 unlock_profile: profile_id,
                                 invite: route
                                     .tunnel
@@ -531,6 +611,15 @@ fn run_stream_with_reconnect_with_clock<R>(
     } else {
         Err("自动重连已结束，请检查远端电脑和网络后重试。".into())
     }
+}
+
+fn resolve_saved_address(address: &str) -> Result<String, String> {
+    if piulink_tunnel::mobile_compat::normalize_remote_code(address).is_none() {
+        return Ok(address.to_string());
+    }
+    let servers = crate::devices::load_rendezvous_servers();
+    let resolved = piulink_tunnel::mobile_compat::resolve_remote_code(&servers, address)?;
+    Ok(resolved.invite_url)
 }
 
 #[cfg(test)]
@@ -720,5 +809,19 @@ mod tests {
         let roundtrip: Display =
             serde_json::from_str(&serde_json::to_string(&rich).unwrap()).unwrap();
         assert_eq!(roundtrip, rich);
+    }
+
+    #[test]
+    fn stream_settings_defaults_prefer_low_latency_and_auto_codec() {
+        let defaults = StreamSettings::default();
+        assert!(!defaults.enable_vsync);
+        assert_eq!(defaults.video_codec, "auto");
+
+        let partial: StreamSettings =
+            serde_json::from_str(r#"{"resolution":"2560x1440","framesPerSecond":120}"#).unwrap();
+        assert!(!partial.enable_vsync);
+        assert_eq!(partial.video_codec, "auto");
+        assert_eq!(partial.resolution, "2560x1440");
+        assert_eq!(partial.frames_per_second, 120);
     }
 }

@@ -56,7 +56,13 @@ pub(super) fn ModalOverlay(mut state: Signal<MatteUiState>) -> Element {
     let title = match &modal {
         ModalKind::NewConnection => "新连接".to_string(),
         ModalKind::Discovered => "发现附近的电脑".to_string(),
-        ModalKind::HistoryRoutes { retry_reason: Some(_), .. } => "选择历史线路重试".to_string(),
+        ModalKind::HistoryRoutes { retry_reason: Some(_), .. } => {
+            if s.history_entries.is_empty() {
+                "连接失败".to_string()
+            } else {
+                "选择历史线路重试".to_string()
+            }
+        }
         ModalKind::HistoryRoutes { .. } => "连接历史路线".to_string(),
         ModalKind::DeviceRoutes => format!("{dev_name} · 连接线路"),
         ModalKind::EditDevice => "编辑名称与地址".to_string(),
@@ -75,6 +81,7 @@ pub(super) fn ModalOverlay(mut state: Signal<MatteUiState>) -> Element {
         ModalKind::HostPassword => "修改访问密码".to_string(),
         ModalKind::About => "关于 PiuLink · 开源与交流".to_string(),
         ModalKind::RemoveDeviceConfirm => "移除设备？".to_string(),
+        ModalKind::SelfStreamConfirm { .. } => "确认连接本机？".to_string(),
         ModalKind::HostInviteQr => "邀请连接".to_string(),
         ModalKind::Settings | ModalKind::None => String::new(),
     };
@@ -93,6 +100,9 @@ pub(super) fn ModalOverlay(mut state: Signal<MatteUiState>) -> Element {
                 let was_settings = current_modal == ModalKind::Settings;
                 {
                     let mut st = state.write();
+                    if matches!(current_modal, ModalKind::NewConnection | ModalKind::Discovered) && st.busy {
+                        st.cancel_active_work();
+                    }
                     if matches!(
                         st.modal,
                         ModalKind::Settings
@@ -132,6 +142,9 @@ pub(super) fn ModalOverlay(mut state: Signal<MatteUiState>) -> Element {
                                 let was_settings = current_modal == ModalKind::Settings;
                                 {
                                     let mut st = state.write();
+                                    if matches!(current_modal, ModalKind::NewConnection | ModalKind::Discovered) && st.busy {
+                                        st.cancel_active_work();
+                                    }
                                     if matches!(
                                         st.modal,
                                         ModalKind::Settings
@@ -279,6 +292,12 @@ pub(super) fn ModalBody(mut state: Signal<MatteUiState>, modal: ModalKind) -> El
         ModalKind::HostPassword => render_host_password_modal(state),
         ModalKind::About => render_about_modal(state),
         ModalKind::RemoveDeviceConfirm => render_remove_confirm_modal(state),
+        ModalKind::SelfStreamConfirm {
+            target,
+            name,
+            app_name,
+            app_id,
+        } => render_self_stream_confirm_modal(state, target, name, app_name, app_id),
         ModalKind::HostInviteQr => render_host_invite_qr_modal(state),
         ModalKind::Settings | ModalKind::None => rsx! {},
     }
@@ -301,7 +320,7 @@ pub(super) fn render_host_invite_qr_modal(mut state: Signal<MatteUiState>) -> El
         .map(|v| format!("这台电脑 · {v}"))
         .unwrap_or_else(|| "这台电脑".to_string());
     let link_text = host.link.as_ref().map(|l| (**l).clone());
-    let qr_svg = link_text.as_deref().and_then(|l| qr_svg_markup_sized(l, 240));
+    let qr_svg = link_text.as_deref().and_then(|l| qr_svg_markup_sized(l, 300));
 
     rsx! {
         div { class: "p-modal-body",
@@ -509,9 +528,9 @@ pub(super) fn render_new_connection_modal(mut state: Signal<MatteUiState>) -> El
         div { class: "p-modal-body",
             p { class: "p-note", style: "margin-top: 0;",
                 if tab == NewConnTab::Invite {
-                    "粘贴邀请链接，连接另一台电脑。"
+                    "输入 9 位远控码、粘贴邀请链接或局域网 IP，连接另一台电脑。"
                 } else {
-                    "输入设备地址，连接另一台电脑。"
+                    "输入 9 位远控码、邀请链接或局域网 IP，连接另一台电脑。"
                 }
             }
             div { class: "p-segmented", role: "tablist", "aria-label": "连接方式",
@@ -525,7 +544,7 @@ pub(super) fn render_new_connection_modal(mut state: Signal<MatteUiState>) -> El
                         st.set_new_conn_tab(NewConnTab::Invite);
                         st.new_addr_error.clear();
                     },
-                    "邀请链接"
+                    "远控码 / 邀请链接"
                 }
                 button {
                     r#type: "button",
@@ -556,16 +575,48 @@ pub(super) fn render_new_connection_modal(mut state: Signal<MatteUiState>) -> El
                             st.new_manual_port.trim().to_string(),
                         )
                     };
+                    let raw_input = match cur_tab {
+                        NewConnTab::Invite => invite_raw.clone(),
+                        NewConnTab::Manual => addr_raw.clone(),
+                    };
+                    if (cur_tab == NewConnTab::Invite || port_raw.is_empty())
+                        && !raw_input.contains(['\r', '\n'])
+                    {
+                        if let Some(code) =
+                            piulink_tunnel::mobile_compat::normalize_remote_code(&raw_input)
+                        {
+                            spawn_save_remote_code(state, name_raw, code);
+                            return;
+                        }
+                    }
                     let combined = match cur_tab {
-                        NewConnTab::Invite => invite_raw,
+                        NewConnTab::Invite => {
+                            extract_invite_url(&invite_raw).unwrap_or(invite_raw)
+                        }
                         NewConnTab::Manual => combine_host_and_port(&addr_raw, &port_raw),
                     };
                     if combined.is_empty() || combined.contains(['\r', '\n']) {
-                        state.write().new_addr_error = "请输入有效的 IP 地址、主机名或 PiuLink 邀请链接。".to_string();
+                        state.write().new_addr_error = if cur_tab == NewConnTab::Invite {
+                            "请输入有效的 9 位远控码、邀请链接或局域网 IP。".to_string()
+                        } else {
+                            "请输入有效的 9 位远控码、邀请链接或局域网 IP。".to_string()
+                        };
                         return;
                     }
+                    if cur_tab == NewConnTab::Invite {
+                        if combined.contains("://") {
+                            if let Err(err) = crate::devices::Invite::parse(&combined) {
+                                state.write().new_addr_error = err;
+                                return;
+                            }
+                        } else if crate::devices::Endpoint::parse_persisted(&combined).is_err() {
+                            state.write().new_addr_error =
+                                "请输入有效的 9 位远控码、PiuLink 邀请链接或局域网 IP。".to_string();
+                            return;
+                        }
+                    }
                     let final_name = derive_device_name(&name_raw, &combined);
-                    let status_msg = if cur_tab == NewConnTab::Invite || combined.contains("://") {
+                    let status_msg = if combined.contains("://") {
                         "正在解析邀请并连接主机…"
                     } else {
                         "正在验证并连接主机…"
@@ -577,7 +628,7 @@ pub(super) fn render_new_connection_modal(mut state: Signal<MatteUiState>) -> El
                         textarea {
                             id: "p-new-invite",
                             class: "p-field p-invite-textarea",
-                            placeholder: "粘贴邀请链接",
+                            placeholder: "9 位远控码、邀请链接或局域网 IP",
                             value: "{invite_val}",
                             oninput: move |e| {
                                 let mut st = state.write();
@@ -621,7 +672,7 @@ pub(super) fn render_new_connection_modal(mut state: Signal<MatteUiState>) -> El
                             Icon { kind: IconKind::ClipboardPaste, size: 15 }
                         }
                     }
-                    p { class: "p-note", "在另一台电脑上开启邀请，即可获取链接。" }
+                    p { class: "p-note", "支持直接输入对方本机 9 位远控码（如 482 917 305）、邀请链接或局域网 IP。" }
                     div { class: "p-divider-label", span { "或通过二维码导入" } }
                     button {
                         r#type: "button",
@@ -665,7 +716,7 @@ pub(super) fn render_new_connection_modal(mut state: Signal<MatteUiState>) -> El
                         id: "p-new-addr",
                         class: "p-field",
                         autocomplete: "off",
-                        placeholder: "输入设备地址，例如 192.168.1.26",
+                        placeholder: "9 位远控码、邀请链接或局域网 IP",
                         value: "{addr_val}",
                         oninput: move |e| {
                             let mut st = state.write();
@@ -800,4 +851,69 @@ pub(super) fn render_new_connection_modal(mut state: Signal<MatteUiState>) -> El
         }
     }
 }
+
+pub(super) fn extract_invite_url(raw: &str) -> Option<String> {
+    let mut rest = raw;
+    loop {
+        let next_https = rest.find("https://");
+        let next_http = rest.find("http://");
+        let start = match (next_https, next_http) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => return None,
+        };
+        let candidate = &rest[start..];
+        let end = candidate
+            .find(|c: char| c.is_whitespace() || !c.is_ascii())
+            .unwrap_or(candidate.len());
+        let token = candidate[..end].trim_end_matches(['\'', '"', ')', ']', '>', ',', ';']);
+        if token.contains("/piulink/join#") {
+            return Some(token.to_string());
+        }
+        let advance = start + if end > 0 { end } else { 1 };
+        if advance >= rest.len() {
+            return None;
+        }
+        rest = &rest[advance..];
+    }
+}
+
+#[cfg(test)]
+mod invite_extract_tests {
+    use super::extract_invite_url;
+
+    #[test]
+    fn extracts_invite_from_wechat_multiline_message() {
+        let msg = "我邀请你远程连接我的电脑\n点击链接：https://blog.atipiu.org/piulink/join#v1.abc_DEF-123\n打开 PiuLink 粘贴即可连接";
+        assert_eq!(
+            extract_invite_url(msg).as_deref(),
+            Some("https://blog.atipiu.org/piulink/join#v1.abc_DEF-123")
+        );
+    }
+
+    #[test]
+    fn stops_at_adjacent_non_ascii_and_supports_http() {
+        let msg = "链接http://192.168.1.30:48989/piulink/join#tok123请尽快使用";
+        assert_eq!(
+            extract_invite_url(msg).as_deref(),
+            Some("http://192.168.1.30:48989/piulink/join#tok123")
+        );
+    }
+
+    #[test]
+    fn skips_unrelated_url_before_invite() {
+        let msg = "下载客户端 https://blog.atipiu.org/piulink/ 然后粘贴 https://relay.example.com/piulink/join#xyz789";
+        assert_eq!(
+            extract_invite_url(msg).as_deref(),
+            Some("https://relay.example.com/piulink/join#xyz789")
+        );
+    }
+
+    #[test]
+    fn returns_none_without_join_fragment() {
+        assert_eq!(extract_invite_url("https://blog.atipiu.org/piulink/"), None);
+    }
+}
+
 

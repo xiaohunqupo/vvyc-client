@@ -1,5 +1,5 @@
 use super::awdl::{awdl_flag_path, spawn_awdl_toggle};
-use super::host_ipc::{append_disk_log, handle_host_stdout_line, CaptureDisplayJson};
+use super::host_ipc::{append_disk_log, handle_host_stdout_line, redact_log_line, CaptureDisplayJson};
 use super::paths::{
     current_app_install_check, file_inbox_dir, home_dir, host_profile_dir, local_machine_name,
     local_rfc1918_ipv4s, resolved_app_bundle_path_for_launch_agent, run_bounded_cmd,
@@ -22,11 +22,27 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+pub fn installed_app_version() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent()?.parent().map(|d| d.join("Info.plist")))
+        .and_then(|plist| fs::read_to_string(plist).ok())
+        .and_then(|text| {
+            let key = "<key>CFBundleShortVersionString</key>";
+            let after = text.split_once(key)?.1;
+            let s = after.split_once("<string>")?.1;
+            Some(s.split_once("</string>")?.0.trim().to_string())
+        })
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
+
 impl MacRuntime {
     pub fn init_state(&mut self, state: &mut AppleAppState) {
         let should_show_first_install_onboarding =
             !state.is_ios && !state.app_store && evaluate_host_onboarding_first_install();
 
+        state.version = installed_app_version();
         let name = local_machine_name();
         state.machine_name = name.clone();
         state.host_summary.machine_name = name;
@@ -75,12 +91,7 @@ impl MacRuntime {
             } else {
                 state.host_summary.error = None;
                 state.host_settings.running = true;
-                let _ = self.refresh_device_access(state);
-                let _ = self.refresh_invite_state(state);
-                let _ = self.list_host_virtual_displays(state);
-                if state.host_settings.has_password && !state.host_settings.invite_enabled {
-                    let _ = self.create_invite(state);
-                }
+                self.restore_host_access_and_p2p(state);
             }
         } else {
             state.host_settings.running = false;
@@ -118,17 +129,20 @@ impl MacRuntime {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .ready;
+            let port = state.host_settings.port;
+            let machine_name = state.machine_name.clone();
             if running {
-                let port = state.host_settings.port;
-                let machine_name = state.machine_name.clone();
                 self.stop_host();
-                if self.start_host(port, &machine_name).is_ok() {
-                    state.host_settings.running = true;
-                    state.host_summary.error = None;
-                }
+            }
+            if (running || state.host_summary.can_start)
+                && self.start_host(port, &machine_name).is_ok()
+            {
+                state.host_settings.running = true;
+                state.host_summary.error = None;
+                self.restore_host_access_and_p2p(state);
             }
             state.toast = Some(
-                "屏幕录制权限已授权并已重启被控服务；若仍黑屏，请点击系统提示的「退出并重新打开」刷新采集令牌。"
+                "屏幕录制权限已授权，被控服务与 P2P 已自动就绪；若仍黑屏，请点击系统提示的「退出并重新打开」刷新采集令牌。"
                     .into(),
             );
         }
@@ -153,17 +167,34 @@ impl MacRuntime {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .ready;
+            let port = state.host_settings.port;
+            let machine_name = state.machine_name.clone();
             if running {
-                let port = state.host_settings.port;
-                let machine_name = state.machine_name.clone();
                 self.stop_host();
-                if self.start_host(port, &machine_name).is_ok() {
-                    state.host_settings.running = true;
-                    state.host_summary.error = None;
-                }
+            }
+            if (running || state.host_summary.can_start)
+                && self.start_host(port, &machine_name).is_ok()
+            {
+                state.host_settings.running = true;
+                state.host_summary.error = None;
+                self.restore_host_access_and_p2p(state);
             }
         }
         allowed
+    }
+
+    /// Refresh device access, virtual displays, and ensure P2P invite is active whenever password is set.
+    pub fn restore_host_access_and_p2p(&mut self, state: &mut AppleAppState) {
+        let _ = self.refresh_device_access(state);
+        let _ = self.refresh_invite_state(state);
+        let _ = self.list_host_virtual_displays(state);
+        if state.host_settings.has_password && !state.host_settings.invite_enabled {
+            let _ = self.create_invite(state);
+        }
+        if state.host_settings.has_password {
+            state.host_settings.allow_public_direct = true;
+            state.host_settings.public_direct = true;
+        }
     }
 
     fn probe_input_access_cli(&self, prompt: bool) -> bool {
@@ -366,6 +397,121 @@ impl MacRuntime {
         Ok(out_path)
     }
 
+    pub fn upload_diagnostics_report(
+        &self,
+        state: &AppleAppState,
+        user_description: Option<&str>,
+    ) -> Result<String, String> {
+        let now_sec = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let raw_logs = self.read_recent_logs();
+        let redacted_lines: Vec<String> = raw_logs
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(redact_diagnostics_text)
+            .collect();
+        let summary_raw = format!(
+            "macos host={} port={} screen={} input={} translocated={} err={}",
+            if state.host_settings.running { "running" } else { "stopped" },
+            state.host_settings.port,
+            if state.host_settings.screen_access_allowed { "ok" } else { "denied" },
+            if state.host_settings.input_access_allowed { "ok" } else { "denied" },
+            state.host_settings.app_translocated,
+            state.host_summary.error.as_deref().unwrap_or("none"),
+        );
+        let redacted_summary = redact_diagnostics_text(&summary_raw);
+        let redacted_desc = user_description
+            .map(redact_diagnostics_text)
+            .unwrap_or_default();
+        let payload_json = crate::actions::helpers::build_mac_diagnostics_upload_payload(
+            now_sec,
+            &state.version,
+            &redacted_desc,
+            &redacted_summary,
+            &redacted_lines,
+        );
+
+        let mut last_err = "无法连接诊断服务器".to_owned();
+        for endpoint in crate::actions::helpers::DEFAULT_MAC_DIAGNOSTICS_ENDPOINTS {
+            let mut child = match Command::new("/usr/bin/curl")
+                .args([
+                    "-sS",
+                    "--connect-timeout",
+                    "6",
+                    "--max-time",
+                    "15",
+                    "-X",
+                    "POST",
+                    "-H",
+                    "Content-Type: application/json",
+                    "-H",
+                    "User-Agent: PiuLink-macOS-Diag",
+                    "--data-binary",
+                    "@-",
+                    "-w",
+                    "\n__STATUS:%{http_code}",
+                    endpoint,
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+            {
+                Ok(c) => c,
+                Err(e) => {
+                    last_err = format!("启动 curl 失败：{e}");
+                    continue;
+                }
+            };
+            if let Some(mut stdin) = child.stdin.take() {
+                if let Err(e) = stdin.write_all(payload_json.as_bytes()) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    last_err = format!("写入诊断载荷失败：{e}");
+                    continue;
+                }
+            }
+            let out = match child.wait_with_output() {
+                Ok(o) => o,
+                Err(e) => {
+                    last_err = format!("等待诊断上传返回失败：{e}");
+                    continue;
+                }
+            };
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let (body_part, status_code) = match stdout.rsplit_once("\n__STATUS:") {
+                Some((b, code)) => (b.trim(), code.trim().parse::<u16>().unwrap_or(0)),
+                None => (stdout.trim(), 0),
+            };
+            if out.status.success() && (200..300).contains(&status_code) {
+                match crate::actions::helpers::parse_diagnostics_receipt(body_part) {
+                    Ok(receipt) => return Ok(receipt),
+                    Err(e) => last_err = e,
+                }
+            } else if status_code == 429 {
+                return Err("提交过于频繁，请稍后重试。".to_owned());
+            } else if status_code > 0 {
+                let detail: String = body_part.chars().take(160).collect();
+                last_err = if detail.is_empty() {
+                    format!("诊断服务器返回 HTTP {status_code}")
+                } else {
+                    format!("诊断服务器返回 HTTP {status_code}：{detail}")
+                };
+            } else {
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+                last_err = if stderr.is_empty() {
+                    "网络异常，诊断摘要上传失败".to_owned()
+                } else {
+                    format!("网络异常：{stderr}")
+                };
+            }
+        }
+        Err(last_err)
+    }
+
     pub fn probe_helpers(&mut self, state: &mut AppleAppState) {
         self.check_app_install_location(state);
         let screen_allowed = self.check_screen_access(false, state);
@@ -397,6 +543,22 @@ impl MacRuntime {
             } else {
                 out.trim().to_owned()
             };
+        }
+        if let Ok(out) = run_bounded_cmd(&self.paths.host_bin, &["--gamepad-status"], Duration::from_secs(3)) {
+            let authorized = serde_json::from_str::<serde_json::Value>(out.trim())
+                .ok()
+                .and_then(|v| v.get("authorized").and_then(serde_json::Value::as_bool))
+                .unwrap_or(false);
+            state.host_settings.gamepad_authorized = authorized;
+            state.host_settings.gamepad_status = if authorized {
+                "已获 Apple 虚拟 HID 授权（支持虚拟手柄）".into()
+            } else {
+                "未获 Apple 虚拟 HID 授权（本地签名版本不支持虚拟手柄，键鼠控制不受影响）".into()
+            };
+        } else {
+            state.host_settings.gamepad_authorized = false;
+            state.host_settings.gamepad_status =
+                "未获 Apple 虚拟 HID 授权（本地签名版本不支持虚拟手柄，键鼠控制不受影响）".into();
         }
         self.refresh_diagnostics_summary(state);
     }
@@ -524,7 +686,7 @@ impl MacRuntime {
                     if g.logs.len() >= 400 {
                         g.logs.remove(0);
                     }
-                    g.logs.push(line);
+                    g.logs.push(redact_log_line(&line));
                     g.dirty = true;
                 }
             });
@@ -649,9 +811,11 @@ impl MacRuntime {
     }
 
     pub fn has_auto_start(&self) -> bool {
-        home_dir()
-            .join("Library/LaunchAgents/labs.atipiu.piulink.mac.plist")
-            .is_file()
+        let plist_path = home_dir().join("Library/LaunchAgents/labs.atipiu.piulink.mac.plist");
+        let Ok(content) = fs::read_to_string(&plist_path) else {
+            return false;
+        };
+        launch_agent_plist_target_valid(&content)
     }
 
     pub fn set_auto_start(&self, enabled: bool) -> Result<(), String> {
@@ -667,7 +831,26 @@ impl MacRuntime {
             .filter(|s| !s.is_empty());
         let domain = uid.as_deref().map(|u| format!("gui/{u}"));
         if enabled {
-            let bundle_path = resolved_app_bundle_path_for_launch_agent();
+            let (has_install_issue, _, _) = current_app_install_check();
+            let canonical_bundle = Path::new("/Applications/PiuLink.app");
+            let bundle_path = if has_install_issue {
+                if canonical_bundle.join("Contents/MacOS/piulink-mac").exists() {
+                    "/Applications/PiuLink.app".to_owned()
+                } else {
+                    return Err(
+                        "当前 PiuLink 未安装在「应用程序（/Applications）」目录或正处于临时沙盒路径，无法开启登录自动就绪。请先将 PiuLink.app 移入 /Applications 后重新打开再开启。"
+                            .into(),
+                    );
+                }
+            } else {
+                resolved_app_bundle_path_for_launch_agent()
+            };
+            if bundle_path.contains("/AppTranslocation/") || !Path::new(&bundle_path).exists() {
+                return Err(
+                    "未找到有效的 /Applications/PiuLink.app 安装路径，请先将应用移入「应用程序（/Applications）」后再开启登录自动就绪。"
+                        .into(),
+                );
+            }
             let plist = build_launch_agent_plist(&bundle_path);
             fs::write(&plist_path, plist).map_err(|e| format!("写入开机自启配置失败：{e}"))?;
             if let Some(ref dom) = domain {
@@ -848,7 +1031,7 @@ fn redact_bearer_tokens(input: &str) -> String {
 }
 
 fn redact_kv_secrets(input: &str) -> String {
-    const KEYS: &[&[u8]] = &[b"password", b"permit"];
+    const KEYS: &[&[u8]] = &[b"password", b"permit", b"secret", b"token"];
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
@@ -1009,6 +1192,51 @@ fn redact_ipv4_addresses(input: &str) -> String {
         i += ch.len_utf8();
     }
     out
+}
+
+fn parse_launch_agent_program_args(plist: &str) -> Vec<String> {
+    let Some((_, after_key)) = plist.split_once("<key>ProgramArguments</key>") else {
+        return Vec::new();
+    };
+    let Some((_, after_array)) = after_key.split_once("<array>") else {
+        return Vec::new();
+    };
+    let Some((array_body, _)) = after_array.split_once("</array>") else {
+        return Vec::new();
+    };
+    let mut args = Vec::new();
+    let mut rest = array_body;
+    while let Some((_, after_open)) = rest.split_once("<string>") {
+        let Some((val, tail)) = after_open.split_once("</string>") else {
+            break;
+        };
+        let unescaped = val
+            .trim()
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'");
+        args.push(unescaped);
+        rest = tail;
+    }
+    args
+}
+
+fn launch_agent_plist_target_valid(plist: &str) -> bool {
+    let args = parse_launch_agent_program_args(plist);
+    if args.is_empty() || args.iter().any(|a| a.contains("/AppTranslocation/")) {
+        return false;
+    }
+    if args.first().map(String::as_str) == Some("/usr/bin/open") {
+        let Some(target) = args.iter().skip(1).find(|a| !a.starts_with('-')) else {
+            return false;
+        };
+        let path = Path::new(target);
+        path.exists() && path.join("Contents/MacOS/piulink-mac").exists()
+    } else {
+        Path::new(&args[0]).exists()
+    }
 }
 
 fn build_launch_agent_plist(bundle_path: &str) -> String {

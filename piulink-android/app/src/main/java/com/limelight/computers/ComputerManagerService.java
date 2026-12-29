@@ -79,8 +79,8 @@ public class ComputerManagerService extends Service {
     private static final int MDNS_QUERY_PERIOD_MS = 1000;
     private static final int MAX_EXTRA_LAN_PROBES = 4;
     private static final int MDNS_MAX_POLL_ATTEMPTS = 4;
-    private static final int OFFLINE_POLL_TRIES = 3;
-    private static final int INITIAL_POLL_TRIES = 2;
+    private static final int OFFLINE_POLL_TRIES = 2;
+    private static final int INITIAL_POLL_TRIES = 1;
     private static final int EMPTY_LIST_THRESHOLD = 3;
     private static final int BACKGROUND_POLL_MS = 15_000;
     private static final int BACKGROUND_GRACE_MS = 120_000;
@@ -208,6 +208,9 @@ public class ComputerManagerService extends Service {
 
                 // Signal a possible waiter that we're all setup
                 discoveryBinder = privateBinder;
+                if (pollingActive) {
+                    privateBinder.startDiscovery(MDNS_QUERY_PERIOD_MS);
+                }
                 discoveryServiceConnection.notifyAll();
             }
         }
@@ -926,8 +929,10 @@ public class ComputerManagerService extends Service {
 
         public void clearDismissedMdnsHosts() {
             clearAllMdnsDismissed();
+            addressProbeBackoff.resetForNetworkChange();
             DiscoveryService.DiscoveryBinder discovery = discoveryBinder;
             if (discovery != null && pollingActive) {
+                discovery.startDiscovery(MDNS_QUERY_PERIOD_MS);
                 for (MdnsComputer computer : discovery.getComputerSet()) {
                     enqueueDiscoveredMdnsComputer(computer);
                 }
@@ -1085,8 +1090,98 @@ public class ComputerManagerService extends Service {
         RETRYABLE_FAILURE
     }
 
+    private static final long LOCAL_IPS_CACHE_TTL_MS = 5000L;
+    private static volatile java.util.Set<String> cachedLocalIps;
+    private static volatile long cachedLocalIpsAtMs;
+
+    private static java.util.Set<String> collectLocalInterfaceAddresses() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        java.util.Set<String> existing = cachedLocalIps;
+        if (existing != null && (now - cachedLocalIpsAtMs) < LOCAL_IPS_CACHE_TTL_MS) {
+            return existing;
+        }
+        java.util.Set<String> ips = new java.util.HashSet<>();
+        ips.add("127.0.0.1");
+        ips.add("::1");
+        ips.add("localhost");
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> ifaces = java.net.NetworkInterface.getNetworkInterfaces();
+            if (ifaces != null) {
+                while (ifaces.hasMoreElements()) {
+                    java.net.NetworkInterface iface = ifaces.nextElement();
+                    if (iface == null) continue;
+                    java.util.Enumeration<java.net.InetAddress> addrs = iface.getInetAddresses();
+                    while (addrs != null && addrs.hasMoreElements()) {
+                        java.net.InetAddress addr = addrs.nextElement();
+                        if (addr == null) continue;
+                        String host = addr.getHostAddress();
+                        if (host != null) {
+                            int pct = host.indexOf('%');
+                            if (pct > 0) host = host.substring(0, pct);
+                            ips.add(host.toLowerCase(java.util.Locale.ROOT));
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        java.util.Set<String> snapshot = java.util.Collections.unmodifiableSet(ips);
+        cachedLocalIps = snapshot;
+        cachedLocalIpsAtMs = now;
+        return snapshot;
+    }
+
+    private boolean isLocalAddressString(String rawAddress, java.util.Set<String> localIps) {
+        if (rawAddress == null || rawAddress.trim().isEmpty()) return false;
+        String host = rawAddress.trim().toLowerCase(java.util.Locale.ROOT);
+        int pct = host.indexOf('%');
+        if (pct > 0) host = host.substring(0, pct);
+        return localIps.contains(host);
+    }
+
+    private boolean isLocalDeviceName(String candidateName) {
+        return false;
+    }
+
+    private boolean isLocalMdnsComputer(MdnsComputer computer) {
+        if (computer == null) return false;
+        java.util.Set<String> localIps = collectLocalInterfaceAddresses();
+        if (computer.getLocalAddress() != null && isLocalAddressString(computer.getLocalAddress().getHostAddress(), localIps)) {
+            return true;
+        }
+        if (computer.getIpv6Address() != null && isLocalAddressString(computer.getIpv6Address().getHostAddress(), localIps)) {
+            return true;
+        }
+        return isLocalDeviceName(computer.getName());
+    }
+
+    private boolean isLocalAndroidHost(ComputerDetails details) {
+        if (details == null) return false;
+        java.util.Set<String> localIps = collectLocalInterfaceAddresses();
+        if (details.localAddress != null && isLocalAddressString(details.localAddress.address, localIps)) {
+            return true;
+        }
+        if (details.activeAddress != null && isLocalAddressString(details.activeAddress.address, localIps)) {
+            return true;
+        }
+        if (details.ipv6Address != null && isLocalAddressString(details.ipv6Address.address, localIps)) {
+            return true;
+        }
+        if (isLocalDeviceName(details.name)) {
+            // Never list our own Android device name as a remote PC (especially when unpaired or offline).
+            if (details.pairState != PairingManager.PairState.PAIRED || details.serverCert == null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void enqueueDiscoveredMdnsComputer(MdnsComputer computer) {
         if (computer == null) {
+            return;
+        }
+        if (isLocalMdnsComputer(computer)) {
+            LimeLog.info("Ignoring self-discovered local Android device over mDNS: " + computer.getName());
             return;
         }
         ComputerDetails details = new ComputerDetails();
@@ -1216,6 +1311,10 @@ public class ComputerManagerService extends Service {
             // We cannot use runPoll() here because it will attempt to persist the state of the
             // machine before we have loaded a pinned certificate.
             if (alreadyDiscovered || pollComputer(fakeDetails)) {
+                if (isLocalAndroidHost(fakeDetails)) {
+                    LimeLog.info("Suppressing local Android device from remote computers list: " + fakeDetails.name);
+                    return AutoDiscoveryOutcome.SUPPRESSED;
+                }
                 if (fakeDetails.uuid != null) {
                     String normalizedUuid = fakeDetails.uuid.toLowerCase(java.util.Locale.ROOT);
                     if (fromAutoDiscovery) {
@@ -1834,6 +1933,11 @@ public class ComputerManagerService extends Service {
         }
 
         for (ComputerDetails computer : dbManager.getAllComputers()) {
+            if (isLocalAndroidHost(computer)) {
+                LimeLog.info("Removing stale local Android device from saved computers DB: " + computer.name);
+                dbManager.deleteComputer(computer);
+                continue;
+            }
             rememberRoutes(computer);
             addTuple(computer, false);
         }

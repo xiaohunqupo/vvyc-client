@@ -190,7 +190,7 @@ pub(super) fn available_video_codecs(codec_modes: Option<u32>) -> Vec<&'static s
 pub(super) fn spawn_probe_host_codecs(state: Signal<MatteUiState>) {
     let (device_key, address) = {
         let st = state.read();
-        let Some(dev) = st.selected_device() else {
+        let Some(dev) = st.settings_target_device() else {
             return;
         };
         (dev.target().to_string(), dev.address.clone())
@@ -274,12 +274,73 @@ pub(super) fn spawn_probe_host_codecs_for(
     });
 }
 
+pub(super) fn local_machine_display_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "本机".to_string())
+}
+
+pub(super) fn is_local_machine_device(device: &crate::commands::Device) -> bool {
+    let addr = device.address.trim();
+    if !addr.is_empty() && crate::devices::matches_self_host_address(addr) {
+        return true;
+    }
+    if let Ok(local_name) = std::env::var("COMPUTERNAME") {
+        let local_name = local_name.trim();
+        if !local_name.is_empty()
+            && device.name.trim().eq_ignore_ascii_case(local_name)
+            && (addr.is_empty() || crate::devices::matches_self_host_address(addr))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn spawn_probe_devices_reachability(
+    state: Signal<MatteUiState>,
+    targets: Vec<(String, String)>,
+) {
+    if targets.is_empty() {
+        return;
+    }
+    let tx = state.read().tx.clone();
+    std::thread::spawn(move || {
+        for (target, address) in targets {
+            let trimmed = address.trim();
+            if trimmed.is_empty() || trimmed.contains("://") {
+                continue;
+            }
+            let tx_item = tx.clone();
+            let addr_owned = trimmed.to_owned();
+            std::thread::spawn(move || {
+                // P2P virtual tunnel addresses (127.x.y.z != 127.0.0.1) would otherwise
+                // connect to the local Host bound on 0.0.0.0:48989 and falsely report online.
+                let is_p2p_virtual_loopback = addr_owned
+                    .split(':')
+                    .next()
+                    .and_then(|host| host.parse::<std::net::Ipv4Addr>().ok())
+                    .is_some_and(|ip| ip.octets()[0] == 127 && ip != std::net::Ipv4Addr::LOCALHOST);
+                let online = if is_p2p_virtual_loopback {
+                    false
+                } else {
+                    crate::native_session::probe_port(&addr_owned, Duration::from_millis(800))
+                        .is_ok()
+                };
+                let _ = tx_item.send(UiEvent::DeviceReachability { target, online });
+            });
+        }
+    });
+}
+
 pub(super) fn persist_draft_settings(mut state: Signal<MatteUiState>) {
     let (dev_id, stgs, disp, prev_entry) = {
         let mut st = state.write();
         let stgs = st.draft_settings.clone();
         let disp = st.draft_display.clone();
-        let id = st.selected_device().and_then(|d| d.id.clone());
+        let id = st.settings_target_device().and_then(|d| d.id.clone());
         let prev_entry = id.as_deref().and_then(|target_id| {
             st.devices
                 .iter()
@@ -615,7 +676,10 @@ pub(super) fn start_stream_inner(
                 });
             }
         }
-        settings::record_event(if result.is_err() { "app.error" } else { "app.event" });
+        match &result {
+            Err(err) => settings::record_event_detail("app.error", err),
+            Ok(_) => settings::record_event("app.event"),
+        }
         let _ = tx.send(UiEvent::StreamFinished { serial, result });
     });
 }
@@ -636,6 +700,7 @@ pub(super) fn spawn_action(mut state: Signal<MatteUiState>, action: Action, stat
         };
         let cancel = Arc::new(AtomicBool::new(false));
         s.active_cancel = Some(cancel.clone());
+        s.clear_hero_connect_state();
         s.busy = true;
         s.apps_loading = apps_target.is_some();
         s.apps_request_target = apps_target;
@@ -651,6 +716,140 @@ pub(super) fn spawn_action(mut state: Signal<MatteUiState>, action: Action, stat
         let res = Backend::call(action, &cancel, move |prompt, answer| {
             let _ = prompt_tx.send(UiEvent::Prompt(serial, prompt, answer));
         });
+        let _ = tx.send(UiEvent::ActionFinished(serial, res));
+    });
+}
+
+pub(super) fn spawn_connect_by_remote_code(
+    mut state: Signal<MatteUiState>,
+    raw_input: String,
+    password_input: String,
+) {
+    let trimmed = raw_input.trim().to_string();
+    if trimmed.is_empty() {
+        let mut s = state.write();
+        s.error = "请输入对方 9 位远控码、邀请链接或局域网 IP".to_string();
+        return;
+    }
+    let normalized_code = piulink_tunnel::mobile_compat::normalize_remote_code(&trimmed);
+    let (tx, cancel, serial, rendezvous_servers) = {
+        let mut s = state.write();
+        if s.busy {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        s.active_cancel = Some(cancel.clone());
+        s.busy = true;
+        s.connecting = true;
+        s.progress = 0.22;
+        s.error.clear();
+        s.hero_auto_connect_after_save = true;
+        s.hero_pending_target = None;
+        let pw_trimmed = password_input.trim();
+        s.hero_pending_password = if pw_trimmed.is_empty() {
+            None
+        } else {
+            Some(Zeroizing::new(pw_trimmed.to_string()))
+        };
+        s.connection_text = if normalized_code.is_some() {
+            "正在查询 9 位远控码并连接主机…".to_string()
+        } else {
+            "正在连接远程主机…".to_string()
+        };
+        s.connect_serial = s.connect_serial.wrapping_add(1);
+        let servers = if !s.local_host.rendezvous_servers.is_empty() {
+            s.local_host.rendezvous_servers.clone()
+        } else {
+            piulink_host_core::access_authority::default_rendezvous_servers()
+        };
+        (s.tx.clone(), cancel, s.connect_serial, servers)
+    };
+    std::thread::spawn(move || {
+        let res = if let Some(code) = normalized_code {
+            match piulink_tunnel::mobile_compat::resolve_remote_code(&rendezvous_servers, &code) {
+                Ok(resolved) => {
+                    if cancel.load(Ordering::Acquire) {
+                        Ok(Reply::Cancelled)
+                    } else {
+                        let label = format!(
+                            "远程设备 {}",
+                            piulink_tunnel::mobile_compat::format_remote_code(&code)
+                        );
+                        let prompt_tx = tx.clone();
+                        Backend::call(
+                            Action::Save(label, resolved.invite_url),
+                            &cancel,
+                            move |prompt, answer| {
+                                let _ = prompt_tx.send(UiEvent::Prompt(serial, prompt, answer));
+                            },
+                        )
+                    }
+                }
+                Err(err) => Err(err),
+            }
+        } else {
+            let label = "远程设备".to_string();
+            let prompt_tx = tx.clone();
+            Backend::call(
+                Action::Save(label, trimmed),
+                &cancel,
+                move |prompt, answer| {
+                    let _ = prompt_tx.send(UiEvent::Prompt(serial, prompt, answer));
+                },
+            )
+        };
+        let _ = tx.send(UiEvent::ActionFinished(serial, res));
+    });
+}
+
+pub(super) fn spawn_save_remote_code(
+    mut state: Signal<MatteUiState>,
+    name_input: String,
+    code: String,
+) {
+    let (tx, cancel, serial, rendezvous_servers) = {
+        let mut s = state.write();
+        if s.busy {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        s.active_cancel = Some(cancel.clone());
+        s.clear_hero_connect_state();
+        s.busy = true;
+        s.error.clear();
+        s.new_addr_error.clear();
+        s.connection_text = "正在查询远控码并连接主机…".to_string();
+        s.connect_serial = s.connect_serial.wrapping_add(1);
+        let servers = if !s.local_host.rendezvous_servers.is_empty() {
+            s.local_host.rendezvous_servers.clone()
+        } else {
+            piulink_host_core::access_authority::default_rendezvous_servers()
+        };
+        (s.tx.clone(), cancel, s.connect_serial, servers)
+    };
+    std::thread::spawn(move || {
+        let res = match piulink_tunnel::mobile_compat::resolve_remote_code(&rendezvous_servers, &code) {
+            Ok(resolved) => {
+                if cancel.load(Ordering::Acquire) {
+                    Ok(Reply::Cancelled)
+                } else {
+                    let final_name = if name_input.trim().is_empty() {
+                        "新电脑".to_string()
+                    } else {
+                        name_input.trim().to_string()
+                    };
+                    let prompt_tx = tx.clone();
+                    Backend::call(
+                        Action::Save(final_name, resolved.invite_url),
+                        &cancel,
+                        move |prompt, answer| {
+                            let _ = prompt_tx.send(UiEvent::Prompt(serial, prompt, answer));
+                        },
+                    )
+                }
+            }
+            Err(err) => Err(err),
+        };
         let _ = tx.send(UiEvent::ActionFinished(serial, res));
     });
 }

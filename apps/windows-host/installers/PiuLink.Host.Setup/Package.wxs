@@ -257,30 +257,30 @@
               <File Id="RustServiceFile" Source="$(var.PublishDir)\engine\vvyc-stream-service.exe" KeyPath="yes" />
               <ServiceInstall Id="RustServiceInstall" Name="vvyc-host" DisplayName="VV远程 Streaming Service" Description="Starts the VV远程 streaming Host in the signed-in console session." Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem" Arguments="--allow-single-active-wts" />
               <ServiceControl Id="RustServiceControl" Name="vvyc-host" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
-                <firewall:FirewallException Id="RustEnginePairingTlsPrivate" Name="VV远程 stream pairing TLS" Program="[ENGINEFOLDER]vvyc-stream-host.exe" Port="58984" Protocol="tcp" Profile="private" Scope="any" IgnoreFailure="yes" />
-                <firewall:FirewallException Id="RustEnginePairingTlsDomain" Name="VV远程 stream pairing TLS" Program="[ENGINEFOLDER]vvyc-stream-host.exe" Port="58984" Protocol="tcp" Profile="domain" Scope="any" IgnoreFailure="yes" />
-                <firewall:FirewallException Id="RustEngineDiscoveryPrivate" Name="VV远程 stream discovery" Program="[ENGINEFOLDER]vvyc-stream-host.exe" Port="58989" Protocol="tcp" Profile="private" Scope="any" IgnoreFailure="yes" />
-                <firewall:FirewallException Id="RustEngineDiscoveryDomain" Name="VV远程 stream discovery" Program="[ENGINEFOLDER]vvyc-stream-host.exe" Port="58989" Protocol="tcp" Profile="domain" Scope="any" IgnoreFailure="yes" />
-                <firewall:FirewallException Id="RustEngineSessionPrivate" Name="VV远程 stream session" Program="[ENGINEFOLDER]vvyc-stream-host.exe" Port="59010" Protocol="tcp" Profile="private" Scope="any" IgnoreFailure="yes" />
-                <firewall:FirewallException Id="RustEngineSessionDomain" Name="VV远程 stream session" Program="[ENGINEFOLDER]vvyc-stream-host.exe" Port="59010" Protocol="tcp" Profile="domain" Scope="any" IgnoreFailure="yes" />
-                <firewall:FirewallException Id="RustEngineVideoPrivate" Name="VV远程 video" Program="[ENGINEFOLDER]vvyc-stream-host.exe" Port="58998" Protocol="udp" Profile="private" Scope="any" IgnoreFailure="yes" />
-                <firewall:FirewallException Id="RustEngineVideoDomain" Name="VV远程 video" Program="[ENGINEFOLDER]vvyc-stream-host.exe" Port="58998" Protocol="udp" Profile="domain" Scope="any" IgnoreFailure="yes" />
-                <firewall:FirewallException Id="RustEngineControlPrivate" Name="VV远程 stream control" Program="[ENGINEFOLDER]vvyc-stream-host.exe" Port="58999" Protocol="udp" Profile="private" Scope="any" IgnoreFailure="yes" />
-                <firewall:FirewallException Id="RustEngineControlDomain" Name="VV远程 stream control" Program="[ENGINEFOLDER]vvyc-stream-host.exe" Port="58999" Protocol="udp" Profile="domain" Scope="any" IgnoreFailure="yes" />
-                <firewall:FirewallException Id="RustEngineAudioPrivate" Name="VV远程 audio" Program="[ENGINEFOLDER]vvyc-stream-host.exe" Port="59000" Protocol="udp" Profile="private" Scope="any" IgnoreFailure="yes" />
-                <firewall:FirewallException Id="RustEngineAudioDomain" Name="VV远程 audio" Program="[ENGINEFOLDER]vvyc-stream-host.exe" Port="59000" Protocol="udp" Profile="domain" Scope="any" IgnoreFailure="yes" />
+                <firewall:FirewallException Id="RustEnginePairingTlsPrivate" Name="VV远程 stream pairing TLS (Private)" Program="[ENGINEFOLDER]vvyc-stream-host.exe" Port="58984" Protocol="tcp" Profile="private" Scope="any" IgnoreFailure="yes" />
+                <firewall:FirewallException Id="RustEnginePairingTlsDomain" Name="VV远程 stream pairing TLS (Domain)" Program="[ENGINEFOLDER]vvyc-stream-host.exe" Port="58984" Protocol="tcp" Profile="domain" Scope="any" IgnoreFailure="yes" />
+                <firewall:FirewallException Id="RustEngineDiscoveryPrivate" Name="VV远程 stream discovery (Private)" Program="[ENGINEFOLDER]vvyc-stream-host.exe" Port="58989" Protocol="tcp" Profile="private" Scope="any" IgnoreFailure="yes" />
+                <firewall:FirewallException Id="RustEngineDiscoveryDomain" Name="VV远程 stream discovery (Domain)" Program="[ENGINEFOLDER]vvyc-stream-host.exe" Port="58989" Protocol="tcp" Profile="domain" Scope="any" IgnoreFailure="yes" />
+                <firewall:FirewallException Id="RustEngineSessionPrivate" Name="VV远程 stream session (Private)" Program="[ENGINEFOLDER]vvyc-stream-host.exe" Port="59010" Protocol="tcp" Profile="private" Scope="any" IgnoreFailure="yes" />
+                <firewall:FirewallException Id="RustEngineSessionDomain" Name="VV远程 stream session (Domain)" Program="[ENGINEFOLDER]vvyc-stream-host.exe" Port="59010" Protocol="tcp" Profile="domain" Scope="any" IgnoreFailure="yes" />
+                <firewall:FirewallException Id="RustEngineVideoPrivate" Name="VV远程 video (Private)" Program="[ENGINEFOLDER]vvyc-stream-host.exe" Port="58998" Protocol="udp" Profile="private" Scope="any" IgnoreFailure="yes" />
+                <firewall:FirewallException Id="RustEngineVideoDomain" Name="VV远程 video (Domain)" Program="[ENGINEFOLDER]vvyc-stream-host.exe" Port="58998" Protocol="udp" Profile="domain" Scope="any" IgnoreFailure="yes" />
+                <firewall:FirewallException Id="RustEngineControlPrivate" Name="VV远程 stream control (Private)" Program="[ENGINEFOLDER]vvyc-stream-host.exe" Port="58999" Protocol="udp" Profile="private" Scope="any" IgnoreFailure="yes" />
+                <firewall:FirewallException Id="RustEngineControlDomain" Name="VV远程 stream control (Domain)" Program="[ENGINEFOLDER]vvyc-stream-host.exe" Port="58999" Protocol="udp" Profile="domain" Scope="any" IgnoreFailure="yes" />
+                <firewall:FirewallException Id="RustEngineAudioPrivate" Name="VV远程 audio (Private)" Program="[ENGINEFOLDER]vvyc-stream-host.exe" Port="59000" Protocol="udp" Profile="private" Scope="any" IgnoreFailure="yes" />
+                <firewall:FirewallException Id="RustEngineAudioDomain" Name="VV远程 audio (Domain)" Program="[ENGINEFOLDER]vvyc-stream-host.exe" Port="59000" Protocol="udp" Profile="domain" Scope="any" IgnoreFailure="yes" />
             </Component>
           </Directory>
           <?endif?>
           <Component Id="PiuLinkWebAccessFirewall" Guid="81439567-C29B-448F-06D8-93517F124E8A" KeyPath="yes">
-            <firewall:FirewallException Id="WebAccessDirectUdpPrivate" Name="VV远程 browser direct access"
+            <firewall:FirewallException Id="WebAccessDirectUdpPrivate" Name="VV远程 browser direct access (Private)"
                 Program="[INSTALLFOLDER]vvyc-web-host.exe" Port="62620-62635" Protocol="udp" Profile="private" Scope="any" IgnoreFailure="yes" />
-            <firewall:FirewallException Id="WebAccessDirectUdpDomain" Name="VV远程 browser direct access"
+            <firewall:FirewallException Id="WebAccessDirectUdpDomain" Name="VV远程 browser direct access (Domain)"
                 Program="[INSTALLFOLDER]vvyc-web-host.exe" Port="62620-62635" Protocol="udp" Profile="domain" Scope="any" IgnoreFailure="yes" />
           </Component>
           <Component Id="PiuLinkDisplayCompanionFirewall" Guid="9254A678-D3AC-4590-17E9-A46280335F9B">
             <firewall:FirewallException Id="DisplayCompanionFirewallPrivate"
-                                        Name="VV远程 display discovery"
+                                        Name="VV远程 display discovery (Private)"
                                         Program="[INSTALLFOLDER]vvyc-host.exe"
                                         Port="58011"
                                         Protocol="tcp"
@@ -288,7 +288,7 @@
                                         Scope="any"
                                         IgnoreFailure="yes" />
             <firewall:FirewallException Id="DisplayCompanionFirewallDomain"
-                                        Name="VV远程 display discovery"
+                                        Name="VV远程 display discovery (Domain)"
                                         Program="[INSTALLFOLDER]vvyc-host.exe"
                                         Port="58011"
                                         Protocol="tcp"
@@ -296,7 +296,7 @@
                                         Scope="any"
                                         IgnoreFailure="yes" />
             <firewall:FirewallException Id="FileTransferFirewallPrivate"
-                                        Name="VV远程 file transfer"
+                                        Name="VV远程 file transfer (Private)"
                                         Program="[INSTALLFOLDER]vvyc-host.exe"
                                         Port="58012"
                                         Protocol="tcp"
@@ -304,7 +304,7 @@
                                         Scope="any"
                                         IgnoreFailure="yes" />
             <firewall:FirewallException Id="FileTransferFirewallDomain"
-                                        Name="VV远程 file transfer"
+                                        Name="VV远程 file transfer (Domain)"
                                         Program="[INSTALLFOLDER]vvyc-host.exe"
                                         Port="58012"
                                         Protocol="tcp"
@@ -312,14 +312,14 @@
                                         Scope="any"
                                         IgnoreFailure="yes" />
             <firewall:FirewallException Id="DirectTunnelUdpFirewallPrivate"
-                                        Name="VV远程 direct P2P tunnel"
+                                        Name="VV远程 direct P2P tunnel (Private)"
                                         Program="[INSTALLFOLDER]vvyc-direct.exe"
                                         Protocol="udp"
                                         Profile="private"
                                         Scope="any"
                                         IgnoreFailure="yes" />
             <firewall:FirewallException Id="DirectTunnelUdpFirewallDomain"
-                                        Name="VV远程 direct P2P tunnel"
+                                        Name="VV远程 direct P2P tunnel (Domain)"
                                         Program="[INSTALLFOLDER]vvyc-direct.exe"
                                         Protocol="udp"
                                         Profile="domain"

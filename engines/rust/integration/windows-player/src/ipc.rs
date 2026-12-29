@@ -44,6 +44,29 @@ struct MicrophoneMessage {
     microphone_detail: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ToastNoticeMessage {
+    protocol_version: u8,
+    command: String,
+    toast_message: String,
+}
+
+fn parse_toast_notice(message: &[u8]) -> Option<String> {
+    let parsed = serde_json::from_slice::<ToastNoticeMessage>(message).ok()?;
+    if parsed.protocol_version != 1 || parsed.command != "toastNotice" {
+        return None;
+    }
+    let clean: String = parsed
+        .toast_message
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(160)
+        .collect();
+    let trimmed = clean.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
 pub struct Bridge {
     file: File,
     pending: Vec<u8>,
@@ -114,6 +137,10 @@ impl Bridge {
         self.send(serde_json::json!({ "protocolVersion": 1, "openFileTransfer": true }))
     }
 
+    pub fn request_open_unlock_screen(&mut self) -> io::Result<()> {
+        self.send(serde_json::json!({ "protocolVersion": 1, "openUnlockScreen": true }))
+    }
+
     pub fn request_switch_codec(&mut self, codec: &str) -> io::Result<()> {
         self.send(serde_json::json!({
             "protocolVersion": 1,
@@ -136,6 +163,13 @@ impl Bridge {
                 "clientDpiPercent": client_dpi_percent,
                 "fullscreen": fullscreen,
             }
+        }))
+    }
+
+    pub fn request_remote_display_scale(&mut self, scale_percent: u16) -> io::Result<()> {
+        self.send(serde_json::json!({
+            "protocolVersion": 1,
+            "remoteDisplayScale": scale_percent,
         }))
     }
 
@@ -241,6 +275,11 @@ impl Bridge {
                             .collect(),
                     });
                 }
+                continue;
+            }
+            if let Some(toast) = parse_toast_notice(&message) {
+                stream_bar::push_hot_apply_toast(toast);
+                on_display_changed();
                 continue;
             }
             if unsafe {
@@ -371,7 +410,30 @@ fn parse_control_pipe_server_pid(name: &str) -> io::Result<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_control_pipe_server_pid;
+    use super::{parse_control_pipe_server_pid, parse_toast_notice};
+
+    #[test]
+    fn parse_toast_notice_sanitizes_valid_v1_payload_and_rejects_others() {
+        assert_eq!(
+            parse_toast_notice(
+                br#"{"protocolVersion":1,"command":"toastNotice","toastMessage":"  hello\nworld  "}"#
+            )
+            .as_deref(),
+            Some("helloworld")
+        );
+        assert_eq!(
+            parse_toast_notice(
+                br#"{"protocolVersion":2,"command":"toastNotice","toastMessage":"hi"}"#
+            ),
+            None
+        );
+        assert_eq!(
+            parse_toast_notice(
+                br#"{"protocolVersion":1,"command":"other","toastMessage":"hi"}"#
+            ),
+            None
+        );
+    }
 
     #[test]
     fn control_pipe_name_validates_strict_character_allowlist() {
